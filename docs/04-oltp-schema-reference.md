@@ -5,6 +5,43 @@
 > **Đọc trước:** [01-payment-basics.md](01-payment-basics.md) (thuật ngữ), [02-business-problems.md](02-business-problems.md) (KPI), [decisions/001-use-hyperswitch-schema.md](decisions/001-use-hyperswitch-schema.md).
 > **Đặc tả:** [superpowers/specs/2026-10-09-oltp-schema-reference-design.md](superpowers/specs/2026-10-09-oltp-schema-reference-design.md).
 
+**Mục lục**
+
+- [1. Mục đích và phiên bản nguồn](#1-mục-đích-và-phiên-bản-nguồn)
+  - [1.1 Điều cần biết trước: schema không có khóa ngoại](#11-điều-cần-biết-trước-schema-không-có-khóa-ngoại)
+- [2. Danh mục bảng](#2-danh-mục-bảng)
+  - [2.1 Bảng trong phạm vi](#21-bảng-trong-phạm-vi)
+  - [2.2 Bảng đã cân nhắc nhưng không đưa vào](#22-bảng-đã-cân-nhắc-nhưng-không-đưa-vào)
+- [3. Sơ đồ quan hệ logic](#3-sơ-đồ-quan-hệ-logic)
+  - [3.1 Bảng liên kết chi tiết](#31-bảng-liên-kết-chi-tiết)
+- [4. Đi theo một giao dịch qua các bảng](#4-đi-theo-một-giao-dịch-qua-các-bảng)
+  - [4.1 Căn cứ từng bước](#41-căn-cứ-từng-bước)
+  - [4.2 Điều giao dịch ví dụ cho thấy về KPI](#42-điều-giao-dịch-ví-dụ-cho-thấy-về-kpi)
+- [5. Từ điển dữ liệu từng bảng](#5-từ-điển-dữ-liệu-từng-bảng)
+  - [5.0 Cách đọc từ điển](#50-cách-đọc-từ-điển)
+  - [5.1 `payment_intent`](#51-payment_intent)
+  - [5.2 `payment_attempt`](#52-payment_attempt)
+  - [5.3 `captures`](#53-captures)
+  - [5.4 `refund`](#54-refund)
+  - [5.5 `dispute`](#55-dispute)
+  - [5.6 `gateway_status_map`](#56-gateway_status_map)
+  - [5.7 `merchant_connector_account`](#57-merchant_connector_account)
+  - [5.8 `merchant_account`](#58-merchant_account)
+  - [5.9 `business_profile`](#59-business_profile)
+  - [5.10 `customers`](#510-customers)
+  - [5.11 `fraud_check`](#511-fraud_check)
+  - [5.12 `blocklist`](#512-blocklist)
+  - [5.13 `address`](#513-address)
+- [6. Ánh xạ KPI và luồng sang nguồn dữ liệu](#6-ánh-xạ-kpi-và-luồng-sang-nguồn-dữ-liệu)
+  - [6.1 Các thao tác dùng chung cho mọi KPI](#61-các-thao-tác-dùng-chung-cho-mọi-kpi)
+  - [6.2 Bài toán 1: Hiệu suất thanh toán](#62-bài-toán-1-hiệu-suất-thanh-toán)
+  - [6.3 Bài toán 2: Đối soát](#63-bài-toán-2-đối-soát)
+  - [6.4 Bài toán 3: Phí và lợi nhuận](#64-bài-toán-3-phí-và-lợi-nhuận)
+  - [6.5 Bài toán 4: Refund và khiếu nại](#65-bài-toán-4-refund-và-khiếu-nại)
+  - [6.6 Bài toán DS (giai đoạn sau)](#66-bài-toán-ds-giai-đoạn-sau)
+  - [6.7 Tổng hợp: điều OLTP không có](#67-tổng-hợp-điều-oltp-không-có)
+- [7. Nguồn tham khảo](#7-nguồn-tham-khảo)
+
 ---
 
 ## 1. Mục đích và phiên bản nguồn
@@ -49,7 +86,7 @@ Khóa chính (primary key) của từng bảng theo `schema.rs` **[nguồn]**:
 | `gateway_status_map` | `(connector, flow, sub_flow, code, message)` |
 | `address` | `address_id` |
 
-Lưu ý: `payment_intent` và `payment_attempt` có khóa **ghép** gồm `merchant_id`, nên khi ghép bảng phải ghép cả `merchant_id`, không chỉ `payment_id`.
+Lưu ý: `payment_intent` và `payment_attempt` có khóa **ghép** gồm `merchant_id`, nên **mọi** phép nối vào `payment_intent` hoặc `payment_attempt` phải nối cả `merchant_id`, không chỉ `payment_id` hay `attempt_id`. **[diễn giải]** `attempt_id` có dạng `<payment_id>_<n>` và `payment_id` chỉ duy nhất trong phạm vi một merchant, nên hai merchant có thể có cùng `attempt_id`.
 
 ---
 
@@ -59,30 +96,31 @@ Một bảng được đưa vào phạm vi **chỉ khi** có KPI, luồng hoặc
 
 - **Lõi:** cần cho KPI của giai đoạn POC (bài toán 1–4).
 - **Chiều/cấu hình:** không sinh KPI trực tiếp nhưng cung cấp chiều phân tích hoặc điều kiện loại trừ.
-- **Giai đoạn sau (DS):** cần cho bài toán DS (`docs/02` mục 10), chưa phục vụ KPI nào của POC.
+- **Giai đoạn sau (DS):** cần cho bài toán DS (`docs/02` mục 10), chưa phục vụ KPI nào của POC (các ô ghi PERF-04 bên dưới chỉ là ứng viên, xem OQ-04-14).
 
 ### 2.1 Bảng trong phạm vi
 
 | # | Bảng | Nhóm | Lưu gì (ngắn) | Dùng cho |
 |---|---|---|---|---|
-| 1 | `payment_intent` | Lõi | Một **đơn thanh toán** của khách: số tiền, tiền tệ, merchant, khách, `active_attempt_id`, `attempt_count`, `amount_captured` | KPI-PERF-02, 03, 05; ngày quy về theo đơn (§4.5) |
+| 1 | `payment_intent` | Lõi | Một **đơn thanh toán** của khách: số tiền, tiền tệ, merchant, khách, `active_attempt_id`, `attempt_count`, `amount_captured` | KPI-PERF-02, 03, 05; ngày quy về theo đơn (docs/02 §4.5) |
 | 2 | `payment_attempt` | Lõi | Một **lần thử** thanh toán của intent: `status`, `connector`, `merchant_connector_id`, phương thức, `card_network`, 3DS, mã lỗi | KPI-PERF-01…06; GMV; chiều connector, network, 3DS, routing |
-| 3 | `captures` | Lõi | Từng lần **capture** khi một authorization được capture nhiều lần | Sự kiện tiền "capture" của đối soát (§6.1); KPI-RECON-01…05 |
+| 3 | `captures` | Lõi | Từng lần **capture** khi một authorization được capture nhiều lần | Sự kiện tiền "capture" của đối soát (docs/02 §6.1); KPI-RECON-01…05 |
 | 4 | `refund` | Lõi | Một lần **hoàn tiền**: số tiền, `refund_status`, mã refund phía connector | KPI-DISP-01; sự kiện tiền "refund" của đối soát |
 | 5 | `dispute` | Lõi | Một vụ **khiếu nại / chargeback**: giai đoạn, trạng thái, hạn phản hồi, lý do | KPI-DISP-02…05; sự kiện tiền "chargeback" của đối soát |
 | 6 | `gateway_status_map` | Lõi | Bảng ánh xạ mã lỗi của connector sang nhóm lỗi, quyết định retry | KPI-PERF-04 (nhóm lỗi, soft/hard) |
-| 7 | `merchant_connector_account` | Chiều/cấu hình | Một **tài khoản connector** của merchant: `connector_name`, `test_mode`, `disabled`, `status` | Chiều Connector; loại trừ test (§4.3); KPI-PERF-03 (cặp connector) |
-| 8 | `merchant_account` | Chiều/cấu hình | **Merchant** | Chiều Merchant; loại trừ merchant test (§4.3) |
+| 7 | `merchant_connector_account` | Chiều/cấu hình | Một **tài khoản connector** của merchant: `connector_name`, `test_mode`, `disabled`, `status` | Chiều Connector; loại trừ test (docs/02 §4.3); KPI-PERF-03 (cặp connector) |
+| 8 | `merchant_account` | Chiều/cấu hình | **Merchant** | Chiều Merchant; loại trừ merchant test (docs/02 §4.3) |
 | 9 | `business_profile` | Chiều/cấu hình | **Profile** của merchant: cấu hình routing, auto-retry, thông tin ngành | Chiều Profile; cấu hình retry cho KPI-PERF-03; điểm nối `profile_id` |
-| 10 | `customers` | Giai đoạn sau (DS) | **Khách** của merchant | DS-2 ("lịch sử của khách"); nhận diện dò thẻ (§9) |
-| 11 | `fraud_check` | Giai đoạn sau (DS) | Kết quả một lần **kiểm tra gian lận** (FRM): `frm_status`, `frm_score` | DS-2 (ghi điểm vào `fraud_check`); nhóm lỗi "FRM chặn" của PERF-04 |
-| 12 | `blocklist` | Giai đoạn sau (DS) | Danh sách **chặn** theo fingerprint hoặc BIN | DS-2 (chặn qua `blocklist`); nhóm lỗi "PSP chặn" của PERF-04 |
+| 10 | `customers` | Giai đoạn sau (DS) | **Khách** của merchant | DS-2 ("lịch sử của khách"); nhận diện dò thẻ (docs/02 §9) |
+| 11 | `fraud_check` | Giai đoạn sau (DS) | Kết quả một lần **kiểm tra gian lận** (FRM): `frm_status`, `frm_score` | DS-2 (ghi điểm vào `fraud_check`); ứng viên cho nhóm lỗi "FRM chặn" của PERF-04 (chưa chốt, OQ-04-14) |
+| 12 | `blocklist` | Giai đoạn sau (DS) | Danh sách **chặn** theo fingerprint hoặc BIN | DS-2 (chặn qua `blocklist`); chỉ là ứng viên cho DS; nhóm lỗi "PSP chặn" của PERF-04 lấy từ `payment_attempt.status = router_declined` (§6.2), không từ bảng này |
 | 13 | `address` | Giai đoạn sau (DS) | **Địa chỉ** billing/shipping | DS-2 ("quốc gia thẻ so với quốc gia khách") |
 
 Ghi chú về phạm vi:
 
 - Quyết định 001 nói "khoảng 12 bảng lõi". Danh mục này có 13 vì thêm `address` (xem lý do ở dòng 13). Nếu muốn giữ đúng 12, `address` là bảng nên bỏ trước, và chiều "quốc gia khách" của DS-2 sẽ phải lấy từ nguồn khác. Đây là câu hỏi cần người duyệt quyết định.
 - Quyết định 001 trỏ tới `docs/04-oltp-tables.md`; tên file thực tế là `docs/04-oltp-schema-reference.md`. Theo quy ước "không sửa quyết định cũ", chênh lệch này được ghi ở đây, chưa sửa file quyết định.
+- **Bất biến về số tiền capture (nhắc lại quyết định 001, không sửa quyết định).** Quyết định 001 viết "`amount_captured` phải khớp với bảng `captures`", nhưng **[nguồn]** `captures` chỉ có dòng khi `capture_method = manual_multiple` (xem §4.1, bước 5). Cách đọc đầy đủ **[diễn giải]**: khi attempt có `capture_method = manual_multiple` thì `payment_intent.amount_captured` khớp tổng `captures.amount` của đơn; ngược lại (capture một lần) không có dòng `captures`, số tiền capture nằm ở attempt `charged` và `payment_intent.amount_captured`. Hai nguồn này loại trừ nhau, không cộng dồn.
 - **Settlement và biểu phí không phải bảng OLTP.** File settlement của acquirer (nguồn 2), biểu phí merchant/connector và tỷ giá (nguồn 3) đến từ nguồn ngoài (xem `docs/02` mục 6–7). Hyperswitch không có chúng, nên tài liệu này không mô tả như bảng của Hyperswitch. Vì vậy KPI-RECON-01…05 và KPI-FEE-01…04 chỉ lấy **một nửa** dữ liệu từ các bảng trên (sự kiện tiền nội bộ), nửa còn lại từ nguồn ngoài.
 
 ### 2.2 Bảng đã cân nhắc nhưng không đưa vào
@@ -92,7 +130,7 @@ Ghi chú về phạm vi:
 | Bảng | Lý do không đưa vào |
 |---|---|
 | `payment_methods` | Chỉ lưu phương thức thanh toán **đã lưu** của khách (token, dữ liệu mã hóa `BYTEA`, nhiều cột nhạy cảm). Chiều "phương thức thanh toán", "card network", "BIN/issuer" của docs/02 §4.6 lấy từ các cột trong `payment_attempt` (`payment_method`, `payment_method_type`, `card_network`, `payment_method_data`). Không KPI nào cần bảng này |
-| `authentication` | KPI-PERF-06 chỉ cần `payment_attempt.authentication_type` và trạng thái `authentication_failed` / `authentication_pending` của attempt (§4.4). Chi tiết bước 3DS nằm ngoài KPI hiện có |
+| `authentication` | KPI-PERF-06 chỉ cần `payment_attempt.authentication_type` và trạng thái `authentication_failed` / `authentication_pending` của attempt (docs/02 §4.4). Chi tiết bước 3DS nằm ngoài KPI hiện có |
 | `mandate`, `relay`, `incremental_authorization`, `payment_link` | Luồng ngoài phạm vi docs/02 (thanh toán định kỳ, relay, tăng hạn mức authorize, link thanh toán) |
 | `payouts`, `payout_attempt` | Payout nằm ngoài phạm vi (docs/02 mục 11) |
 | `organization`, `api_keys`, `events`, `routing_algorithm`, `dynamic_routing_stats`, `locker_mock_up` | Quản trị, cấu hình hệ thống hoặc hạ tầng của Hyperswitch. Chưa KPI nào cần. `routing_algorithm` và `dynamic_routing_stats` có thể được xem lại khi làm DS-1 (smart routing) |
@@ -120,8 +158,8 @@ erDiagram
     payment_attempt ||--o{ refund : "refund.attempt_id"
     payment_attempt ||--o{ dispute : "dispute.attempt_id"
     payment_attempt ||--o{ fraud_check : "fraud_check.attempt_id"
-    gateway_status_map }o..o{ payment_attempt : "connector + error_code/error_message khop code/message"
-    blocklist }o..o{ payment_attempt : "fingerprint_id khop (theo merchant_id)"
+    gateway_status_map }o..o{ payment_attempt : "connector + error_code/error_message khớp code/message"
+    blocklist }o..o{ payment_attempt : "fingerprint_id khớp (theo merchant_id)"
 ```
 
 Hai đường giữa `payment_intent` và `payment_attempt` có ý nghĩa khác nhau: `payment_attempt.payment_id` cho biết **mọi** attempt của một intent; `payment_intent.active_attempt_id` chỉ **một** attempt đang là attempt hiện hành.
@@ -140,13 +178,15 @@ Cột "Nguồn" ghi nơi đã xác minh. **[nguồn: schema.rs]** nghĩa là c�
 | `payment_intent` | `profile_id` | `business_profile` | `profile_id` | Nullable | schema.rs |
 | `payment_intent` | `customer_id` | `customers` | `customer_id` (+ `merchant_id`) | Nullable | schema.rs |
 | `payment_intent` | `billing_address_id`, `shipping_address_id` | `address` | `address_id` | Nullable | schema.rs |
+| `address` | `payment_id` | `payment_intent` | `payment_id` (+ `merchant_id`) | Liên kết ngược, nullable; ý nghĩa suy ra từ tên cột | schema.rs |
+| `address` | `customer_id` | `customers` | `customer_id` (+ `merchant_id`) | Liên kết ngược, nullable; ý nghĩa suy ra từ tên cột | schema.rs |
 | `payment_attempt` | `payment_id` (+ `merchant_id`) | `payment_intent` | `payment_id` | Mọi attempt của một intent | schema.rs |
-| `payment_intent` | `active_attempt_id` | `payment_attempt` | `attempt_id` | Attempt hiện hành; `NOT NULL`, migration đặt mặc định `'xxx'` | schema.rs, migration `2023-01-20-113235` |
+| `payment_intent` | `active_attempt_id` | `payment_attempt` | `attempt_id` (+ `merchant_id`) | Attempt hiện hành; `NOT NULL`, migration đặt mặc định `'xxx'` | schema.rs, migration `2023-01-20-113235` |
 | `payment_attempt` | `merchant_connector_id` | `merchant_connector_account` | `merchant_connector_id` | Nullable. Attempt cũng có cột `connector` (tên connector, dạng chuỗi) | schema.rs |
-| `captures` | `authorized_attempt_id` | `payment_attempt` | `attempt_id` | Đồng thời có `payment_id`, `merchant_id` | schema.rs; code `payment_capture.rs` |
-| `refund` | `attempt_id` | `payment_attempt` | `attempt_id` | Đồng thời có `payment_id`, `merchant_id`, `merchant_connector_id` | schema.rs; code `core/refunds.rs` |
-| `dispute` | `attempt_id` | `payment_attempt` | `attempt_id` | Đồng thời có `payment_id`, `merchant_id`, `merchant_connector_id` | schema.rs; code `core/webhooks/incoming.rs` |
-| `fraud_check` | `attempt_id` | `payment_attempt` | `attempt_id` | `payment_id` nullable. Phía attempt có cột `active_frm_id` (thêm bởi migration `2026-09-08-110000`) | schema.rs |
+| `captures` | `authorized_attempt_id` | `payment_attempt` | `attempt_id` (+ `merchant_id`) | Đồng thời có `payment_id`, `merchant_id` | schema.rs; code `payment_capture.rs` |
+| `refund` | `attempt_id` | `payment_attempt` | `attempt_id` (+ `merchant_id`) | Đồng thời có `payment_id`, `merchant_id`, `merchant_connector_id` | schema.rs; code `core/refunds.rs` |
+| `dispute` | `attempt_id` | `payment_attempt` | `attempt_id` (+ `merchant_id`) | Đồng thời có `payment_id`, `merchant_id`, `merchant_connector_id` | schema.rs; code `core/webhooks/incoming.rs` |
+| `fraud_check` | `attempt_id` | `payment_attempt` | `attempt_id` (+ `merchant_id`) | `payment_id` nullable. Phía attempt có cột `active_frm_id` (thêm bởi migration `2026-09-08-110000`) | schema.rs |
 | `gateway_status_map` | `connector`, `code`, `message` (+ `flow`, `sub_flow`) | `payment_attempt` | `connector`, `error_code`, `error_message` | **Liên kết bằng giá trị.** Code Hyperswitch tra bảng này theo `(connector, flow, sub_flow, error_code, error_message)` lấy từ phản hồi lỗi của connector (`core/payments/helpers.rs`, hàm `perform_gsm_lookup`). Việc các giá trị đó được lưu y nguyên vào `payment_attempt.error_code` / `error_message` là **[diễn giải]**; docs/02 (KPI-PERF-04) còn nhắc `unified_code` |
 | `blocklist` | `fingerprint_id` (+ `merchant_id`) | `payment_attempt` / `payment_intent` | `fingerprint_id` | **Liên kết bằng giá trị.** Cả hai bảng giao dịch đều có cột `fingerprint_id` (nullable). Cách Hyperswitch tính fingerprint (băm bằng khóa bí mật của merchant) là chi tiết nội bộ; script sinh dữ liệu cần tự quyết định cách khớp |
 
@@ -163,7 +203,7 @@ Cách ghi: trạng thái là **nhãn thật trong DB** (snake_case, đã đối 
 
 | Bước | Sự kiện | Bảng có **dòng mới** | Cột chính thay đổi / được đặt |
 |---|---|---|---|
-| 0 | Chuẩn bị (đã có từ trước) | `merchant_account` (`M1`), `business_profile` (`P1`), `merchant_connector_account` (`MCA_A`, `MCA_B`), `customers` (`C1`) | `merchant_connector_account.merchant_id = M1`, `profile_id = P1`, `test_mode = false` (nếu `true` thì bị loại, §4.3). `customers.merchant_id = M1` |
+| 0 | Chuẩn bị (đã có từ trước) | `merchant_account` (`M1`), `business_profile` (`P1`), `merchant_connector_account` (`MCA_A`, `MCA_B`), `customers` (`C1`) | `merchant_connector_account.merchant_id = M1`, `profile_id = P1`, `test_mode = false` (nếu `true` thì bị loại, docs/02 §4.3). `customers.merchant_id = M1` |
 | 1 | Tạo đơn | `payment_intent`; `payment_attempt` (attempt 1) | `payment_intent`: `payment_id = pay_001`, `merchant_id = M1`, `profile_id = P1`, `customer_id = C1`, `amount = 500000`, `currency = VND`, `status = requires_payment_method`, `active_attempt_id = pay_001_1`, `attempt_count = 1`. `payment_attempt`: `attempt_id = pay_001_1`, `payment_id = pay_001`, `status = started` |
 | 2 | Attempt 1 gửi connector A, bị từ chối | — (chỉ cập nhật `payment_attempt`; có thể có `fraud_check` nếu merchant bật FRM) | `payment_attempt` (`pay_001_1`): `connector = A`, `merchant_connector_id = MCA_A`, `status = failure`, đặt `error_code`, `error_message`. Intent `active_attempt_id` **vẫn** `pay_001_1` |
 | 3 | Retry sang connector B (auto-retry) | `payment_attempt` (attempt 2) | Dòng mới: `attempt_id = pay_001_2`, `payment_id = pay_001`, `connector = B`, `merchant_connector_id = MCA_B`. Cập nhật `payment_intent`: `active_attempt_id = pay_001_2`, `attempt_count = 2` |
@@ -211,6 +251,7 @@ Mục này liệt kê **toàn bộ cột** của 13 bảng trong §2.1 tại com
 - **Enum.** Cột kiểu `ENUM` là enum của PostgreSQL; nhãn lấy từ migrations. Một vài cột có enum ở phía Rust nhưng lưu dưới dạng `VARCHAR` (ví dụ `payment_attempt.retry_type`, `gateway_status_map.decision`, `gateway_status_map.error_category`); các ô tương ứng nói rõ. Bảng này **không** gán thêm ý nghĩa cho giá trị enum ngoài những gì docs/02 §4.4 và §4 của tài liệu này đã xác minh; muốn hiểu giá trị enum, đọc `crates/common_enums/src/enums.rs`.
 - **JSON/JSONB.** Cấu trúc chỉ được mô tả khi đã đọc model tương ứng (ghi rõ tên model trong ô). Ô nào ghi "Cấu trúc JSON chưa xác minh" thì không được giả định shape; ngay cả khi có model, không giả định mọi dòng có đủ khóa.
 - **Cột nhạy cảm.** Cột `BYTEA` trong các bảng này là dữ liệu **mã hóa ở tầng ứng dụng** (kiểu `Encryption` của Hyperswitch; đã kiểm trong model `diesel_models` của `address`, `customers`, `merchant_account`, `merchant_connector_account`, `payment_intent`, `business_profile`) hoặc là bí mật (khóa, credential). Ô của chúng có chữ "Cảnh báo". **Không** dùng các cột này trong analytics, trong ví dụ công khai, hay trong dữ liệu giả có dạng giống dữ liệu thật. Cột JSON như `payment_method_data` không mã hóa nhưng chứa `last4`, tên chủ thẻ, hạn thẻ nếu connector/SDK có gửi, nên cũng cần cảnh báo.
+- **Chỉ giữ trạng thái hiện tại.** **[nguồn]** Các bảng không có bảng/cột lịch sử; mỗi dòng chỉ phản ánh trạng thái mới nhất (ví dụ `dispute_stage`, `refund_status`, `payment_attempt.status` bị ghi đè tại chỗ). Muốn có lịch sử đổi trạng thái phải có CDC (quyết định 001).
 - **Cột `id`.** Bốn bảng (`merchant_account`, `business_profile`, `merchant_connector_account`, `customers`) có thêm cột `id` (`VARCHAR(64)`, nullable) do migration thêm vào. Tên gợi ý định danh kiểu v2; mục đích chưa xác minh; POC không dùng.
 - **Độ dài cột ID không đồng nhất** giữa các bảng (ví dụ `payment_attempt.merchant_connector_id` là `VARCHAR(32)`, `merchant_connector_account.merchant_connector_id` là `VARCHAR(128)`; `dispute.merchant_id` là `VARCHAR(255)`, các bảng khác `VARCHAR(64)`). Script sinh dữ liệu phải theo độ dài nhỏ nhất của mọi nơi mà một ID xuất hiện.
 
@@ -235,7 +276,7 @@ Mục này liệt kê **toàn bộ cột** của 13 bảng trong §2.1 tại com
 | `billing_address_id` | VARCHAR(64) | có | - | Mã địa chỉ thanh toán, trỏ `address.address_id` | DS-2 (quốc gia khách) | [diễn giải] |
 | `created_at` | TIMESTAMP | **không** | - | Thời điểm tạo đơn (UTC, xem §5.0) | Ngày quy về của KPI theo đơn (PERF-02/03/05) | [nguồn] |
 | `modified_at` | TIMESTAMP | **không** | - | Thời điểm sửa gần nhất | Xác định bản ghi mới nhất khi CDC | [diễn giải] |
-| `active_attempt_id` | VARCHAR(64) | **không** | `'xxx'::character varying` | `attempt_id` của attempt **hiện hành** (khác với "mọi attempt" qua `payment_attempt.payment_id`). `NOT NULL`, mặc định `'xxx'` (placeholder trước khi có attempt) | Kiểm tra toàn vẹn (trỏ sai); PERF-03 | [nguồn] |
+| `active_attempt_id` | VARCHAR(64) | **không** | `'xxx'::character varying` | `attempt_id` của attempt **hiện hành** (khác với "mọi attempt" qua `payment_attempt.payment_id`). `NOT NULL`, mặc định `'xxx'` **[diễn giải]** (placeholder trước khi có attempt) | Kiểm tra toàn vẹn (trỏ sai); PERF-03 | [nguồn] |
 | `business_label` | VARCHAR(64) | có | - | Nhãn kinh doanh (legacy) | Ứng viên chiều "ngành hàng" (chưa xác minh) | [diễn giải] |
 | `attempt_count` | SMALLINT | **không** | `1` | Số attempt đã tạo cho đơn. `NOT NULL`, mặc định `1`. Mỗi lần retry cập nhật cột này cùng `active_attempt_id` | Đối chiếu PERF-05 (PERF-05 vẫn đếm attempt đã gửi connector) | [nguồn] |
 | `profile_id` | VARCHAR(64) | có | - | Profile của merchant, trỏ `business_profile.profile_id`. Nullable | Chiều Profile | [nguồn] |
@@ -333,8 +374,8 @@ Mục này liệt kê **toàn bộ cột** của 13 bảng trong §2.1 tại com
 | `payment_id` | VARCHAR(64) | **không** | - | Mã đơn cha (cùng `merchant_id` trỏ `payment_intent`) | Gom attempt theo đơn (PERF-02/03/05) | [nguồn] |
 | `merchant_id` | VARCHAR(64) | **không** | - | Merchant (một phần của khóa chính) | Chiều Merchant | [diễn giải] |
 | `attempt_id` | VARCHAR(64) | **không** | - | Mã attempt, một phần của khóa chính. Định dạng `<payment_id>_<n>` | Grain của PERF-01/04/06 | [nguồn] |
-| `status` | ENUM `AttemptStatus` | **không** | - | Trạng thái attempt (enum `AttemptStatus`). Phân nhóm Approved/Declined/Blocked/Đang xử lý/Bất thường theo docs/02 §4.4. Xem danh sách giá trị của `AttemptStatus` dưới bảng. | PERF-01…06; GMV (`charged`) | [nguồn] |
-| `amount` | BIGINT | **không** | - | Số tiền attempt, minor unit | PERF-01 theo giá trị; khoảng số tiền; GMV khi `charged` (xem §6) | [nguồn] |
+| `status` | ENUM `AttemptStatus` | **không** | - | Trạng thái attempt (enum `AttemptStatus`). Phân nhóm Approved/Declined/Blocked/Đang xử lý/Bất thường theo docs/02 §4.4. Xem danh sách giá trị của `AttemptStatus` dưới bảng. **[nguồn]** Hai nhãn `expired` (migration `2025-07-24-214849_add_expired_to_intent_and_attempt_status_and_event`) và `capture_review` (migration `2026-05-08-112325_add_capture_review_to_attempt_status`) chưa được docs/02 §4.4 xếp nhóm (docs/02 §4.4 phân loại 27 trên 29 nhãn); tài liệu này không gán nhóm, xem OQ-04-08. | PERF-01…06; GMV (`charged`) | [nguồn] |
+| `amount` | BIGINT | **không** | - | Số tiền attempt, minor unit | PERF-01 theo giá trị; khoảng số tiền; GMV khi `charged` (xem §6; chưa tính `partial_charged*`, xem OQ-04-15) | [nguồn] |
 | `currency` | ENUM `Currency` | có | - | Tiền tệ (enum `Currency`). Giá trị: xem `common_enums/src/enums.rs`. | Chiều Tiền tệ | [nguồn] |
 | `connector` | VARCHAR(64) | có | - | Tên connector xử lý (chuỗi, tên thật theo Hyperswitch; dữ liệu giả dùng tên hư cấu) | Chiều Connector; cặp connector của PERF-03; khóa ghép đối soát | [nguồn] |
 | `error_message` | TEXT | có | - | Thông báo lỗi do connector trả | PERF-04 (khớp `gateway_status_map.message`) | [nguồn] |
@@ -972,7 +1013,7 @@ Ký hiệu: `bảng.cột`. "(ứng viên)" nghĩa là cột có vẻ phù hợp
 
 | Việc | Đọc trực tiếp | Phải suy ra | Thiếu / lưu ý |
 |---|---|---|---|
-| Loại connector test (docs/02 §4.3) | `payment_attempt.merchant_connector_id` -> `merchant_connector_account.test_mode` | Join bằng giá trị. `test_mode` nullable: cách xử lý `NULL` chưa xác minh | `payment_attempt.merchant_connector_id` cũng nullable; attempt không có giá trị này không xác định được test hay không |
+| Loại connector test (docs/02 §4.3) | `payment_attempt.merchant_connector_id` -> `merchant_connector_account.test_mode` | Join theo ID (`merchant_connector_id`). `test_mode` nullable: cách xử lý `NULL` chưa xác minh | `payment_attempt.merchant_connector_id` cũng nullable; attempt không có giá trị này không xác định được test hay không |
 | Loại merchant test (docs/02 §4.3) | - | - | **Không tìm thấy cột cờ "merchant test"** trong `merchant_account`. Ứng viên: `merchant_account.metadata` (JSONB, chưa xác minh). Docs/05 cần chốt cách đánh dấu |
 | Ngày quy về giờ VN | `payment_attempt.created_at`, `payment_intent.created_at`, `captures.created_at`, `refund.created_at`, `dispute.created_at` / `connector_created_at` (đều UTC, `TIMESTAMP`) | Cộng 7 giờ rồi cắt ngày | - |
 | Quy VND | `*.currency`, số tiền minor unit | Số tiền theo `Currency` (VND không nhân/chia thêm; USD chia 100 rồi nhân tỷ giá) | Tỷ giá theo ngày: nguồn 3 |
@@ -986,11 +1027,11 @@ Ký hiệu: `bảng.cột`. "(ứng viên)" nghĩa là cột có vẻ phù hợp
 | KPI | Đọc trực tiếp | Phải suy ra | Thiếu / lưu ý |
 |---|---|---|---|
 | **KPI-PERF-01** auth rate theo attempt | `payment_attempt.status`, `amount`, `currency`, `created_at`, `connector`, `merchant_id`, `authentication_type`, `card_network`, `routing_approach`, `payment_method`, `payment_method_type` | Gán nhóm Approved/Declined/Blocked từ `status` (docs/02 §4.4); loại `router_declined` khỏi mẫu số; giờ trong ngày (VN); khoảng số tiền; BIN/issuer/quốc gia từ `payment_method_data` | Tổng giá trị đa tiền tệ cần tỷ giá (nguồn 3). "Thiết bị/kênh" chưa có cột chắc chắn (ứng viên: `browser_info`, `client_source`, `payment_intent.payment_channel`) |
-| **KPI-PERF-02** conversion theo đơn | `payment_intent.created_at`, `merchant_id`; `payment_attempt.payment_id`, `merchant_id`, `status` | Đơn "đã thử" = có attempt đã gửi connector; đơn "thành công" = có attempt Approved; không dùng `payment_intent.status` | Chiều "card network"/"phương thức" ở mức đơn: lấy từ attempt nào (đầu, cuối hay thành công) là quy tắc cần chốt |
+| **KPI-PERF-02** conversion theo đơn | `payment_intent.created_at`, `merchant_id`; `payment_attempt.payment_id`, `merchant_id`, `status` | Đơn "đã thử" = có attempt đã gửi connector; đơn "thành công" = có attempt Approved; không dùng `payment_intent.status` | Chiều "card network"/"phương thức" ở mức đơn: lấy từ attempt nào (đầu, cuối hay thành công) là quy tắc cần chốt (OQ-04-12) |
 | **KPI-PERF-03** doanh thu cứu được | `payment_attempt.created_at`, `status`, `connector`, `retry_type`; `payment_intent.amount`, `currency` | Attempt đầu tiên đã gửi connector = `created_at` sớm nhất; đơn được cứu; cặp connector `A -> B`; nhóm lỗi của attempt đầu (qua §6.2 PERF-04) | `retry_type` có hai giá trị trong enum Rust (`manual_retry`, `auto_retry`) và nullable; tỷ lệ dòng `NULL` do generator quyết định. Cấu hình retry: `business_profile.is_auto_retries_enabled`, `max_auto_retries_enabled` |
 | **KPI-PERF-04** nguyên nhân thất bại | `payment_attempt.error_code`, `error_message`, `unified_code`, `unified_message`, `error_details`, `status`; `gateway_status_map.connector`, `code`, `message`, `error_category`, `decision` | Join `payment_attempt` với `gateway_status_map` **theo giá trị** (`connector` + `error_code`/`error_message`, và `flow`/`sub_flow` cần chốt); ánh xạ `error_category` (7 giá trị) sang 6 nhóm lỗi của docs/02; soft/hard từ `decision`/`error_category` **[diễn giải]**; "PSP chặn" = `status = router_declined`; "FRM chặn" từ `fraud_check.frm_status` (ứng viên) | `gateway_status_map` là **bảng cấu hình**: dữ liệu giả phải tự dựng các dòng này. Bảng ánh xạ `error_category` -> nhóm docs/02 chưa tồn tại (cần viết ở docs/05). Mã không join được vào "Chưa phân loại" |
 | **KPI-PERF-05** số lần thử trung bình | `payment_attempt.payment_id`, `merchant_id`, `status`; `payment_intent.attempt_count` | Đếm attempt đã gửi connector theo đơn; phân bố 1/2/3/>=4 | `payment_intent.attempt_count` đếm mọi attempt (kể cả chưa gửi), không dùng thay thế phép đếm; chỉ dùng đối chiếu |
-| **KPI-PERF-06** rớt ở bước 3DS | `payment_attempt.authentication_type`, `status` (`authentication_failed`, `authentication_pending`), `created_at`, `modified_at`, `merchant_id` | "Bỏ ngang" = kẹt ở `authentication_pending` quá hạn phiên; issuer từ `payment_method_data` | Hạn phiên: ứng viên `payment_intent.session_expiry`, `business_profile.session_expiry` (đơn vị chưa xác minh), hoặc ngưỡng cấu hình. Không có cột "thời điểm vào trạng thái" riêng, `modified_at` là ứng viên |
+| **KPI-PERF-06** rớt ở bước 3DS | `payment_attempt.authentication_type`, `status` (`authentication_failed`, `authentication_pending`), `created_at`, `modified_at`, `merchant_id` | "Bỏ ngang" = kẹt ở `authentication_pending` quá hạn phiên; issuer từ `payment_method_data` | Hạn phiên: ứng viên `payment_intent.session_expiry`, `business_profile.session_expiry` (đơn vị chưa xác minh), hoặc ngưỡng cấu hình (OQ-04-13). Không có cột "thời điểm vào trạng thái" riêng, `modified_at` là ứng viên |
 
 ### 6.3 Bài toán 2: Đối soát
 
@@ -998,10 +1039,10 @@ OLTP chỉ cung cấp **nửa nội bộ** (sự kiện tiền của PSP). Nửa
 
 | Sự kiện tiền nội bộ | Đọc trực tiếp | Phải suy ra | Thiếu / lưu ý |
 |---|---|---|---|
-| Capture (nhiều lần) | `captures.capture_id`, `connector`, `connector_capture_id`, `amount`, `currency`, `status`, `created_at`, `authorized_attempt_id` | Lấy dòng `status = charged`; nối attempt để có `connector_transaction_id` và `card_network` | - |
-| Capture (một lần, không có dòng `captures`) | `payment_attempt.connector`, `connector_transaction_id`, `amount`, `currency`, `status = charged`; `payment_intent.amount_captured` | Số tiền capture của attempt: dùng `amount` hay `amount_to_capture` hay `payment_intent.amount_captured` cần chốt (chưa xác minh) | **Không có cột "thời điểm capture"** cho attempt. Ứng viên `payment_attempt.modified_at` (chưa xác minh) |
+| Capture (nhiều lần) | `captures.capture_id`, `connector`, `connector_capture_id`, `amount`, `currency`, `status`, `created_at`, `authorized_attempt_id` | Lấy dòng `status = charged`; nối attempt để có `connector_transaction_id` và `card_network` | Nguồn loại trừ với dòng dưới: đơn có dòng `captures` thì lấy từ `captures`, **không** cộng thêm attempt `charged` cha (tránh đếm đôi) |
+| Capture (một lần, không có dòng `captures`) | `payment_attempt.connector`, `connector_transaction_id`, `amount`, `currency`, `status = charged`; `payment_intent.amount_captured` | Số tiền capture của attempt: dùng `amount` hay `amount_to_capture` hay `payment_intent.amount_captured` cần chốt (chưa xác minh) | **Không có cột "thời điểm capture"** cho attempt. Ứng viên `payment_attempt.modified_at` (chưa xác minh). Chỉ áp cho đơn **không** có dòng `captures` (loại trừ với dòng trên). Nhãn `partial_charged` / `partial_charged_and_chargeable` không nằm trong "`charged`", nên "GMV khi `charged`" chưa đầy đủ: xem OQ-04-15 |
 | Refund thành công | `refund.refund_status = success`, `connector`, `connector_refund_id`, `connector_transaction_id`, `refund_amount`, `currency`, `created_at`, `refund_arn` | Ngày refund thành công | Không có cột riêng cho thời điểm chuyển sang `success`; ứng viên `refund.modified_at` |
-| Chargeback | `dispute.dispute_stage`, `dispute_status`, `connector`, `connector_dispute_id`, `dispute_amount`, `dispute_currency`, `connector_created_at`, `created_at` | Chỉ lấy giai đoạn `dispute` trở đi (không `pre_dispute`); dấu trừ | Ngày sự kiện: `connector_created_at` (ngày connector mở) hay `created_at` (ngày ghi DB) cần chốt |
+| Chargeback | `dispute.dispute_stage`, `dispute_status`, `connector`, `connector_dispute_id`, `dispute_amount`, `dispute_currency`, `connector_created_at`, `created_at` | Chỉ lấy giai đoạn `dispute` trở đi (không `pre_dispute`); dấu trừ. `DisputeStage` còn có `dispute_reversal` (ý nghĩa chưa xác minh), nên "trở đi" chưa rõ có gồm giá trị này không (OQ-04-09) | Ngày sự kiện: `connector_created_at` (ngày connector mở) hay `created_at` (ngày ghi DB) cần chốt (OQ-04-11). Stage ghi đè tại chỗ nên không khôi phục được ngày mở chargeback/lịch sử leo thang nếu không có CDC (OQ-04-10) |
 
 | KPI | Từ OLTP | Phải suy ra | Thiếu trong OLTP |
 |---|---|---|---|
@@ -1027,7 +1068,7 @@ OLTP chỉ cung cấp **GMV, số tiền và các chiều**. Phí không có c�
 | KPI | Đọc trực tiếp | Phải suy ra | Thiếu / lưu ý |
 |---|---|---|---|
 | **KPI-DISP-01** tỷ lệ refund | `refund.refund_status`, `refund_amount`, `currency`, `created_at`, `merchant_id`, `refund_reason`; GMV từ §6.3 | Tổng refund `success` theo ngày refund chia GMV cùng kỳ | Ngày refund thành công không có cột riêng (xem §6.3). "Ngành hàng": xem §6.1 |
-| **KPI-DISP-02** chargeback so với ngưỡng | `dispute.dispute_stage`, `merchant_id`, `connector_created_at`; qua `dispute.attempt_id` -> `payment_attempt.card_network` | Đếm vụ từ giai đoạn `dispute` mở trong tháng; mẫu số = attempt thẻ capture thành công cùng tháng (`payment_method`/`payment_method_type` và `status`) | Ngưỡng 0,65%/0,9% là tham số cấu hình (docs/02), không nằm trong OLTP |
+| **KPI-DISP-02** chargeback so với ngưỡng | `dispute.dispute_stage`, `merchant_id`, `connector_created_at` (ứng viên cho ngày mở, OQ-04-11); qua `dispute.attempt_id` -> `payment_attempt.card_network` | Đếm vụ từ giai đoạn `dispute` mở trong tháng (ngày mở và phạm vi `dispute_reversal`: OQ-04-09, 10, 11); mẫu số = attempt thẻ capture thành công cùng tháng (`payment_method`/`payment_method_type` và `status`) | Ngưỡng 0,65%/0,9% là tham số cấu hình (docs/02), không nằm trong OLTP |
 | **KPI-DISP-03** tỷ lệ thắng dispute | `dispute.dispute_status`, `connector_reason_code`, `merchant_id`, `connector` | `dispute_won` / (`dispute_won` + `dispute_lost`); tỷ lệ `dispute_accepted` | Nhóm lý do: `connector_reason_code` là mã của connector, cần bảng gom nhóm riêng |
 | **KPI-DISP-04** dispute sắp quá hạn | `dispute.dispute_status`, `challenge_required_by` | Lọc `dispute_opened` có hạn trong 3 ngày tới; đếm `dispute_expired` trong kỳ | Ngày một vụ chuyển `dispute_expired`: ứng viên `dispute.modified_at` |
 | **KPI-DISP-05** tiền mất do dispute | `dispute.dispute_amount`, `dispute_currency`, `dispute_status`, `merchant_id`, `connector_reason_code` | Tổng `dispute_amount` của `dispute_lost`, `dispute_accepted`, `dispute_expired`; quy VND | Phí chargeback thực tế: file settlement (nguồn 2); tỷ giá (nguồn 3) |
@@ -1046,14 +1087,23 @@ Mục này chỉ nêu cột đầu vào có sẵn; không thiết kế mô hình
 
 - **Settlement (nguồn 2):** dòng settlement, ngày quyết toán, gross/phí/net, phí chargeback thực tế. Không có bảng nào trong Hyperswitch tương ứng.
 - **Biểu phí, tỷ giá, cam kết T+n (nguồn 3):** biểu phí merchant (MDR), biểu phí connector, tỷ giá theo ngày, số ngày quyết toán cam kết.
-- **Quyết định thiết kế cho docs/05 (không phải dữ liệu ngoài, nhưng OLTP không có sẵn câu trả lời):**
-  1. Cách đánh dấu "merchant test" (§6.1).
-  2. Cột chứa "ngành hàng" của merchant (§6.1).
-  3. Thời điểm capture của attempt khi không có dòng `captures`; thời điểm refund `success`; thời điểm dispute chuyển trạng thái (§6.3, §6.5).
-  4. Số tiền capture của attempt: `amount`, `amount_to_capture` hay `payment_intent.amount_captured` (§6.3).
-  5. Bảng ánh xạ `gateway_status_map.error_category` (7 giá trị) sang 6 nhóm lỗi của docs/02, và giá trị `flow`/`sub_flow` dùng khi join (§6.2).
-  6. Bảng gom nhóm `dispute.connector_reason_code` (§6.5, §6.6).
-  7. Cách xử lý `NULL` của `payment_attempt.retry_type` và `merchant_connector_account.test_mode` (§6.1, §6.2).
+- **Câu hỏi mở cho docs/02 / docs/05** (không phải dữ liệu ngoài, nhưng OLTP không có sẵn câu trả lời; tài liệu này chỉ nêu, **không** chốt). Mỗi mục có ID ổn định `OQ-04-NN` để tài liệu khác trích dẫn:
+  - **OQ-04-01.** Cách đánh dấu "merchant test" (§6.1).
+  - **OQ-04-02.** Cột chứa "ngành hàng" của merchant (§6.1).
+  - **OQ-04-03.** Thời điểm capture của attempt khi không có dòng `captures`; thời điểm refund `success`; thời điểm dispute chuyển trạng thái (§6.3, §6.5).
+  - **OQ-04-04.** Số tiền capture của attempt: `amount`, `amount_to_capture` hay `payment_intent.amount_captured` (§6.3).
+  - **OQ-04-05.** Bảng ánh xạ `gateway_status_map.error_category` (7 giá trị) sang 6 nhóm lỗi của docs/02, và giá trị `flow`/`sub_flow` dùng khi join (§6.2).
+  - **OQ-04-06.** Bảng gom nhóm `dispute.connector_reason_code`, gồm mã nào là "gian lận" cho DS-2 (§6.5, §6.6).
+  - **OQ-04-07.** Cách xử lý `NULL` của `payment_attempt.retry_type`, `merchant_connector_account.test_mode`, và attempt không có `merchant_connector_id` (không xác định được test hay không) (§6.1, §6.2).
+  - **OQ-04-08.** `AttemptStatus` có 29 nhãn, docs/02 §4.4 chỉ xếp nhóm 27; `expired` và `capture_review` chưa có nhóm (§5.2). Cần docs/02 quyết định (hoặc ghi rõ "ngoài phạm vi").
+  - **OQ-04-09.** `DisputeStage` có `dispute_reversal`; "giai đoạn `dispute` trở đi" của docs/02 chưa nói có gồm giá trị này không, và ý nghĩa của nó chưa xác minh (§6.3, §6.5).
+  - **OQ-04-10.** `dispute_stage` bị ghi đè tại chỗ (chỉ trạng thái hiện tại): lịch sử leo thang và ngày mở chargeback không khôi phục được nếu không có CDC/snapshot. Cần docs/02 và docs/05 quyết định cách chấp nhận hoặc cách sinh dữ liệu (§6.3, §6.5).
+  - **OQ-04-11.** Ngày sự kiện của dispute: `connector_created_at` (ngày connector mở) hay `created_at` (ngày ghi DB); đang là ứng viên ở DISP-02 và đối soát (§6.1, §6.3, §6.5).
+  - **OQ-04-12.** Chiều ở mức đơn (card network, phương thức) lấy từ attempt nào: đầu, cuối hay thành công (§6.2, PERF-02).
+  - **OQ-04-13.** Nguồn và đơn vị của "hạn phiên" cho PERF-06: `payment_intent.session_expiry`, `business_profile.session_expiry` hay ngưỡng cấu hình (§6.2).
+  - **OQ-04-14.** Ánh xạ nhóm lỗi "FRM chặn" từ `fraud_check.frm_status` và cách phân soft/hard từ `decision`/`error_category` (§6.2); `fraud_check` và `blocklist` chưa phục vụ KPI POC nào.
+  - **OQ-04-15.** "GMV khi `charged`" bỏ sót attempt `partial_charged` và `partial_charged_and_chargeable` (và có thể `partially_authorized`): có tính vào GMV không, tính bao nhiêu (§5.2, §6.3).
+  - **OQ-04-16.** Chiều "thiết bị/kênh" chưa có cột chắc chắn (ứng viên `browser_info`, `client_source`, `payment_intent.payment_channel`) (§6.2).
 
 ---
 
