@@ -1,7 +1,7 @@
 # 04 — Tham chiếu schema OLTP (Hyperswitch v1)
 
 > **Mục đích:** trả lời câu hỏi *"dữ liệu giao dịch nằm ở bảng nào, các bảng liên hệ với nhau ra sao?"*
-> **Trạng thái:** **đang viết.** Đã có danh mục bảng, sơ đồ quan hệ, luồng giao dịch, từ điển từng cột (mục 5) và ánh xạ KPI sang nguồn dữ liệu (mục 6). Còn lại: tham chiếu chéo và liên kết từ README.
+> **Trạng thái:** bản nháp, chờ duyệt. Gồm danh mục bảng, sơ đồ quan hệ, luồng giao dịch, từ điển từng cột (mục 5), ánh xạ KPI sang nguồn dữ liệu (mục 6) và nguồn tham khảo (mục 7).
 > **Đọc trước:** [01-payment-basics.md](01-payment-basics.md) (thuật ngữ), [02-business-problems.md](02-business-problems.md) (KPI), [decisions/001-use-hyperswitch-schema.md](decisions/001-use-hyperswitch-schema.md).
 > **Đặc tả:** [superpowers/specs/2026-10-09-oltp-schema-reference-design.md](superpowers/specs/2026-10-09-oltp-schema-reference-design.md).
 
@@ -176,7 +176,7 @@ Cách ghi: trạng thái là **nhãn thật trong DB** (snake_case, đã đối 
 
 - **Bước 1.** **[nguồn]** Attempt đầu tiên có `attempt_id = <payment_id>_1`, intent đặt `attempt_count = 1` (`core/payments/operations/payment_create.rs`; hàm `get_attempt_id` tạo định dạng `<payment_id>_<n>` ở `common_utils/src/id_type/payment.rs`). **[nguồn]** Trạng thái đầu của intent là `requires_payment_method` khi chưa có dữ liệu phương thức thanh toán hoặc khi `confirm = true`; ngược lại là `requires_confirmation` (`payment_intent_status_fsm` trong `core/payments/helpers.rs`). **[diễn giải]** `payment_attempt.status = started` là trạng thái đầu hợp lý của attempt (nhãn có thật, nhưng chưa kiểm dòng code đặt nó).
 - **Bước 2.** Nhãn `failure` có thật **[nguồn]**. Việc một lần từ chối của connector được ghi là `failure` (thay vì `authorization_failed`) là **[diễn giải]**; docs/02 §4.4 xếp cả hai vào nhóm Declined, nên KPI không phụ thuộc lựa chọn này.
-- **Bước 3.** **[nguồn]** Hàm retry (`core/payments/retry.rs`) chèn attempt mới với `attempt_id = <payment_id>_<attempt_count mới>` rồi cập nhật intent bằng `PaymentAttemptAndAttemptCountUpdate { active_attempt_id, attempt_count }`. Cột `payment_attempt.retry_type` có trong schema **[nguồn]**; giá trị của nó và việc dùng nó để phân biệt retry tự động với retry của khách là **[diễn giải]** (docs/02 KPI-PERF-03 cũng ghi "nếu không phân biệt được thì gộp").
+- **Bước 3.** **[nguồn]** Hàm retry (`core/payments/retry.rs`) chèn attempt mới với `attempt_id = <payment_id>_<attempt_count mới>` rồi cập nhật intent bằng `PaymentAttemptAndAttemptCountUpdate { active_attempt_id, attempt_count }`. Cột `payment_attempt.retry_type` có trong schema (`VARCHAR(64)`, nullable) và enum Rust `RetryType` có hai giá trị `manual_retry`, `auto_retry` (`crates/common_enums/src/enums.rs`) **[nguồn]**. Việc dùng nó để phân biệt retry tự động với retry do khách là **[diễn giải]**: chưa kiểm dòng code nào đặt giá trị này, nên cột có thể `NULL` (docs/02 KPI-PERF-03 cũng ghi "nếu không phân biệt được thì gộp").
 - **Bước 4.** Nhãn `authorized` (attempt) và `requires_capture` (intent) có thật **[nguồn]**. Việc `amount_capturable` bằng số tiền authorize là **[diễn giải]**.
 - **Bước 5.** Nhãn `charged` (attempt), `succeeded` (intent) có thật **[nguồn]**. **Lưu ý về bảng `captures`:** **[nguồn]** code `payment_capture.rs` chỉ chèn dòng vào `captures` khi `capture_method = manual_multiple` (một authorization được capture nhiều lần, mỗi lần một dòng, `captures.status` bắt đầu ở `started` rồi `charged`). Với capture một lần như kịch bản này **không có dòng `captures`**; số tiền capture nằm ở `payment_intent.amount_captured` và attempt `charged`. Đúng với ghi chú ở docs/02 §6.1 ("hoặc attempt `charged` nếu không có dòng capture"). Nếu kịch bản là `manual_multiple`, mỗi lần capture thêm một dòng `captures` với `authorized_attempt_id = pay_001_2`, `capture_sequence` tăng dần, và intent có thể ở trạng thái `partially_captured`.
 - **Bước 6.** **[nguồn]** Khi tạo refund (`core/refunds.rs`), code chèn dòng `refund` với `refund_status = pending`, `attempt_id` và `connector_transaction_id` lấy từ **attempt thanh toán thành công**, `refund_amount` và `total_amount` như trên; việc cộng dồn các refund được kiểm với `payment_intent.amount_captured`. Nhãn `success` có thật. **[diễn giải]** Việc refund không đổi `payment_intent.status` hay `payment_attempt.status`: đoạn code tạo refund đã đọc không gọi cập nhật trạng thái hai bảng này, nhưng chưa kiểm các luồng đồng bộ trạng thái khác. Giá trị `refund_type` là một trong `instant_refund`, `regular_refund`, `retry_refund` **[nguồn]**.
@@ -200,15 +200,15 @@ Mục này liệt kê **toàn bộ cột** của 13 bảng trong §2.1 tại com
 
 **Nguồn của từng phần thông tin.**
 
-- **Tên cột, kiểu PostgreSQL, null?, default** **[nguồn]**: lấy từ `information_schema.columns` sau khi áp toàn bộ 540 thư mục `migrations/*/up.sql` (thứ tự tên thư mục) lên một PostgreSQL 16 dùng một lần, rồi đối chiếu với `crates/diesel_models/src/schema.rs`. Tên cột và số cột của cả 13 bảng khớp `schema.rs` (xem bảng đếm cột ở báo cáo Task 2). Cột "Default" ghi nguyên văn biểu thức PostgreSQL; `-` nghĩa là không có default.
+- **Tên cột, kiểu PostgreSQL, null?, default** **[nguồn]**: lấy từ `information_schema.columns` sau khi áp toàn bộ 540 thư mục `migrations/*/up.sql` (thứ tự tên thư mục) lên một PostgreSQL 16 dùng một lần, rồi đối chiếu với `crates/diesel_models/src/schema.rs`. Tên cột và số cột của cả 13 bảng khớp `schema.rs` (số cột từng bảng: `address` 20, `blocklist` 8, `business_profile` 68, `captures` 19, `customers` 21, `dispute` 27, `fraud_check` 20, `gateway_status_map` 20, `merchant_account` 37, `merchant_connector_account` 29, `payment_attempt` 97, `payment_intent` 82, `refund` 39; tổng 487). Cột "Default" ghi nguyên văn biểu thức PostgreSQL; `-` nghĩa là không có default.
 - **Ý nghĩa** có cột "Nhãn" ở cuối dòng: **[nguồn]** nghĩa là ý nghĩa đã đối chiếu với model/code/enum của Hyperswitch (đường dẫn được ghi ngay trong ô khi cần); **[diễn giải]** nghĩa là suy ra từ tên cột và vai trò chung, **chưa** kiểm trong code. Nhãn **không** áp cho kiểu/null/default (các thông tin này luôn là [nguồn]).
 - Ô "Dùng cho" ghi "ứng viên" hoặc "chưa xác minh" khi cột có thể phục vụ KPI/chiều nhưng chưa có căn cứ chắc; các ứng viên đó được gom lại ở §6 cùng câu hỏi mở.
 
 **Quy ước chung.**
 
 - **Tiền.** Mọi cột số tiền (`amount`, `refund_amount`, `dispute_amount`, `amount_captured`...) là `BIGINT` lưu **minor unit**: đơn vị nhỏ nhất của tiền tệ. `Currency::is_zero_decimal_currency` có `VND` (`crates/common_enums/src/enums.rs`) **[nguồn]**, nên 100.000đ lưu `100000`; USD có 2 chữ số lẻ nên $12,50 lưu `1250`. Riêng `dispute` có **hai** cột tiền: `amount` (`VARCHAR(255)`, chuỗi do connector trả) và `dispute_amount` (`BIGINT`, minor unit); KPI dùng `dispute_amount`. Tương tự `dispute.currency` (`VARCHAR`) và `dispute.dispute_currency` (enum).
-- **Thời gian.** Mọi cột thời gian trong 13 bảng là `TIMESTAMP` **không** có múi giờ (`timestamp without time zone`) **[nguồn: migrations]**. Giá trị là UTC theo quy ước Hyperswitch: hàm `common_utils::date_time::now()` lấy `OffsetDateTime::now_utc()` rồi bỏ offset (`crates/common_utils/src/lib.rs`) **[nguồn]**. Hệ quả cho dữ liệu giả và báo cáo: script sinh dữ liệu phải ghi UTC (khớp giả định A2 của docs/02); báo cáo cộng 7 giờ rồi mới cắt ngày giờ VN. Một số bảng (`dispute`, `fraud_check`, `gateway_status_map`) có default `now()` ở PostgreSQL; giá trị đó theo múi giờ của phiên kết nối, nên khi sinh dữ liệu **không** dựa vào default mà ghi giá trị tường minh **[diễn giải về hành vi PostgreSQL]**.
-- **Enum.** Cột kiểu `ENUM` là enum của PostgreSQL; nhãn lấy từ migrations. Một vài cột có enum ở phía Rust nhưng lưu dưới dạng `VARCHAR` (ví dụ `payment_attempt.retry_type`, `gateway_status_map.decision`, `gateway_status_map.error_category`); các ô tương ứng nói rõ. Bảng này **không** gán thêm ý nghĩa cho giá trị enum ngoài những gì docs/02 §4.4 và Task 1 đã xác minh; muốn hiểu giá trị enum, đọc `crates/common_enums/src/enums.rs`.
+- **Thời gian.** Mọi cột thời gian trong 13 bảng là `TIMESTAMP` **không** có múi giờ (`timestamp without time zone`) **[nguồn: migrations]**. Giá trị là UTC theo quy ước Hyperswitch: hàm `common_utils::date_time::now()` lấy `OffsetDateTime::now_utc()` rồi bỏ offset (`crates/common_utils/src/lib.rs`) **[nguồn]**. Hệ quả cho dữ liệu giả và báo cáo: script sinh dữ liệu phải ghi UTC; báo cáo cộng 7 giờ rồi mới cắt ngày giờ VN (giả định A2 của docs/02: báo cáo cắt ngày theo giờ Việt Nam, UTC+7). Một số bảng (`dispute`, `fraud_check`, `gateway_status_map`) có default `now()` ở PostgreSQL; giá trị đó theo múi giờ của phiên kết nối, nên khi sinh dữ liệu **không** dựa vào default mà ghi giá trị tường minh **[diễn giải về hành vi PostgreSQL]**.
+- **Enum.** Cột kiểu `ENUM` là enum của PostgreSQL; nhãn lấy từ migrations. Một vài cột có enum ở phía Rust nhưng lưu dưới dạng `VARCHAR` (ví dụ `payment_attempt.retry_type`, `gateway_status_map.decision`, `gateway_status_map.error_category`); các ô tương ứng nói rõ. Bảng này **không** gán thêm ý nghĩa cho giá trị enum ngoài những gì docs/02 §4.4 và §4 của tài liệu này đã xác minh; muốn hiểu giá trị enum, đọc `crates/common_enums/src/enums.rs`.
 - **JSON/JSONB.** Cấu trúc chỉ được mô tả khi đã đọc model tương ứng (ghi rõ tên model trong ô). Ô nào ghi "Cấu trúc JSON chưa xác minh" thì không được giả định shape; ngay cả khi có model, không giả định mọi dòng có đủ khóa.
 - **Cột nhạy cảm.** Cột `BYTEA` trong các bảng này là dữ liệu **mã hóa ở tầng ứng dụng** (kiểu `Encryption` của Hyperswitch; đã kiểm trong model `diesel_models` của `address`, `customers`, `merchant_account`, `merchant_connector_account`, `payment_intent`, `business_profile`) hoặc là bí mật (khóa, credential). Ô của chúng có chữ "Cảnh báo". **Không** dùng các cột này trong analytics, trong ví dụ công khai, hay trong dữ liệu giả có dạng giống dữ liệu thật. Cột JSON như `payment_method_data` không mã hóa nhưng chứa `last4`, tên chủ thẻ, hạn thẻ nếu connector/SDK có gửi, nên cũng cần cảnh báo.
 - **Cột `id`.** Bốn bảng (`merchant_account`, `business_profile`, `merchant_connector_account`, `customers`) có thêm cột `id` (`VARCHAR(64)`, nullable) do migration thêm vào. Tên gợi ý định danh kiểu v2; mục đích chưa xác minh; POC không dùng.
@@ -229,7 +229,7 @@ Mục này liệt kê **toàn bộ cột** của 13 bảng trong §2.1 tại com
 | `status` | ENUM `IntentStatus` | **không** | - | Trạng thái của **đơn** (enum `IntentStatus`). KPI không dùng cột này để xác định thành công (docs/02 §4.5), chỉ dùng để đối chiếu. Xem danh sách giá trị của `IntentStatus` dưới bảng. | Đối chiếu, không dùng tính KPI | [nguồn] |
 | `amount` | BIGINT | **không** | - | Số tiền của đơn, **minor unit** (VND: 100.000đ lưu `100000`; USD: $12,50 lưu `1250`) | PERF-03 (số tiền được cứu); khoảng số tiền | [nguồn] |
 | `currency` | ENUM `Currency` | có | - | Tiền tệ của đơn (enum `Currency`, có `VND`, `USD`). Giá trị: xem `common_enums/src/enums.rs`. | Chiều Tiền tệ; quy đổi VND (nguồn 3) | [nguồn] |
-| `amount_captured` | BIGINT | có | - | Tổng số tiền đã capture của đơn, minor unit. Nullable: đơn chưa capture thì có thể `NULL` | GMV theo đơn; kiểm tra tổng refund (Task 1 §4.1 bước 6) | [nguồn] |
+| `amount_captured` | BIGINT | có | - | Tổng số tiền đã capture của đơn, minor unit. Nullable: đơn chưa capture thì có thể `NULL` | GMV theo đơn; kiểm tra tổng refund (§4.1, bước 6) | [nguồn] |
 | `customer_id` | VARCHAR(64) | có | - | Mã khách trong `customers` (cùng `merchant_id`) | DS-2 lịch sử khách | [diễn giải] |
 | `shipping_address_id` | VARCHAR(64) | có | - | Mã địa chỉ giao hàng, trỏ `address.address_id` | DS-2 (địa chỉ) | [diễn giải] |
 | `billing_address_id` | VARCHAR(64) | có | - | Mã địa chỉ thanh toán, trỏ `address.address_id` | DS-2 (quốc gia khách) | [diễn giải] |
@@ -252,7 +252,7 @@ Mục này liệt kê **toàn bộ cột** của 13 bảng trong §2.1 tại com
 |---|---|---|---|---|---|---|
 | `description` | VARCHAR(255) | có | - | Mô tả đơn do merchant gửi | - | [diễn giải] |
 | `return_url` | VARCHAR(255) | có | - | URL đưa khách quay về sau thanh toán | - | [diễn giải] |
-| `metadata` | JSONB | có | - | JSON metadata tùy ý do merchant gửi Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `metadata` | JSONB | có | - | JSON metadata tùy ý do merchant gửi. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `connector_id` | VARCHAR(64) | có | - | Tên/mã connector gắn ở mức đơn (cột legacy, chưa xác minh nơi dùng). Connector dùng cho KPI nằm ở `payment_attempt`, không lấy từ đây | - | [diễn giải] |
 | `statement_descriptor_name` | VARCHAR(255) | có | - | Tên hiển thị trên sao kê thẻ của khách | - | [diễn giải] |
 | `statement_descriptor_suffix` | VARCHAR(255) | có | - | Hậu tố của statement descriptor | - | [diễn giải] |
@@ -261,10 +261,10 @@ Mục này liệt kê **toàn bộ cột** của 13 bảng trong §2.1 tại com
 | `off_session` | BOOLEAN | có | - | Giao dịch do merchant khởi tạo khi khách vắng mặt | - | [diễn giải] |
 | `client_secret` | VARCHAR(128) | có | - | Chuỗi bí mật phía client dùng để xác nhận đơn. Cảnh báo: không dùng trong analytics hay ví dụ công khai | - | [diễn giải] |
 | `business_country` | ENUM `CountryAlpha2` | có | - | Quốc gia kinh doanh gắn với đơn (enum `CountryAlpha2`). Giá trị: xem `common_enums/src/enums.rs`. | - | [diễn giải] |
-| `order_details` | JSONB[] | có | - | Mảng JSONB chi tiết hàng hóa trong đơn Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
-| `allowed_payment_method_types` | JSON | có | - | JSON danh sách loại phương thức được phép Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
-| `connector_metadata` | JSON | có | - | JSON metadata riêng của connector Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
-| `feature_metadata` | JSON | có | - | JSON metadata tính năng Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `order_details` | JSONB[] | có | - | Mảng JSONB chi tiết hàng hóa trong đơn. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `allowed_payment_method_types` | JSON | có | - | JSON danh sách loại phương thức được phép. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `connector_metadata` | JSON | có | - | JSON metadata riêng của connector. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `feature_metadata` | JSON | có | - | JSON metadata tính năng. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `merchant_decision` | VARCHAR(64) | có | - | Quyết định của merchant với đơn đang chờ rà soát (ví dụ sau FRM). Chưa xác minh giá trị | - | [diễn giải] |
 | `payment_link_id` | VARCHAR(255) | có | - | Mã payment link nếu đơn tạo từ link | - | [diễn giải] |
 | `updated_by` | VARCHAR(32) | **không** | `'postgres_only'::character varying` | Chuỗi chỉ cách lưu/ai cập nhật gần nhất (mặc định `'postgres_only'`) | - | [diễn giải] |
@@ -273,8 +273,8 @@ Mục này liệt kê **toàn bộ cột** của 13 bảng trong §2.1 tại com
 | `incremental_authorization_allowed` | BOOLEAN | có | - | Có cho phép incremental authorization | - | [diễn giải] |
 | `authorization_count` | INTEGER | có | - | Số lần authorize tăng hạn mức | - | [diễn giải] |
 | `request_external_three_ds_authentication` | BOOLEAN | có | - | Yêu cầu xác thực 3DS bằng đơn vị ngoài | - | [diễn giải] |
-| `charges` | JSONB | có | - | JSONB thông tin charge (split payment) Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
-| `frm_metadata` | JSONB | có | - | JSONB metadata cho FRM Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `charges` | JSONB | có | - | JSONB thông tin charge (split payment). Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `frm_metadata` | JSONB | có | - | JSONB metadata cho FRM. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `customer_details` | BYTEA | có | - | Chi tiết khách, mã hóa `BYTEA`. Cảnh báo: dữ liệu cá nhân mã hóa, không dùng trong analytics hay ví dụ công khai | - | [diễn giải] |
 | `billing_details` | BYTEA | có | - | Chi tiết billing, mã hóa `BYTEA`. Cảnh báo như trên | - | [diễn giải] |
 | `merchant_order_reference_id` | VARCHAR(255) | có | `NULL::character varying` | Mã đơn của merchant (khác `payment_id`) | - | [diễn giải] |
@@ -282,10 +282,10 @@ Mục này liệt kê **toàn bộ cột** của 13 bảng trong §2.1 tại com
 | `is_payment_processor_token_flow` | BOOLEAN | có | - | Cờ luồng token của processor | - | [diễn giải] |
 | `shipping_cost` | BIGINT | có | - | Phí vận chuyển, minor unit | - | [diễn giải] |
 | `organization_id` | VARCHAR(32) | **không** | `'default_org'::character varying` | Tổ chức chứa merchant (mặc định `'default_org'`) | - | [diễn giải] |
-| `tax_details` | JSONB | có | - | JSONB chi tiết thuế Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `tax_details` | JSONB | có | - | JSONB chi tiết thuế. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `skip_external_tax_calculation` | BOOLEAN | có | - | Bỏ qua tính thuế ngoài | - | [diễn giải] |
 | `request_extended_authorization` | BOOLEAN | có | - | Yêu cầu extended authorization | - | [diễn giải] |
-| `split_payments` | JSONB | có | - | JSONB cấu hình chia thanh toán Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `split_payments` | JSONB | có | - | JSONB cấu hình chia thanh toán. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `platform_merchant_id` | VARCHAR(64) | có | - | Merchant nền tảng (mô hình platform) | - | [diễn giải] |
 | `force_3ds_challenge_trigger` | BOOLEAN | có | `false` | Cờ trigger ép thử thách 3DS | - | [diễn giải] |
 | `processor_merchant_id` | VARCHAR(64) | có | - | Merchant xử lý (mô hình platform) | - | [diễn giải] |
@@ -301,11 +301,11 @@ Mục này liệt kê **toàn bộ cột** của 13 bảng trong §2.1 tại com
 | `enable_partial_authorization` | BOOLEAN | có | - | Cho phép authorize một phần | - | [diễn giải] |
 | `enable_overcapture` | BOOLEAN | có | - | Cho phép capture vượt số authorize | - | [diễn giải] |
 | `mit_category` | VARCHAR(64) | có | - | Nhóm giao dịch do merchant khởi tạo (MIT) | - | [diễn giải] |
-| `billing_descriptor` | JSONB | có | - | JSONB mô tả billing hiển thị Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `billing_descriptor` | JSONB | có | - | JSONB mô tả billing hiển thị. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `tokenization` | VARCHAR(64) | có | - | Cờ/chế độ tokenization (chuỗi) | - | [diễn giải] |
-| `partner_merchant_identifier_details` | JSONB | có | - | JSONB nhận diện đối tác Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
-| `state_metadata` | JSONB | có | - | JSONB metadata trạng thái Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
-| `installment_options` | JSONB | có | - | JSONB tùy chọn trả góp Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `partner_merchant_identifier_details` | JSONB | có | - | JSONB nhận diện đối tác. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `state_metadata` | JSONB | có | - | JSONB metadata trạng thái. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `installment_options` | JSONB | có | - | JSONB tùy chọn trả góp. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `profile_acquirer_id` | VARCHAR(64) | có | - | Mã acquirer cấu hình ở profile | - | [diễn giải] |
 | `external_surcharge_strategy` | VARCHAR(64) | có | - | Chiến lược phụ phí bên ngoài | - | [diễn giải] |
 | `external_surcharge_applicable` | BOOLEAN | có | - | Có áp phụ phí bên ngoài | - | [diễn giải] |
@@ -345,11 +345,11 @@ Mục này liệt kê **toàn bộ cột** của 13 bảng trong §2.1 tại com
 | `created_at` | TIMESTAMP | **không** | - | Thời điểm tạo attempt (UTC, xem §5.0) | Ngày quy về của KPI theo attempt; xác định "attempt đầu tiên" PERF-03 | [nguồn] |
 | `modified_at` | TIMESTAMP | **không** | - | Thời điểm sửa gần nhất | CDC; thời gian rớt 3DS - ứng viên | [diễn giải] |
 | `amount_to_capture` | BIGINT | có | - | Số tiền yêu cầu capture, minor unit | GMV - ứng viên (xem §6) | [diễn giải] |
-| `browser_info` | JSONB | có | - | JSONB thông tin trình duyệt khách Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | Thiết bị/kênh - ứng viên | [diễn giải] |
+| `browser_info` | JSONB | có | - | JSONB thông tin trình duyệt khách. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | Thiết bị/kênh - ứng viên | [diễn giải] |
 | `error_code` | VARCHAR(255) | có | `NULL::character varying` | Mã lỗi do connector trả | PERF-04 (khớp `gateway_status_map.code`) | [nguồn] |
 | `payment_method_type` | VARCHAR(64) | có | - | Loại phương thức chi tiết (chuỗi, ví dụ credit/debit) | Chiều Phương thức thanh toán | [diễn giải] |
 | `payment_method_data` | JSONB | có | - | JSONB dữ liệu bổ sung về phương thức thanh toán (không phải số thẻ đầy đủ). Mô hình `AdditionalPaymentData` (`api_models/src/payments.rs`); nhánh thẻ là `AdditionalCardInfo` với các khóa gồm `card_issuer`, `card_network`, `card_type`, `card_issuing_country`, `card_isin`, `card_extended_bin`, `last4`, `bank_code`... Không giả định mọi dòng có đủ khóa. Cảnh báo: có `card_exp_month/year`, `card_holder_name`, `last4`: không đưa vào ví dụ công khai | Chiều BIN, issuer, quốc gia phát hành, debit/credit (PERF-01) | [nguồn] |
-| `straight_through_algorithm` | JSONB | có | - | JSONB thuật toán routing ép Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | Chiều Routing - ứng viên | [diễn giải] |
+| `straight_through_algorithm` | JSONB | có | - | JSONB thuật toán routing ép. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | Chiều Routing - ứng viên | [diễn giải] |
 | `error_reason` | TEXT | có | - | Lý do lỗi (văn bản) | PERF-04 | [diễn giải] |
 | `multiple_capture_count` | SMALLINT | có | - | Số lần capture khi capture nhiều lần | Đối chiếu với số dòng `captures` | [diễn giải] |
 | `connector_response_reference_id` | VARCHAR(128) | có | - | Mã tham chiếu connector trả về | Khóa ghép đối soát - ứng viên | [diễn giải] |
@@ -387,51 +387,51 @@ Mục này liệt kê **toàn bộ cột** của 13 bảng trong §2.1 tại com
 | `cancellation_reason` | VARCHAR(255) | có | - | Lý do hủy | - | [diễn giải] |
 | `mandate_id` | VARCHAR(64) | có | - | Mã mandate (thanh toán định kỳ) | - | [diễn giải] |
 | `payment_token` | VARCHAR(128) | có | - | Token phương thức thanh toán. Cảnh báo: không dùng trong ví dụ công khai | - | [diễn giải] |
-| `connector_metadata` | JSONB | có | - | JSONB metadata của connector Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `connector_metadata` | JSONB | có | - | JSONB metadata của connector. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `payment_experience` | VARCHAR(50) | có | - | Trải nghiệm thanh toán (chuỗi: redirect, SDK...) | - | [diễn giải] |
 | `business_sub_label` | VARCHAR(64) | có | - | Nhãn con của business (legacy) | - | [diễn giải] |
 | `preprocessing_step_id` | VARCHAR | có | - | Mã bước tiền xử lý | - | [diễn giải] |
-| `mandate_details` | JSONB | có | - | JSONB chi tiết mandate Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `mandate_details` | JSONB | có | - | JSONB chi tiết mandate. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `amount_capturable` | BIGINT | **không** | `0` | Số tiền còn có thể capture, minor unit. `NOT NULL`, mặc định `0` | - | [diễn giải] |
 | `updated_by` | VARCHAR(32) | **không** | `'postgres_only'::character varying` | Chuỗi chỉ cách lưu/ai cập nhật (mặc định `'postgres_only'`) | - | [diễn giải] |
-| `authentication_data` | JSON | có | - | JSON dữ liệu xác thực 3DS Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `authentication_data` | JSON | có | - | JSON dữ liệu xác thực 3DS. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `encoded_data` | TEXT | có | - | Dữ liệu mã hóa dạng text (connector) | - | [diễn giải] |
 | `net_amount` | BIGINT | có | - | Số tiền ròng sau phụ phí/thuế/vận chuyển, minor unit. Công thức chưa xác minh | - | [diễn giải] |
 | `authentication_id` | VARCHAR(64) | có | - | Mã bản ghi xác thực (bảng `authentication`, ngoài phạm vi) | - | [diễn giải] |
-| `mandate_data` | JSONB | có | - | JSONB dữ liệu mandate Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `mandate_data` | JSONB | có | - | JSONB dữ liệu mandate. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `charge_id` | VARCHAR(64) | có | - | Mã charge (split) | - | [diễn giải] |
 | `client_version` | VARCHAR(64) | có | `NULL::character varying` | Phiên bản client | - | [diễn giải] |
-| `customer_acceptance` | JSONB | có | - | JSONB xác nhận đồng ý của khách Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `customer_acceptance` | JSONB | có | - | JSONB xác nhận đồng ý của khách. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `organization_id` | VARCHAR(32) | **không** | `'default_org'::character varying` | Tổ chức (mặc định `'default_org'`) | - | [diễn giải] |
 | `shipping_cost` | BIGINT | có | - | Phí vận chuyển, minor unit | - | [diễn giải] |
 | `order_tax_amount` | BIGINT | có | - | Thuế đơn hàng, minor unit | - | [diễn giải] |
 | `connector_transaction_data` | VARCHAR(512) | có | - | Dữ liệu giao dịch connector (phiên bản rút gọn, `VARCHAR(512)`) | - | [diễn giải] |
-| `connector_mandate_detail` | JSONB | có | - | JSONB mandate phía connector Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `connector_mandate_detail` | JSONB | có | - | JSONB mandate phía connector. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `request_extended_authorization` | BOOLEAN | có | - | Yêu cầu extended authorization | - | [diễn giải] |
 | `extended_authorization_applied` | BOOLEAN | có | - | Đã áp extended authorization | - | [diễn giải] |
 | `capture_before` | TIMESTAMP | có | - | Hạn cuối capture | - | [diễn giải] |
 | `processor_transaction_data` | TEXT | có | - | Dữ liệu giao dịch processor (`TEXT`) | - | [diễn giải] |
 | `card_discovery` | ENUM `CardDiscovery` | có | - | Cách tìm ra thẻ (enum `CardDiscovery`). Xem danh sách giá trị của `CardDiscovery` dưới bảng. | - | [diễn giải] |
-| `charges` | JSONB | có | - | JSONB charge (split) Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `charges` | JSONB | có | - | JSONB charge (split). Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `processor_merchant_id` | VARCHAR(64) | có | - | Merchant xử lý (mô hình platform) | - | [diễn giải] |
 | `created_by` | VARCHAR(255) | có | - | Chuỗi chỉ nguồn tạo | - | [diễn giải] |
 | `setup_future_usage_applied` | ENUM `FutureUsage` | có | - | Giá trị `setup_future_usage` đã áp (enum `FutureUsage`). Xem danh sách giá trị của `FutureUsage` dưới bảng. | - | [diễn giải] |
 | `network_transaction_id` | VARCHAR(255) | có | - | Mã giao dịch phía card network | - | [diễn giải] |
 | `is_overcapture_enabled` | BOOLEAN | có | - | Cờ overcapture | - | [diễn giải] |
-| `network_details` | JSONB | có | - | JSONB chi tiết network Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `network_details` | JSONB | có | - | JSONB chi tiết network. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `is_stored_credential` | BOOLEAN | có | - | Cờ dùng thông tin đã lưu | - | [diễn giải] |
 | `authorized_amount` | BIGINT | có | - | Số tiền đã authorize, minor unit | - | [diễn giải] |
 | `extended_authorization_last_applied_at` | TIMESTAMP | có | - | Lần cuối áp extended authorization | - | [diễn giải] |
 | `tokenization` | VARCHAR(64) | có | - | Cờ/chế độ tokenization (chuỗi) | - | [diễn giải] |
 | `encrypted_payment_method_data` | BYTEA | có | - | Dữ liệu phương thức thanh toán mã hóa `BYTEA`. Cảnh báo: không dùng trong analytics hay ví dụ công khai | - | [diễn giải] |
-| `installment_data` | JSONB | có | - | JSONB dữ liệu trả góp Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
-| `external_surcharge_details` | JSONB | có | - | JSONB phụ phí bên ngoài Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `installment_data` | JSONB | có | - | JSONB dữ liệu trả góp. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `external_surcharge_details` | JSONB | có | - | JSONB phụ phí bên ngoài. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `network_transaction_link_id` | VARCHAR(255) | có | - | Mã liên kết giao dịch network | - | [diễn giải] |
 | `sender_payment_instrument_id` | VARCHAR(255) | có | - | Mã công cụ thanh toán bên gửi | - | [diễn giải] |
-| `applied_offer_details` | JSONB | có | - | JSONB ưu đãi đã áp Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `applied_offer_details` | JSONB | có | - | JSONB ưu đãi đã áp. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `fingerprint_type` | VARCHAR(10) | có | - | Loại fingerprint (chuỗi ngắn) | - | [diễn giải] |
 | `payment_account_reference` | VARCHAR(255) | có | - | Payment Account Reference (PAR) của thẻ. Cảnh báo: định danh thẻ, không dùng trong ví dụ công khai | - | [diễn giải] |
-| `applied_overrides` | JSONB | có | - | JSONB ghi đè đã áp Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `applied_overrides` | JSONB | có | - | JSONB ghi đè đã áp. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 
 **Enum dùng trong bảng** (nhãn lấy từ migrations đã áp dụng **[nguồn]**; định nghĩa phía code ở `crates/common_enums/src/enums.rs`; không diễn giải thêm ý nghĩa):
 
@@ -518,15 +518,15 @@ Mục này liệt kê **toàn bộ cột** của 13 bảng trong §2.1 tại com
 | `refund_type` | ENUM `RefundType` | **không** | - | Loại refund (enum `RefundType`: `instant_refund`, `regular_refund`, `retry_refund`). Xem danh sách giá trị của `RefundType` dưới bảng. | - | [nguồn] |
 | `sent_to_gateway` | BOOLEAN | **không** | `false` | Đã gửi sang connector chưa. Mặc định `false` | - | [diễn giải] |
 | `refund_error_message` | TEXT | có | - | Thông báo lỗi refund | - | [diễn giải] |
-| `metadata` | JSON | có | - | JSON metadata do merchant gửi Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `metadata` | JSON | có | - | JSON metadata do merchant gửi. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `description` | VARCHAR(255) | có | - | Mô tả refund | - | [diễn giải] |
 | `refund_error_code` | TEXT | có | - | Mã lỗi refund | - | [diễn giải] |
 | `updated_by` | VARCHAR(32) | **không** | `'postgres_only'::character varying` | Chuỗi chỉ cách lưu/ai cập nhật (mặc định `'postgres_only'`) | - | [diễn giải] |
-| `charges` | JSONB | có | - | JSONB charge (split) Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `charges` | JSONB | có | - | JSONB charge (split). Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `organization_id` | VARCHAR(32) | **không** | `'default_org'::character varying` | Tổ chức (mặc định `'default_org'`) | - | [diễn giải] |
 | `connector_refund_data` | VARCHAR(512) | có | - | Dữ liệu refund phía connector, `VARCHAR(512)` | - | [diễn giải] |
 | `connector_transaction_data` | VARCHAR(512) | có | - | Dữ liệu giao dịch phía connector, `VARCHAR(512)` | - | [diễn giải] |
-| `split_refunds` | JSONB | có | - | JSONB refund chia Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `split_refunds` | JSONB | có | - | JSONB refund chia. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `unified_code` | VARCHAR(255) | có | `NULL::character varying` | Mã lỗi thống nhất của refund | - | [diễn giải] |
 | `unified_message` | VARCHAR(1024) | có | `NULL::character varying` | Thông báo lỗi thống nhất của refund | - | [diễn giải] |
 | `processor_refund_data` | TEXT | có | - | Dữ liệu refund phía processor, `TEXT` | - | [diễn giải] |
@@ -578,11 +578,11 @@ Mục này liệt kê **toàn bộ cột** của 13 bảng trong §2.1 tại com
 | `connector_status` | VARCHAR(255) | **không** | - | Trạng thái dispute do connector trả, chuỗi thô | - | [nguồn] |
 | `connector_reason` | VARCHAR(255) | có | - | Lý do dispute dạng text do connector trả | - | [diễn giải] |
 | `connector_updated_at` | TIMESTAMP | có | - | Thời điểm connector cập nhật dispute | - | [diễn giải] |
-| `evidence` | JSONB | **không** | `'{}'::jsonb` | JSONB bằng chứng phản bác. Mặc định `'{}'`. Cảnh báo: có thể chứa nội dung do merchant nhập, không đưa vào ví dụ công khai Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `evidence` | JSONB | **không** | `'{}'::jsonb` | JSONB bằng chứng phản bác. Mặc định `'{}'`. Cảnh báo: có thể chứa nội dung do merchant nhập, không đưa vào ví dụ công khai. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `organization_id` | VARCHAR(32) | **không** | `'default_org'::character varying` | Tổ chức (`NOT NULL`, mặc định `'default_org'`) | - | [diễn giải] |
 | `processor_merchant_id` | VARCHAR(64) | có | - | Merchant xử lý (mô hình platform) | - | [diễn giải] |
 | `created_by` | VARCHAR(255) | có | - | Chuỗi chỉ nguồn tạo | - | [diễn giải] |
-| `additional_details` | JSONB | có | - | JSONB chi tiết bổ sung Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `additional_details` | JSONB | có | - | JSONB chi tiết bổ sung. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 
 **Enum dùng trong bảng** (nhãn lấy từ migrations đã áp dụng **[nguồn]**; định nghĩa phía code ở `crates/common_enums/src/enums.rs`; không diễn giải thêm ý nghĩa):
 
@@ -620,7 +620,7 @@ Mục này liệt kê **toàn bộ cột** của 13 bảng trong §2.1 tại com
 | `last_modified` | TIMESTAMP | **không** | `(now())::timestamp without time zone` | Thời điểm sửa gần nhất (mặc định `now()`) | - | [diễn giải] |
 | `step_up_possible` | BOOLEAN | **không** | `false` | Có thể step-up (đẩy lên 3DS) sau lỗi này | - | [diễn giải] |
 | `clear_pan_possible` | BOOLEAN | **không** | `false` | Có thể retry bằng PAN thật sau lỗi này | - | [diễn giải] |
-| `feature_data` | JSONB | có | - | JSONB dữ liệu tính năng GSM Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `feature_data` | JSONB | có | - | JSONB dữ liệu tính năng GSM. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `feature` | VARCHAR(64) | có | `NULL::character varying` | Tính năng GSM (enum Rust `GsmFeature` hiện chỉ có `retry`) | - | [nguồn] |
 | `description` | VARCHAR(1024) | có | - | Mô tả lỗi | - | [diễn giải] |
 | `user_guidance_message` | VARCHAR(1024) | có | - | Thông điệp hướng dẫn khách | - | [diễn giải] |
@@ -649,25 +649,25 @@ Mục này liệt kê **toàn bộ cột** của 13 bảng trong §2.1 tại com
 | Tên cột | Kiểu PostgreSQL | Null? | Default | Ý nghĩa | Dùng cho | Nhãn |
 |---|---|---|---|---|---|---|
 | `connector_account_details` | BYTEA | **không** | - | Thông tin kết nối connector (khóa API...), mã hóa `BYTEA`, `NOT NULL`. Cảnh báo: bí mật, tuyệt đối không dùng trong analytics hay ví dụ công khai | - | [nguồn] |
-| `payment_methods_enabled` | JSON[] | có | - | Mảng JSON phương thức được bật Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
-| `metadata` | JSONB | có | - | JSONB metadata Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `payment_methods_enabled` | JSON[] | có | - | Mảng JSON phương thức được bật. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `metadata` | JSONB | có | - | JSONB metadata. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `connector_label` | VARCHAR(255) | có | - | Nhãn connector | - | [diễn giải] |
 | `business_country` | ENUM `CountryAlpha2` | có | - | Quốc gia kinh doanh (enum `CountryAlpha2`). Giá trị: xem `common_enums/src/enums.rs`. | - | [diễn giải] |
 | `business_label` | VARCHAR(255) | có | - | Nhãn kinh doanh (legacy) | - | [diễn giải] |
 | `business_sub_label` | VARCHAR(64) | có | - | Nhãn con (legacy) | - | [diễn giải] |
-| `frm_configs` | JSONB | có | - | JSONB cấu hình FRM (cột cũ) Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `frm_configs` | JSONB | có | - | JSONB cấu hình FRM (cột cũ). Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `created_at` | TIMESTAMP | **không** | - | Thời điểm tạo | - | [diễn giải] |
 | `modified_at` | TIMESTAMP | **không** | - | Thời điểm sửa gần nhất | - | [diễn giải] |
-| `connector_webhook_details` | JSONB | có | - | JSONB cấu hình webhook của connector Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
-| `frm_config` | JSONB[] | có | - | Mảng JSONB cấu hình FRM Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `connector_webhook_details` | JSONB | có | - | JSONB cấu hình webhook của connector. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `frm_config` | JSONB[] | có | - | Mảng JSONB cấu hình FRM. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `applepay_verified_domains` | TEXT[] | có | - | Mảng text domain Apple Pay đã xác minh | - | [diễn giải] |
-| `pm_auth_config` | JSONB | có | - | JSONB cấu hình xác thực phương thức thanh toán Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `pm_auth_config` | JSONB | có | - | JSONB cấu hình xác thực phương thức thanh toán. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `additional_merchant_data` | BYTEA | có | - | Dữ liệu merchant bổ sung, mã hóa `BYTEA`. Cảnh báo: không dùng trong analytics hay ví dụ công khai | - | [diễn giải] |
 | `connector_wallets_details` | BYTEA | có | - | Thông tin ví của connector, mã hóa `BYTEA`. Cảnh báo như trên | - | [diễn giải] |
 | `version` | ENUM `ApiVersion` | **không** | `'v1'::"ApiVersion"` | Phiên bản API (enum `ApiVersion`, mặc định `v1`) | - | [nguồn] |
 | `id` | VARCHAR(64) | có | - | Cột `id` do migration thêm vào (tên gợi ý định danh kiểu v2, mục đích chưa xác minh), nullable. Không dùng | - | [diễn giải] |
-| `connector_webhook_registration_details` | JSONB | có | - | JSONB chi tiết đăng ký webhook Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
-| `apple_pay_certificates` | JSONB | có | - | JSONB chứng chỉ Apple Pay. Cảnh báo: bí mật Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `connector_webhook_registration_details` | JSONB | có | - | JSONB chi tiết đăng ký webhook. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `apple_pay_certificates` | JSONB | có | - | JSONB chứng chỉ Apple Pay. Cảnh báo: bí mật. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `apple_pay_certificates_encrypted` | BYTEA | có | - | Chứng chỉ Apple Pay mã hóa `BYTEA`. Cảnh báo như trên | - | [diễn giải] |
 
 **Enum dùng trong bảng** (nhãn lấy từ migrations đã áp dụng **[nguồn]**; định nghĩa phía code ở `crates/common_enums/src/enums.rs`; không diễn giải thêm ý nghĩa):
@@ -687,8 +687,8 @@ Mục này liệt kê **toàn bộ cột** của 13 bảng trong §2.1 tại com
 |---|---|---|---|---|---|---|
 | `merchant_id` | VARCHAR(64) | **không** | - | Mã merchant (khóa chính) | Chiều Merchant | [nguồn] |
 | `merchant_name` | BYTEA | có | - | Tên merchant, mã hóa `BYTEA`. Cảnh báo: không dùng trong analytics hay ví dụ công khai (dữ liệu giả cần dùng tên hư cấu) | Hiển thị tên merchant - cần cơ chế giải mã hoặc bảng nhãn riêng | [diễn giải] |
-| `metadata` | JSONB | có | - | JSONB metadata Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | Ứng viên đánh dấu "merchant test" (chưa xác minh) | [diễn giải] |
-| `primary_business_details` | JSON | **không** | - | JSON ngành/quốc gia kinh doanh chính, `NOT NULL` Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | Ứng viên chiều "ngành hàng" (docs/02 §4.6, chưa xác minh) | [diễn giải] |
+| `metadata` | JSONB | có | - | JSONB metadata. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | Ứng viên đánh dấu "merchant test" (chưa xác minh) | [diễn giải] |
+| `primary_business_details` | JSON | **không** | - | JSON ngành/quốc gia kinh doanh chính, `NOT NULL`. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | Ứng viên chiều "ngành hàng" (docs/02 §4.6, chưa xác minh) | [diễn giải] |
 
 #### Các cột còn lại (33 cột)
 
@@ -699,24 +699,24 @@ Mục này liệt kê **toàn bộ cột** của 13 bảng trong §2.1 tại com
 | `payment_response_hash_key` | VARCHAR(255) | có | `NULL::character varying` | Khóa băm phản hồi. Cảnh báo: bí mật | - | [diễn giải] |
 | `redirect_to_merchant_with_http_post` | BOOLEAN | **không** | `false` | Chuyển hướng về merchant bằng HTTP POST | - | [diễn giải] |
 | `merchant_details` | BYTEA | có | - | Chi tiết merchant, mã hóa `BYTEA`. Cảnh báo như trên | - | [diễn giải] |
-| `webhook_details` | JSON | có | - | JSON cấu hình webhook Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `webhook_details` | JSON | có | - | JSON cấu hình webhook. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `sub_merchants_enabled` | BOOLEAN | có | `false` | Cờ cho phép sub-merchant | - | [diễn giải] |
 | `parent_merchant_id` | VARCHAR(64) | có | - | Merchant cha | - | [diễn giải] |
 | `publishable_key` | VARCHAR(128) | có | - | Khóa công khai (client) | - | [diễn giải] |
 | `storage_scheme` | ENUM `MerchantStorageScheme` | **không** | `'postgres_only'::"MerchantStorageScheme"` | Cách lưu dữ liệu của merchant (enum `MerchantStorageScheme`: `postgres_only`, `redis_kv`). Xem danh sách giá trị của `MerchantStorageScheme` dưới bảng. | - | [nguồn] |
 | `locker_id` | VARCHAR(64) | có | - | Mã locker | - | [diễn giải] |
-| `routing_algorithm` | JSON | có | - | JSON thuật toán routing (cột cũ ở mức merchant) Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `routing_algorithm` | JSON | có | - | JSON thuật toán routing (cột cũ ở mức merchant). Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `intent_fulfillment_time` | BIGINT | có | - | Thời gian tối đa hoàn tất đơn, đơn vị chưa xác minh | - | [diễn giải] |
 | `created_at` | TIMESTAMP | **không** | - | Thời điểm tạo | - | [diễn giải] |
 | `modified_at` | TIMESTAMP | **không** | - | Thời điểm sửa gần nhất | - | [diễn giải] |
-| `frm_routing_algorithm` | JSONB | có | - | JSONB routing FRM Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
-| `payout_routing_algorithm` | JSONB | có | - | JSONB routing payout Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `frm_routing_algorithm` | JSONB | có | - | JSONB routing FRM. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `payout_routing_algorithm` | JSONB | có | - | JSONB routing payout. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `organization_id` | VARCHAR(32) | **không** | - | Tổ chức chứa merchant, `NOT NULL` | - | [diễn giải] |
 | `is_recon_enabled` | BOOLEAN | **không** | `false` | Cờ bật tính năng recon tích hợp sẵn của Hyperswitch. Không liên quan tới đối soát của dự án (docs/02 mục 6) | - | [diễn giải] |
 | `default_profile` | VARCHAR(64) | có | - | Profile mặc định | - | [diễn giải] |
 | `recon_status` | ENUM `ReconStatus` | **không** | `'not_requested'::"ReconStatus"` | Trạng thái recon (enum `ReconStatus`; mặc định `not_requested`). Xem danh sách giá trị của `ReconStatus` dưới bảng. | - | [nguồn] |
-| `payment_link_config` | JSONB | có | - | JSONB cấu hình payment link Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
-| `pm_collect_link_config` | JSONB | có | - | JSONB cấu hình link thu phương thức thanh toán Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `payment_link_config` | JSONB | có | - | JSONB cấu hình payment link. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `pm_collect_link_config` | JSONB | có | - | JSONB cấu hình link thu phương thức thanh toán. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `version` | ENUM `ApiVersion` | **không** | `'v1'::"ApiVersion"` | Phiên bản API (enum `ApiVersion`, mặc định `v1`) | - | [nguồn] |
 | `is_platform_account` | BOOLEAN | **không** | `false` | Cờ merchant nền tảng | - | [diễn giải] |
 | `id` | VARCHAR(64) | có | - | Cột `id` do migration thêm vào (tên gợi ý định danh kiểu v2, mục đích chưa xác minh), nullable. Không dùng | - | [diễn giải] |
@@ -725,7 +725,7 @@ Mục này liệt kê **toàn bộ cột** của 13 bảng trong §2.1 tại com
 | `network_tokenization_credentials` | BYTEA | có | - | Credential network tokenization, mã hóa `BYTEA`. Cảnh báo: bí mật | - | [diễn giải] |
 | `fingerprint_secret` | VARCHAR(128) | có | - | Khóa bí mật dùng băm fingerprint. Cảnh báo: bí mật, không đưa vào analytics hay ví dụ công khai | - | [diễn giải] |
 | `offer_engine_config` | BYTEA | có | - | Cấu hình offer engine, mã hóa `BYTEA`. Cảnh báo như trên | - | [diễn giải] |
-| `apple_pay_certificates` | JSONB | có | - | JSONB chứng chỉ Apple Pay. Cảnh báo: bí mật Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `apple_pay_certificates` | JSONB | có | - | JSONB chứng chỉ Apple Pay. Cảnh báo: bí mật. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `apple_pay_certificates_encrypted` | BYTEA | có | - | Chứng chỉ Apple Pay mã hóa `BYTEA`. Cảnh báo như trên | - | [diễn giải] |
 
 **Enum dùng trong bảng** (nhãn lấy từ migrations đã áp dụng **[nguồn]**; định nghĩa phía code ở `crates/common_enums/src/enums.rs`; không diễn giải thêm ý nghĩa):
@@ -746,16 +746,16 @@ Mục này liệt kê **toàn bộ cột** của 13 bảng trong §2.1 tại com
 | `profile_id` | VARCHAR(64) | **không** | - | Mã profile (khóa chính) | Chiều Profile; điểm nối từ `payment_intent.profile_id` | [nguồn] |
 | `merchant_id` | VARCHAR(64) | **không** | - | Merchant sở hữu profile | Chiều Merchant | [nguồn] |
 | `profile_name` | VARCHAR(64) | **không** | - | Tên profile | Hiển thị | [diễn giải] |
-| `routing_algorithm` | JSON | có | - | JSON thuật toán routing của profile Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | Cấu hình routing (PERF-01 theo cách routing, DS-1) - ứng viên | [diễn giải] |
+| `routing_algorithm` | JSON | có | - | JSON thuật toán routing của profile. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | Cấu hình routing (PERF-01 theo cách routing, DS-1) - ứng viên | [diễn giải] |
 | `session_expiry` | BIGINT | có | - | Thời hạn phiên thanh toán (`BIGINT`, đơn vị chưa xác minh) | PERF-06 "bỏ ngang quá hạn phiên" - ứng viên | [diễn giải] |
-| `authentication_connector_details` | JSONB | có | - | JSONB connector xác thực 3DS Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | PERF-06 - ứng viên | [diễn giải] |
-| `dynamic_routing_algorithm` | JSON | có | - | JSON routing động Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | DS-1 - ứng viên | [diễn giải] |
+| `authentication_connector_details` | JSONB | có | - | JSONB connector xác thực 3DS. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | PERF-06 - ứng viên | [diễn giải] |
+| `dynamic_routing_algorithm` | JSON | có | - | JSON routing động. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | DS-1 - ứng viên | [diễn giải] |
 | `is_auto_retries_enabled` | BOOLEAN | có | - | Bật auto-retry (retry tự động sang connector khác). Nullable | Cấu hình retry cho KPI-PERF-03 | [nguồn] |
 | `max_auto_retries_enabled` | SMALLINT | có | - | Số lần auto-retry tối đa (`SMALLINT`). Hàm `get_retries` (`core/payments/retry.rs`) dùng giá trị truyền vào nếu có, rồi đến cấu hình mức merchant, cuối cùng mới đến cột này | Cấu hình retry cho KPI-PERF-03 | [nguồn] |
-| `card_testing_guard_config` | JSONB | có | - | JSONB cấu hình chống dò thẻ Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | PERF-05 (dò thẻ) - ứng viên | [diễn giải] |
+| `card_testing_guard_config` | JSONB | có | - | JSONB cấu hình chống dò thẻ. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | PERF-05 (dò thẻ) - ứng viên | [diễn giải] |
 | `force_3ds_challenge` | BOOLEAN | có | `false` | Ép thử thách 3DS | PERF-06 - ứng viên | [diễn giải] |
-| `three_ds_decision_rule_algorithm` | JSONB | có | - | JSONB luật quyết định 3DS Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | PERF-06 - ứng viên | [diễn giải] |
-| `acquirer_config_map` | JSONB | có | - | JSONB cấu hình acquirer Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | Chiều acquirer - ứng viên | [diễn giải] |
+| `three_ds_decision_rule_algorithm` | JSONB | có | - | JSONB luật quyết định 3DS. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | PERF-06 - ứng viên | [diễn giải] |
+| `acquirer_config_map` | JSONB | có | - | JSONB cấu hình acquirer. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | Chiều acquirer - ứng viên | [diễn giải] |
 | `merchant_category_code` | VARCHAR(16) | có | `NULL::character varying` | Mã MCC (`VARCHAR(16)`) | Ứng viên chiều "ngành hàng" (docs/02 §4.6, chưa xác minh) | [diễn giải] |
 | `is_manual_retry_enabled` | BOOLEAN | có | - | Bật retry thủ công (do khách) | Phân biệt retry khách/tự động (PERF-03) - ứng viên | [diễn giải] |
 
@@ -769,17 +769,17 @@ Mục này liệt kê **toàn bộ cột** của 13 bảng trong §2.1 tại com
 | `enable_payment_response_hash` | BOOLEAN | **không** | `true` | Bật băm phản hồi | - | [diễn giải] |
 | `payment_response_hash_key` | VARCHAR(255) | có | `NULL::character varying` | Khóa băm phản hồi. Cảnh báo: bí mật | - | [diễn giải] |
 | `redirect_to_merchant_with_http_post` | BOOLEAN | **không** | `false` | Chuyển hướng bằng HTTP POST | - | [diễn giải] |
-| `webhook_details` | JSON | có | - | JSON cấu hình webhook Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
-| `metadata` | JSON | có | - | JSON metadata Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `webhook_details` | JSON | có | - | JSON cấu hình webhook. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `metadata` | JSON | có | - | JSON metadata. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `intent_fulfillment_time` | BIGINT | có | - | Thời gian tối đa hoàn tất đơn | - | [diễn giải] |
-| `frm_routing_algorithm` | JSONB | có | - | JSONB routing FRM Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
-| `payout_routing_algorithm` | JSONB | có | - | JSONB routing payout Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `frm_routing_algorithm` | JSONB | có | - | JSONB routing FRM. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `payout_routing_algorithm` | JSONB | có | - | JSONB routing payout. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `is_recon_enabled` | BOOLEAN | **không** | `false` | Cờ recon tích hợp của Hyperswitch (không liên quan đối soát của dự án) | - | [diễn giải] |
 | `applepay_verified_domains` | TEXT[] | có | - | Mảng text domain Apple Pay | - | [diễn giải] |
-| `payment_link_config` | JSONB | có | - | JSONB cấu hình payment link Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
-| `payout_link_config` | JSONB | có | - | JSONB cấu hình payout link Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `payment_link_config` | JSONB | có | - | JSONB cấu hình payment link. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `payout_link_config` | JSONB | có | - | JSONB cấu hình payout link. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `is_extended_card_info_enabled` | BOOLEAN | có | `false` | Cờ thông tin thẻ mở rộng | - | [diễn giải] |
-| `extended_card_info_config` | JSONB | có | - | JSONB cấu hình thông tin thẻ mở rộng Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `extended_card_info_config` | JSONB | có | - | JSONB cấu hình thông tin thẻ mở rộng. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `is_connector_agnostic_mit_enabled` | BOOLEAN | có | `false` | Cờ MIT không phụ thuộc connector | - | [diễn giải] |
 | `use_billing_as_payment_method_billing` | BOOLEAN | có | `true` | Dùng billing của đơn làm billing phương thức | - | [diễn giải] |
 | `collect_shipping_details_from_wallet_connector` | BOOLEAN | có | `false` | Thu địa chỉ giao hàng từ ví | - | [diễn giải] |
@@ -793,7 +793,7 @@ Mục này liệt kê **toàn bộ cột** của 13 bảng trong §2.1 tại com
 | `is_network_tokenization_enabled` | BOOLEAN | **không** | `false` | Bật network tokenization | - | [diễn giải] |
 | `always_request_extended_authorization` | BOOLEAN | có | - | Luôn yêu cầu extended authorization | - | [diễn giải] |
 | `is_click_to_pay_enabled` | BOOLEAN | **không** | `false` | Bật Click to Pay | - | [diễn giải] |
-| `authentication_product_ids` | JSONB | có | - | JSONB mã sản phẩm xác thực Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `authentication_product_ids` | JSONB | có | - | JSONB mã sản phẩm xác thực. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `card_testing_secret_key` | BYTEA | có | - | Khóa bí mật chống dò thẻ, mã hóa `BYTEA`. Cảnh báo: bí mật | - | [diễn giải] |
 | `is_clear_pan_retries_enabled` | BOOLEAN | **không** | `false` | Bật retry bằng PAN thật | - | [diễn giải] |
 | `is_debit_routing_enabled` | BOOLEAN | **không** | `false` | Bật debit routing | - | [diễn giải] |
@@ -806,14 +806,14 @@ Mục này liệt kê **toàn bộ cột** của 13 bảng trong §2.1 tại com
 | `always_enable_overcapture` | BOOLEAN | có | - | Luôn bật overcapture | - | [diễn giải] |
 | `billing_processor_id` | VARCHAR(64) | có | - | Connector billing | - | [diễn giải] |
 | `is_external_vault_enabled` | BOOLEAN | có | - | Bật vault ngoài | - | [diễn giải] |
-| `external_vault_connector_details` | JSONB | có | - | JSONB connector vault ngoài Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `external_vault_connector_details` | JSONB | có | - | JSONB connector vault ngoài. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `is_l2_l3_enabled` | BOOLEAN | có | - | Bật dữ liệu L2/L3 | - | [diễn giải] |
 | `network_tokenization_credentials` | BYTEA | có | - | Credential network tokenization, mã hóa `BYTEA`. Cảnh báo: bí mật | - | [diễn giải] |
-| `payment_method_blocking` | JSONB | có | - | JSONB cấu hình chặn phương thức Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
-| `default_fallback_routing` | JSONB | có | - | JSONB routing dự phòng mặc định Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
-| `surcharge_connector_details` | JSONB | có | - | JSONB connector phụ phí Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `payment_method_blocking` | JSONB | có | - | JSONB cấu hình chặn phương thức. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `default_fallback_routing` | JSONB | có | - | JSONB routing dự phòng mặc định. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `surcharge_connector_details` | JSONB | có | - | JSONB connector phụ phí. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `order_fulfillment_time` | BIGINT | có | - | Thời gian tối đa hoàn tất đơn (`BIGINT`) | - | [diễn giải] |
-| `apple_pay_certificates` | JSONB | có | - | JSONB chứng chỉ Apple Pay. Cảnh báo: bí mật Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `apple_pay_certificates` | JSONB | có | - | JSONB chứng chỉ Apple Pay. Cảnh báo: bí mật. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `apple_pay_certificates_encrypted` | BYTEA | có | - | Chứng chỉ Apple Pay mã hóa `BYTEA`. Cảnh báo như trên | - | [diễn giải] |
 | `auto_fallback_capture_method` | VARCHAR(16) | có | - | Capture method dự phòng (chuỗi) | - | [diễn giải] |
 
@@ -841,8 +841,8 @@ Mục này liệt kê **toàn bộ cột** của 13 bảng trong §2.1 tại com
 | `phone` | BYTEA | có | - | Số điện thoại, mã hóa `BYTEA`. Cảnh báo như trên | - | [diễn giải] |
 | `phone_country_code` | VARCHAR(8) | có | - | Mã vùng điện thoại | - | [diễn giải] |
 | `description` | VARCHAR(255) | có | - | Mô tả khách | - | [diễn giải] |
-| `metadata` | JSON | có | - | JSON metadata Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
-| `connector_customer` | JSONB | có | - | JSONB mã khách phía connector Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `metadata` | JSON | có | - | JSON metadata. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `connector_customer` | JSONB | có | - | JSONB mã khách phía connector. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `modified_at` | TIMESTAMP | **không** | - | Thời điểm sửa gần nhất | - | [diễn giải] |
 | `default_payment_method_id` | VARCHAR(64) | có | - | Phương thức thanh toán mặc định | - | [diễn giải] |
 | `updated_by` | VARCHAR(64) | có | - | Chuỗi chỉ cách lưu/ai cập nhật | - | [diễn giải] |
@@ -852,7 +852,7 @@ Mục này liệt kê **toàn bộ cột** của 13 bảng trong §2.1 tại com
 | `last_modified_by` | VARCHAR(255) | có | - | Chuỗi chỉ nguồn sửa gần nhất | - | [diễn giải] |
 | `document_details` | BYTEA | có | - | Chi tiết giấy tờ, mã hóa `BYTEA`. Cảnh báo như trên | - | [diễn giải] |
 | `id` | VARCHAR(64) | có | - | Cột `id` do migration thêm vào (tên gợi ý định danh kiểu v2, mục đích chưa xác minh), nullable. Không dùng | - | [diễn giải] |
-| `preferred_connectors` | JSONB | có | - | JSONB connector ưu tiên Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `preferred_connectors` | JSONB | có | - | JSONB connector ưu tiên. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 
 ### 5.11 `fraud_check`
 
@@ -880,10 +880,10 @@ Mục này liệt kê **toàn bộ cột** của 13 bảng trong §2.1 tại com
 | `payment_id` | VARCHAR(64) | có | - | Mã đơn. Nullable | - | [diễn giải] |
 | `frm_name` | VARCHAR(255) | **không** | - | Tên nhà cung cấp FRM | - | [diễn giải] |
 | `frm_transaction_id` | VARCHAR(255) | có | - | Mã giao dịch phía FRM | - | [diễn giải] |
-| `frm_reason` | JSONB | có | - | JSONB lý do Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `frm_reason` | JSONB | có | - | JSONB lý do. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `frm_error` | VARCHAR(255) | có | - | Thông báo lỗi của FRM | - | [diễn giải] |
-| `payment_details` | JSONB | có | - | JSONB chi tiết thanh toán gửi FRM. Cảnh báo: có thể chứa thông tin thẻ/khách Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
-| `metadata` | JSONB | có | - | JSONB metadata Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `payment_details` | JSONB | có | - | JSONB chi tiết thanh toán gửi FRM. Cảnh báo: có thể chứa thông tin thẻ/khách. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `metadata` | JSONB | có | - | JSONB metadata. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `last_step` | VARCHAR(64) | **không** | `'processing'::character varying` | Bước hiện tại của quy trình FRM (`VARCHAR(64)`, mặc định `'processing'`). Enum Rust `FraudCheckLastStep`: `processing`, `checkout_or_sale`, `transaction_or_record_refund`, `fulfillment`, `po_frm` | - | [nguồn] |
 | `payment_capture_method` | ENUM `CaptureMethod` | có | - | Cách capture của đơn lúc kiểm tra (enum `CaptureMethod`). Xem danh sách giá trị của `CaptureMethod` dưới bảng. | - | [diễn giải] |
 | `processor_merchant_id` | VARCHAR(64) | có | - | Merchant xử lý (mô hình platform) | - | [diễn giải] |
@@ -915,7 +915,7 @@ Mục này liệt kê **toàn bộ cột** của 13 bảng trong §2.1 tại com
 
 | Tên cột | Kiểu PostgreSQL | Null? | Default | Ý nghĩa | Dùng cho | Nhãn |
 |---|---|---|---|---|---|---|
-| `metadata` | JSONB | có | - | JSONB metadata Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
+| `metadata` | JSONB | có | - | JSONB metadata. Cấu trúc JSON chưa xác minh, không giả định mọi dòng cùng shape. | - | [diễn giải] |
 | `processor_merchant_id` | VARCHAR(64) | có | - | Merchant xử lý (mô hình platform) | - | [diễn giải] |
 | `created_by` | VARCHAR(255) | có | - | Chuỗi chỉ nguồn tạo | - | [diễn giải] |
 | `profile_id` | VARCHAR(64) | có | - | Profile | - | [diễn giải] |
@@ -1054,3 +1054,27 @@ Mục này chỉ nêu cột đầu vào có sẵn; không thiết kế mô hình
   5. Bảng ánh xạ `gateway_status_map.error_category` (7 giá trị) sang 6 nhóm lỗi của docs/02, và giá trị `flow`/`sub_flow` dùng khi join (§6.2).
   6. Bảng gom nhóm `dispute.connector_reason_code` (§6.5, §6.6).
   7. Cách xử lý `NULL` của `payment_attempt.retry_type` và `merchant_connector_account.test_mode` (§6.1, §6.2).
+
+---
+
+## 7. Nguồn tham khảo
+
+Mọi liên kết dưới đây trỏ tới **commit cố định** `1592793d526a62dc08e70f4480ea16eed1728301` (2026-10-08) của repo Hyperswitch (Apache 2.0), nên không đổi khi nhánh chính của họ thay đổi. Dự án chỉ trích dẫn đường dẫn và commit, không copy code (xem CLAUDE.md).
+
+| Nguồn | Liên kết | Dùng để xác minh |
+|---|---|---|
+| Schema Diesel v1 | [`crates/diesel_models/src/schema.rs`](https://github.com/juspay/hyperswitch/blob/1592793d526a62dc08e70f4480ea16eed1728301/crates/diesel_models/src/schema.rs) | Tên bảng, tên cột, khóa chính, số cột (§2, §5) |
+| Migrations v1 | [`migrations/`](https://github.com/juspay/hyperswitch/tree/1592793d526a62dc08e70f4480ea16eed1728301/migrations) | Kiểu PostgreSQL, null?, default, nhãn enum (§5). Tổng 540 thư mục, mỗi thư mục có `up.sql` |
+| Enum | [`crates/common_enums/src/enums.rs`](https://github.com/juspay/hyperswitch/blob/1592793d526a62dc08e70f4480ea16eed1728301/crates/common_enums/src/enums.rs) | Nhãn trạng thái, `RetryType`, `Currency::is_zero_decimal_currency` (§4, §5) |
+| Hàm thời gian | [`crates/common_utils/src/lib.rs`](https://github.com/juspay/hyperswitch/blob/1592793d526a62dc08e70f4480ea16eed1728301/crates/common_utils/src/lib.rs) | `date_time::now()` ghi UTC (§5.0) |
+| Model lưu trữ | [`crates/diesel_models/src/`](https://github.com/juspay/hyperswitch/tree/1592793d526a62dc08e70f4480ea16eed1728301/crates/diesel_models/src) | Kiểu Rust của cột, cột mã hóa (§5) |
+| Luồng thanh toán | [`crates/router/src/core/payments/`](https://github.com/juspay/hyperswitch/tree/1592793d526a62dc08e70f4480ea16eed1728301/crates/router/src/core/payments) | `retry.rs`, `helpers.rs`, `operations/payment_create.rs`, `operations/payment_capture.rs` (§4) |
+| Refund, webhook | [`core/refunds.rs`](https://github.com/juspay/hyperswitch/blob/1592793d526a62dc08e70f4480ea16eed1728301/crates/router/src/core/refunds.rs), [`core/webhooks/incoming.rs`](https://github.com/juspay/hyperswitch/blob/1592793d526a62dc08e70f4480ea16eed1728301/crates/router/src/core/webhooks/incoming.rs) | Tạo refund, tạo dispute (§4.1) |
+| Định dạng ID | [`crates/common_utils/src/id_type/payment.rs`](https://github.com/juspay/hyperswitch/blob/1592793d526a62dc08e70f4480ea16eed1728301/crates/common_utils/src/id_type/payment.rs) | `get_attempt_id` (§4.1) |
+
+**Phần nào đã xác minh từ source, phần nào chưa.**
+
+- **Đã xác minh [nguồn]:** danh sách 13 bảng và 487 cột (tên, kiểu, null?, default) bằng cách áp toàn bộ migrations lên PostgreSQL 16 dùng một lần rồi đọc `information_schema.columns`, đối chiếu với `schema.rs`; nhãn enum trạng thái; các đoạn code được nêu tên trong §4.1.
+- **Chưa xác minh [diễn giải]:** ý nghĩa nghiệp vụ của cột suy từ tên; cấu trúc bên trong cột JSON/JSONB; việc code đặt giá trị cho các cột như `retry_type`; luồng đồng bộ trạng thái ngoài các hàm đã đọc.
+- **Không nằm trong source:** quan hệ giữa các bảng là quan hệ logic vì schema không khai báo khóa ngoại (§1.1).
+- **Tài liệu nội bộ liên quan:** [01-payment-basics.md](01-payment-basics.md), [02-business-problems.md](02-business-problems.md), [decisions/001-use-hyperswitch-schema.md](decisions/001-use-hyperswitch-schema.md), [đặc tả](superpowers/specs/2026-10-09-oltp-schema-reference-design.md).
