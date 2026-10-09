@@ -27,7 +27,7 @@ Nền tảng dữ liệu cho một **PSP / payment gateway / payment orchestrato
 |---|---|---|---|
 | 01 | [docs/01-payment-basics.md](docs/01-payment-basics.md) | Thanh toán online hoạt động thế nào: các bên, dòng tiền, vòng đời giao dịch, phí, thuật ngữ | Bản nháp |
 | 02 | [docs/02-business-problems.md](docs/02-business-problems.md) | Các bài toán PSP cần giải, KPI, bài toán DS về sau | Đã duyệt |
-| 03 | `docs/03-data-sources.md` | Dữ liệu lấy từ đâu, nguồn nào thật / tham khảo / giả lập | Chưa viết |
+| 03 | [docs/03-data-sources.md](docs/03-data-sources.md) | Dữ liệu lấy từ đâu: OLTP, file settlement 3 connector, tỷ giá, biểu phí, danh mục merchant, MCC | Đã duyệt |
 | 04 | [docs/04-oltp-schema-reference.md](docs/04-oltp-schema-reference.md) | Tham chiếu các bảng và cột OLTP của Hyperswitch (13 bảng, từ điển cột, ánh xạ KPI) | Bản nháp, chờ duyệt |
 | 05 | `docs/05-fake-data-rules.md` | Luật sinh dữ liệu giả | Chưa viết |
 
