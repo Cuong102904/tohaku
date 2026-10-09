@@ -1,6 +1,6 @@
 # 05 — Luật sinh dữ liệu giả
 
-- **Trạng thái:** bản chi tiết, chờ duyệt.
+- **Trạng thái:** đã duyệt (2026-10-09).
 - **Ngày:** 2026-10-09
 - **Đọc trước:** `02` (bài toán, KPI, giả định A1–A10), `03` (nguồn dữ liệu), `04` (bảng OLTP), `decisions/006` (kiến trúc).
 - **Phạm vi tài liệu:** mô tả **dữ liệu nào được sinh ra và theo quy luật nào**. Không mô tả code. Mọi con số là **tham số mặc định**, sẽ đặt trong file cấu hình khi viết code và đổi được mà không sửa code. Nhãn nguồn gốc mặc định là **giả lập**, trừ khi ghi khác.
