@@ -1,7 +1,7 @@
 # 02 — Các bài toán nghiệp vụ
 
 > **Mục đích:** trả lời câu hỏi *"dữ liệu này dùng để làm gì?"*: ai trong PSP cần biết điều gì, đo bằng con số nào, và tính con số đó ra sao.
-> **Trạng thái:** **bản chi tiết, chờ duyệt.** Bản đơn giản đã duyệt ở commit `d9e18b2`.
+> **Trạng thái:** **bản chi tiết, đã duyệt** (2026-10-09). Bản đơn giản đã duyệt ở commit `d9e18b2`. Câu hỏi mở về schema phát sinh khi viết tài liệu 04 nằm ở `04-oltp-schema-reference.md` §6.7 (OQ-04-xx).
 > **Đọc trước:** [01-payment-basics.md](01-payment-basics.md).
 > **Cách đọc:** mục 1–3 cho cái nhìn tổng quan. Mục 4 là các định nghĩa dùng chung, **phải đọc trước khi đọc chi tiết KPI**. Mục 5–8 đi vào chi tiết từng bài toán.
 
@@ -54,6 +54,11 @@ Bài toán 1 và 4 là những gì PSP nào cũng đo; bản thân Hyperswitch c
 | A3 | Độ dài lịch sử dữ liệu giả | **12 tháng** |
 | A4 | Quy mô | **20–50 merchant**, **3 connector** (mỗi connector một format settlement) |
 | A5 | Tần suất cập nhật | Hiệu suất: **hằng giờ**. Đối soát, phí, khiếu nại: **hằng ngày** |
+| A6 | Refund và phí MDR | Khi refund, PSP **không hoàn** MDR cho merchant. Là tham số theo hợp đồng |
+| A7 | Ngưỡng chargeback | Cảnh báo **0,65%**, vượt **0,9%**. Là tham số cấu hình; chỉ để demo, phải kiểm lại theo chương trình hiện hành của từng scheme trước khi trình bày với khách |
+| A8 | Dispute sắp quá hạn | Còn **≤ 3 ngày** tới hạn phản hồi. Là tham số |
+| A9 | Attempt treo | Ở trạng thái "Đang xử lý" **quá 24 giờ**. Là tham số |
+| A10 | Chỉ tiêu đối soát trên dữ liệu giả | Bắt được **≥ 99%** số khoản lệch đã cài, báo nhầm **≤ 1%**. Là chỉ số chất lượng nội bộ |
 
 ### 4.2 Tiền
 
@@ -316,7 +321,7 @@ sequenceDiagram
 - **File gửi lại:** nếu acquirer gửi lại file cùng ngày cho cùng một connector, bản mới **thay thế** bản cũ, không cộng dồn. Còn một dòng xuất hiện hai lần **trong cùng một file**, hoặc ở hai file khác ngày, thì là `duplicate`.
 - **Một capture có thể được quyết toán thành nhiều dòng**, nên việc ghép cho phép quan hệ nhiều-một.
 - **Dữ liệu đến muộn:** kết quả đối soát của một ngày cũ **được phép thay đổi** khi file đến muộn. Báo cáo luôn ghi rõ "tính đến ngày …".
-- **Kiểm tra độ chính xác của chính bước đối soát:** do dữ liệu là giả lập, generator ghi lại đáp án cho mọi khoản lệch đã cài vào. Pipeline phải bắt được ≥ 99% số khoản lệch đã cài. Đây là chỉ số chất lượng nội bộ, không phải KPI nghiệp vụ.
+- **Kiểm tra độ chính xác của chính bước đối soát:** do dữ liệu là giả lập, generator ghi lại đáp án cho mọi khoản lệch đã cài vào. Pipeline phải bắt được **≥ 99%** số khoản lệch đã cài, và **tỷ lệ báo nhầm** (khoản pipeline báo lệch nhưng đáp án nói không lệch) phải **≤ 1%** (giả định A10). Đây là chỉ số chất lượng nội bộ, không phải KPI nghiệp vụ.
 
 ---
 
@@ -488,12 +493,4 @@ KPI ở trên trả lời câu hỏi **"đã xảy ra gì"**. DS trả lời **"
 
 ## 12. Câu hỏi còn mở
 
-| # | Câu hỏi | Đề xuất mặc định |
-|---|---|---|
-| Q6 | Khi refund, PSP có hoàn MDR cho merchant không? | Không hoàn. Cấu hình được theo hợp đồng |
-| Q7 | Ngưỡng chargeback cảnh báo / vượt | 0,65% / 0,9%, là tham số cấu hình |
-| Q8 | Hạn "sắp quá hạn" cho dispute | 3 ngày |
-| Q9 | Attempt "đang xử lý" bao lâu thì coi là treo | 24 giờ |
-| Q10 | Chỉ tiêu bắt lệch đối soát trên dữ liệu giả | ≥ 99% số khoản lệch đã cài |
-
-Câu Q1–Q5 đã chốt, xem mục 4.1.
+Không còn câu hỏi mở trong tài liệu này. Q1–Q5 đã chốt thành giả định A1–A5, Q6–Q10 thành A6–A10 (mục 4.1). Các câu hỏi về schema và dữ liệu nguồn nằm ở `04-oltp-schema-reference.md` §6.7.
