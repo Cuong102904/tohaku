@@ -25,10 +25,26 @@ Một giao dịch thẻ có **hai giai đoạn tách rời nhau về thời gian
 
 ### 2.1 Authorization: xin phép (realtime, vài giây)
 
-```
-Chủ thẻ ─▶ Merchant ─▶ PSP ─▶ Acquirer ─▶ Card scheme ─▶ Issuer
-                                                           │ kiểm tra: đủ tiền? thẻ hợp lệ? có dấu hiệu gian lận?
-Chủ thẻ ◀─ Merchant ◀─ PSP ◀─ Acquirer ◀─ Card scheme ◀────┘ trả lời: approve / decline
+```mermaid
+sequenceDiagram
+    actor Customer as Chủ thẻ
+    participant Merchant
+    participant PSP as PSP / orchestrator
+    participant Acquirer as Acquirer / processor
+    participant Scheme as Card scheme
+    participant Issuer
+
+    Customer->>Merchant: Yêu cầu thanh toán
+    Merchant->>PSP: Tạo PaymentIntent
+    PSP->>PSP: Chọn connector, tạo PaymentAttempt
+    PSP->>Acquirer: Gửi yêu cầu authorization
+    Acquirer->>Scheme: Chuyển yêu cầu cấp phép
+    Scheme->>Issuer: Kiểm tra giao dịch
+    Issuer-->>Scheme: Approve hoặc decline
+    Scheme-->>Acquirer: Trả kết quả
+    Acquirer-->>PSP: Trả kết quả attempt
+    PSP-->>Merchant: Thông báo kết quả thanh toán
+    Merchant-->>Customer: Hiển thị kết quả
 ```
 
 - Nếu approve, issuer **giữ (hold) tiền** trên thẻ. Tiền **chưa chuyển đi**.
@@ -38,10 +54,25 @@ Chủ thẻ ◀─ Merchant ◀─ PSP ◀─ Acquirer ◀─ Card scheme ◀─
 
 ### 2.2 Clearing & settlement: quyết toán (batch, sau vài ngày)
 
-```
-Issuer ──tiền──▶ Card scheme ──tiền──▶ Acquirer ──tiền (đã trừ phí)──▶ PSP / Merchant
-                                         │
-                                         └──▶ gửi FILE SETTLEMENT: liệt kê giao dịch đã quyết toán, phí, số tiền thực nhận
+```mermaid
+sequenceDiagram
+    participant Issuer
+    participant Scheme as Card scheme
+    participant Acquirer
+    participant PSP
+    participant Merchant
+    participant Report as File settlement
+
+    Issuer->>Scheme: Chuyển tiền quyết toán
+    Scheme->>Acquirer: Chuyển tiền quyết toán
+    Acquirer->>Acquirer: Trừ phí, tính số tiền thực nhận
+    alt PSP nhận tiền thay Merchant
+        Acquirer-->>PSP: Chuyển tiền sau phí
+        PSP-->>Merchant: Chuyển payout cho Merchant
+    else Acquirer trả trực tiếp Merchant
+        Acquirer-->>Merchant: Chuyển tiền sau phí
+    end
+    Acquirer-->>Report: Ghi giao dịch, phí và số tiền thực nhận
 ```
 
 - Thường diễn ra từ **T+1 đến T+3** (T là ngày capture), tùy acquirer và loại thẻ.
@@ -64,10 +95,54 @@ Nếu PSP nhận tiền thay merchant, PSP sẽ chuyển tiếp cho merchant sau
   - connector A lỗi, hệ thống tự động thử sang connector B (**retry / fallback**);
   - khách đổi phương thức thanh toán.
 
-```
-payment_intent #123 (500.000đ)  ── status: succeeded
-   ├── attempt 1  connector=A  status=failure     (error: issuer timeout → soft decline)
-   └── attempt 2  connector=B  status=charged     ← active_attempt_id trỏ vào đây
+```mermaid
+sequenceDiagram
+    actor Customer as Chủ thẻ
+    participant Merchant
+    participant PSP as Hyperswitch / PSP
+    participant ConnectorA as Connector A
+    participant ConnectorB as Connector B
+    participant Acquirer
+
+    Customer->>Merchant: Đặt hàng và yêu cầu thanh toán
+    Merchant->>PSP: Tạo PaymentIntent
+    PSP->>ConnectorA: PaymentAttempt 1: authorize
+    ConnectorA->>Acquirer: Gửi giao dịch
+    Acquirer-->>ConnectorA: Trả kết quả authorization
+    alt Attempt 1 được approve
+        ConnectorA-->>PSP: Attempt được chấp thuận
+    else Decline tạm thời và được phép retry
+        ConnectorA-->>PSP: Attempt 1 bị từ chối tạm thời
+        PSP->>ConnectorB: PaymentAttempt tiếp theo: authorize
+        ConnectorB->>Acquirer: Gửi lại giao dịch qua connector khác
+        Acquirer-->>ConnectorB: Approve
+        ConnectorB-->>PSP: Attempt được chấp thuận
+    else Bị từ chối hoặc không được retry
+        ConnectorA-->>PSP: Attempt bị từ chối
+        PSP-->>Merchant: Thanh toán thất bại
+        Merchant-->>Customer: Thông báo thất bại
+    end
+    opt Có attempt được chấp thuận
+        alt Capture tự động
+            PSP->>Acquirer: Capture qua connector đã approve
+        else Capture thủ công
+            Merchant->>PSP: Yêu cầu capture sau
+            PSP->>Acquirer: Capture qua connector đã approve
+        end
+        Acquirer-->>PSP: Capture thành công
+        PSP-->>Merchant: Thanh toán đã capture
+        Note over Acquirer,PSP: Settlement diễn ra sau đó theo batch
+        opt Merchant hoàn tiền
+            Merchant->>PSP: Yêu cầu refund
+            PSP->>Acquirer: Gửi refund
+            Acquirer-->>PSP: Kết quả refund
+        end
+        opt Khách mở dispute
+            Customer->>Acquirer: Khiếu nại giao dịch
+            Acquirer-->>PSP: Thông báo dispute / chargeback
+            PSP-->>Merchant: Yêu cầu xử lý dispute
+        end
+    end
 ```
 
 > **Hệ quả cho phân tích:** "tỷ lệ thành công" tính theo **attempt** hay theo **intent** cho ra hai con số rất khác nhau. Tính theo attempt đo chất lượng connector; tính theo intent đo trải nghiệm khách và doanh thu thực.
@@ -117,9 +192,42 @@ Merchant **chủ động** trả lại tiền cho khách sau khi đã capture.
 
 Các giai đoạn (`dispute_stage`):
 
-```
-pre_dispute ─▶ dispute (chargeback) ─▶ pre_arbitration ─▶ arbitration
-  (hỏi thông tin)  (tiền bị rút)          (merchant phản bác lần 2)  (scheme phân xử)
+```mermaid
+sequenceDiagram
+    actor Customer as Chủ thẻ
+    participant Issuer
+    participant Scheme as Card scheme
+    participant Acquirer
+    participant PSP
+    participant Merchant
+
+    Customer->>Issuer: Mở khiếu nại
+    Issuer->>Scheme: Gửi thông tin tranh chấp
+    Scheme->>Acquirer: Chuyển dispute
+    Acquirer->>PSP: Thông báo dispute và hạn phản hồi
+    PSP->>Merchant: Yêu cầu quyết định / bằng chứng
+    alt Giai đoạn pre_dispute
+        Merchant-->>PSP: Cung cấp thông tin
+        PSP-->>Acquirer: Phản hồi thông tin
+    else Chargeback ở giai đoạn dispute
+        Note over Acquirer,Merchant: Tiền có thể bị rút trong quá trình xử lý
+        alt Merchant chấp nhận
+            Merchant->>PSP: Chấp nhận dispute
+            PSP-->>Acquirer: Gửi phản hồi chấp nhận
+        else Merchant phản bác
+            Merchant->>PSP: Nộp bằng chứng
+            PSP->>Acquirer: Chuyển bằng chứng
+            opt Phản bác tiếp
+                Acquirer->>Scheme: Chuyển hồ sơ pre_arbitration
+                Scheme-->>Acquirer: Kết quả arbitration
+            end
+            alt Merchant thắng
+                Acquirer-->>PSP: dispute_won
+            else Merchant thua hoặc quá hạn
+                Acquirer-->>PSP: dispute_lost / dispute_expired
+            end
+        end
+    end
 ```
 
 - Trạng thái (`dispute_status`): `dispute_opened`, `dispute_challenged` (merchant nộp bằng chứng phản bác), `dispute_accepted` (merchant chấp nhận mất tiền), `dispute_won`, `dispute_lost`, `dispute_expired` (quá hạn không phản hồi), `dispute_cancelled`.
@@ -170,9 +278,21 @@ Biên lợi nhuận của PSP                  =  4.000đ   (0,4%)
 
 **Đối soát** là kiểm tra xem các nguồn ghi nhận cùng một giao dịch có khớp nhau không:
 
-```
-[Hệ thống nội bộ PSP]   ←──khớp?──▶   [File settlement của acquirer]   ←──khớp?──▶   [Sao kê ngân hàng]
- (OLTP: đã capture gì)                 (acquirer nói đã quyết toán gì)                (tiền thực sự về tài khoản)
+```mermaid
+sequenceDiagram
+    participant OLTP as Hệ thống giao dịch PSP
+    participant Acquirer
+    participant Pipeline as Pipeline đối soát
+    participant Bank as Ngân hàng của PSP
+
+    OLTP-->>Pipeline: Capture, refund, chargeback nội bộ
+    Acquirer-->>Pipeline: File settlement có giao dịch, phí, tiền nhận
+    Pipeline->>Pipeline: Ghép và xác định khoản lệch
+    Note over OLTP,Pipeline: POC đối soát hai nguồn này
+    opt Mở rộng đối soát ba bên
+        Bank-->>Pipeline: Sao kê xác nhận tiền thực nhận
+        Pipeline->>Pipeline: Đối chiếu payout với sao kê
+    end
 ```
 
 POC làm cặp đầu tiên (nội bộ ↔ file settlement). Sao kê ngân hàng để mở rộng sau.
