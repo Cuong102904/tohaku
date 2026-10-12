@@ -125,7 +125,8 @@ Mỗi lỗi được tiêm thì đồng thời ghi một dòng vào đáp án. N
 |---|---|---|
 | `tohaku-sim backfill --seed 42 [--from D --to D]` | Chạy nhanh hết mức | 1 |
 | `tohaku-sim live --speed N` | Theo giờ thật, nhân tốc độ N | 2 |
-| `tohaku-sim check` | Tự kiểm tra trên dữ liệu đã sinh | 1 |
+| `tohaku-sim check` | Tự kiểm tra trên dữ liệu đã sinh; ghi `answers/summary.md` | 1 |
+| `tohaku-sim trace <payment_id \| demo:<nhánh>>` | Kể lại vòng đời một đơn kèm lý do từng quyết định | 1 |
 
 `--from/--to` cho phép chạy thử cửa sổ ngắn (ví dụ 1 tuần) trước khi chạy đủ 12 tháng. Phần lưu điểm dừng và chạy tiếp (`05` §13.4) làm cùng chế độ `live`, ở lát 2.
 
@@ -158,11 +159,12 @@ Mỗi bước có spec ngắn và plan riêng, giống pipeline.
   - Số đơn mỗi giờ theo mùa vụ (`05` §4.1); số tiền log-normal theo ngành (`05` §4.2).
   - Định tuyến lần đầu và khi retry (`05` §4.3); tỷ lệ approve và các điều chỉnh, trừ dòng "giao dịch gian lận" (`05` §4.4).
   - Lý do từ chối, trừ nhóm "PSP chặn" (`05` §4.5).
-  - Vòng đời attempt: không 3DS, có 3DS, 3DS thất bại, 3DS bỏ dở, capture tự động, capture thủ công, void, `capture_failed` (`05` §4.6). `manual_multiple` sinh ở lát có bảng `captures`; ở lát 1, tỷ trọng 2% của nó được gộp vào `manual`.
+  - Vòng đời attempt: không 3DS, có 3DS, 3DS thất bại, 3DS bỏ dở, capture tự động, capture thủ công, void, `capture_failed`, zombie auth (`05` §4.6). `manual_multiple` sinh ở lát có bảng `captures`; ở lát 1, tỷ trọng 2% của nó được gộp vào `manual`.
   - Retry tự động và retry do khách; `payment_intent.status`, `attempt_count`, `active_attempt_id`, `amount_captured` được update cùng lúc (`05` §4.6).
   - Attempt treo và được giải quyết muộn (`05` §4.8).
 - **`writers`:** writer Postgres cho `payment_intent` và `payment_attempt`; writer `answers/run_info.csv`.
 - **`checks`:** các kiểm tra ở §6.3.
+- **Theo dõi được từng đơn** (§6.4): nhánh vòng đời của mỗi đơn, đơn mẫu cho từng nhánh, lệnh `trace`, báo cáo tóm tắt.
 
 ### 6.2 Chưa làm ở lát 1
 
@@ -178,8 +180,36 @@ Merchant test và tài khoản `test_mode`; blocklist và `router_declined`; gia
 | Tự kiểm tra (`05` §15) | Số đơn/ngày; tỷ trọng network, tiền tệ, connector; tỷ lệ approve theo connector; chạy trên 1 tuần và 12 tháng | 3.000 ± 5%; ± 2 điểm; ± 1 điểm |
 | Không dữ liệu thật | Không có số thẻ đầy đủ; mọi BIN nằm trong bảng BIN giả | Tuyệt đối |
 | Tốc độ | Đo thời gian backfill 12 tháng cho 2 bảng | Ghi lại để so với mục tiêu dưới 2 giờ của `05` §13.2 |
+| Nhánh vòng đời | Mọi đơn được xếp vào đúng một nhánh trong danh sách §6.4; các nhánh thường gặp đều xuất hiện trong 1 ngày dữ liệu | Không có đơn chưa phân loại |
+| Đơn mẫu | Mỗi nhánh có ít nhất một đơn mẫu sau khi chạy 12 tháng | Đủ 13 nhánh |
+| Trace | `trace` tính lại một đơn và ra **đúng** các sự kiện đã ghi vào DB; ghi chú lý do không làm đổi dữ liệu sinh ra | Giống hệt |
 
-### 6.4 Công cụ
+### 6.4 Theo dõi được từng đơn
+
+Dữ liệu sinh theo xác suất nên khó lần ngược. Lát 1 có thêm ba thứ để đọc và hỏi về dữ liệu.
+
+**Nhánh vòng đời.** Mỗi đơn được xếp vào **một** nhánh theo attempt cuối cùng của nó (`05` §4.6–§4.8):
+
+| Nhánh | Nghĩa |
+|---|---|
+| `success_no_3ds`, `success_3ds` | Thành công ngay lần đầu, capture tự động |
+| `auto_retry_rescued`, `manual_retry_rescued` | Thất bại rồi được cứu nhờ retry tự động / khách tự thử lại |
+| `declined_gave_up` | Bị từ chối, hết lượt thử hoặc khách bỏ đi |
+| `three_ds_failed`, `three_ds_abandoned` | Rớt ở 3DS / bỏ dở 3DS |
+| `manual_capture`, `voided`, `capture_failed`, `zombie_auth` | Capture thủ công: thành công / bị hủy / capture lỗi / không ai xử lý |
+| `hanging_resolved`, `hanging_forever` | Attempt treo, được giải quyết sau 1–3 ngày / treo mãi |
+
+**Đơn mẫu.** Không chèn đơn giả có ID đặc biệt vào OLTP, vì pipeline chỉ được thấy dữ liệu như hệ thống thật. Thay vào đó, sau khi chạy, generator chọn **đơn đầu tiên theo thời gian** của mỗi nhánh làm đơn mẫu và ghi vào `answers/demo_orders.csv` (nhánh, `payment_id`, thời điểm tạo, merchant). Cùng seed thì cùng đơn mẫu. Gọi bằng tên: `tohaku-sim trace demo:zombie_auth`.
+
+**Lệnh `trace`.**
+- Generator ghi `answers/orders_index.csv.gz`: mỗi đơn một dòng `payment_id`, `hour_index`, `k`, nhánh. Đây là khóa để tạo lại đúng bộ sinh số ngẫu nhiên của đơn (§4.4).
+- `trace` dựng lại `world`, lấy lại đơn từ `hour_index` và `k`, rồi chạy lại vòng đời của **riêng đơn đó** ở chế độ ghi chú. Chế độ này ghi lại lý do của từng quyết định (xác suất và số rút được, mã lỗi, vì sao retry) mà không rút thêm số ngẫu nhiên nào, nên kết quả trùng khít với lần chạy backfill.
+- Đầu ra: thông tin đơn và thẻ, rồi dòng thời gian theo giờ VN xen giữa sự kiện ghi DB và lý do. Sự kiện rơi sau cửa sổ chạy được đánh dấu "không ghi". Nếu có `--dsn`, `trace` so trạng thái cuối trong DB với kết quả tính lại và báo `MATCH` hoặc `MISMATCH`.
+- Không ghi file log lý do cho cả 1,1 triệu đơn: tính lại một đơn chỉ mất vài mili giây.
+
+**Báo cáo tóm tắt.** `check` ghi thêm `answers/summary.md`: thông tin lần chạy, bảng PASS/FAIL, số đơn theo tháng, theo merchant, theo connector và network (đọc từ DB), số đơn theo nhánh (từ generator), và danh sách đơn mẫu.
+
+### 6.5 Công cụ
 
 Python 3.12; quản lý môi trường bằng `uv`; thư viện numpy, psycopg 3, pydantic, PyYAML; test bằng pytest. Ghim phiên bản lúc viết plan.
 

@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Dựng generator `simulator/` đủ cho lát 1 của pipeline: sinh `payment_intent` + `payment_attempt` của "thế giới bình thường" trong 12 tháng vào Postgres có schema Hyperswitch v1, tái lập được theo seed, có bước tự kiểm tra.
+**Goal:** Dựng generator `simulator/` đủ cho lát 1 của pipeline: sinh `payment_intent` + `payment_attempt` của "thế giới bình thường" trong 12 tháng vào Postgres có schema Hyperswitch v1, tái lập được theo seed, có bước tự kiểm tra, và theo dõi được từng đơn: nhánh vòng đời, đơn mẫu, lệnh `trace`, báo cáo `summary.md` (spec §6.4).
 
 **Architecture:** Mỗi đơn được quyết định trọn vòng đời lúc tạo (`behavior/lifecycle.py`), sinh ra chuỗi sự kiện insert/update có mốc thời gian nghiệp vụ. Sự kiện được đẩy vào hàng đợi ưu tiên theo thời gian (`ledger/`), rồi `engine.py` lấy ra đúng thứ tự và giao cho sink (`writers/postgres.py`). Số ngẫu nhiên của mỗi đơn lấy từ `(seed, giờ, thứ tự trong giờ)`, nên chạy một cửa sổ con cho ra đúng các đơn như khi chạy cả năm.
 
@@ -31,6 +31,7 @@
 3. **Trùng tên compose project với project `tohaku` khác trên máy** → `name: tohaku-psp`, kiểm bằng `docker compose config`. Bước kiểm ở Task 1.
 4. **Chạy cửa sổ con (`--from/--to`)** → các đơn trong cửa sổ con phải giống hệt khi chạy cửa sổ lớn; cửa sổ nằm ngoài cấu hình hoặc rỗng phải bị từ chối. Test ở Task 11 và Task 13.
 5. **Giờ Việt Nam so với UTC** → đơn lúc 00:30 ngày 1/10 giờ VN được lưu `2025-09-30 17:30` trong DB. Test ở Task 4 và Task 12.
+6. **Ghi chú lý do làm lệch dữ liệu** → `notes` không được rút thêm số ngẫu nhiên; plan có và không có ghi chú phải giống hệt, và `trace` tính lại phải trùng với DB. Test ở Task 10 và Task 15.
 
 ## Ghi chú đã xác minh khi viết plan (spec §7)
 
@@ -72,14 +73,17 @@ simulator/
     behavior/approval.py                AttemptContext, approve_probability, amount_in_vnd
     behavior/decline.py                 pick_decline, pick_authentication_failure, declined_status
     behavior/routing.py                 chọn connector lần đầu / retry
-    behavior/lifecycle.py               simulate_order → OrderPlan
+    behavior/lifecycle.py               simulate_order → OrderPlan (ghi chú lý do tùy chọn)
+    behavior/paths.py                   PATHS, classify: nhánh vòng đời của một đơn
     ledger/events.py                    Event
     ledger/queue.py                     EventQueue
     engine.py                           World, RunStats, run_backfill
     writers/postgres.py                 PostgresSink, build_statement, count_rows, truncate
-    writers/answers.py                  write_answers
+    writers/answers.py                  write_answers, OrdersIndex
+    trace.py                            find_order, resimulate, format_trace (lệnh trace)
     checks/report.py                    run_checks, format_report
-    cli.py                              tohaku-sim backfill | check
+    checks/summary.py                   build_summary → answers/summary.md
+    cli.py                              tohaku-sim backfill | check | trace
   tests/
     conftest.py, helpers.py
     unit/test_*.py
@@ -522,7 +526,7 @@ lifecycle:                          # §4.3, §4.6, §4.8
   three_ds_fail_share: 0.60
   manual_capture_share: {travel: 0.45, hotel: 0.45, airline: 0.45}   # overall ≈ 12% (manual 10% + manual_multiple 2%)
   manual_capture_share_default: 0.06
-  manual_outcomes: {capture: 0.90, void: 0.08, capture_failed: 0.02}
+  manual_outcomes: {capture: 0.86, void: 0.08, capture_failed: 0.02, zombie: 0.04}   # zombie: never captured nor voided
   auto_retry_share: 0.60
   max_auto_retries: 2
   manual_retry_share: 0.25
@@ -686,7 +690,7 @@ class LifecycleCfg(_Model):
     three_ds_fail_share: float
     manual_capture_share: dict[Industry, float]
     manual_capture_share_default: float
-    manual_outcomes: dict[Literal["capture", "void", "capture_failed"], float]
+    manual_outcomes: dict[Literal["capture", "void", "capture_failed", "zombie"], float]
     auto_retry_share: float
     max_auto_retries: int
     manual_retry_share: float
@@ -2274,7 +2278,7 @@ git commit -m "feat(simulator): sự kiện và hàng đợi theo thời gian m�
 
 **Interfaces:**
 - Consumes: mọi thứ của Task 2–9: `SimConfig`, `hyperswitch_id`, `Arrival`, `sample_amount`, `AttemptContext`, `approve_probability`, `amount_in_vnd`, `pick_decline`, `pick_authentication_failure`, `declined_status`, `first_connector`, `auto_retry_connector`, `manual_retry_connector`, `first_routing_approach`, `CardWorld`, `Card`, `new_card`, `card_payment_method_data`, `NETWORK_LABELS`, `connector_transaction_id`, `DeclineCode`, `Event`.
-- Produces: `@dataclass(frozen=True) ApprovalDraw(connector: str, p: float, approved: bool)`; `@dataclass OrderPlan(payment_id: str, events: list[Event], draws: list[ApprovalDraw])`; `simulate_order(cfg: SimConfig, card_world: CardWorld, arrival: Arrival, rng: np.random.Generator) -> OrderPlan`. Mọi `Event` đều có `values["modified_at"] == at`; sự kiện của một đơn đã theo thứ tự thời gian.
+- Produces: `@dataclass(frozen=True) ApprovalDraw(connector: str, p: float, approved: bool)`; `@dataclass OrderPlan(payment_id: str, events: list[Event], draws: list[ApprovalDraw])`; `simulate_order(cfg: SimConfig, card_world: CardWorld, arrival: Arrival, rng: np.random.Generator, notes: list[tuple[datetime, str]] | None = None) -> OrderPlan`. Khi truyền `notes`, mỗi quyết định được ghi thêm một dòng lý do `(thời điểm, câu)`; ghi chú **không** rút thêm số ngẫu nhiên nên plan giống hệt khi không truyền (dùng cho `trace`, Task 15). Mọi `Event` đều có `values["modified_at"] == at`; sự kiện của một đơn đã theo thứ tự thời gian.
 
 - [ ] **Step 1: Viết test `simulator/tests/unit/test_lifecycle.py`**
 
@@ -2406,6 +2410,32 @@ def test_hanging_attempts_resolve_days_later(cfg, merchants, card_world):
     assert resolved > 100
 
 
+def test_notes_do_not_change_the_plan(cfg, merchants, card_world):
+    for i in range(200):
+        arrival = Arrival(0, i, T0 + timedelta(seconds=i), merchants[i % len(merchants)])
+        notes = []
+        a = simulate_order(cfg, card_world, arrival, np.random.default_rng([SEED, i]))
+        b = simulate_order(cfg, card_world, arrival, np.random.default_rng([SEED, i]), notes=notes)
+        assert a == b
+        assert notes and notes[0][0] == arrival.created_at
+
+
+def test_zombie_auth_stays_authorized(cfg, merchants, card_world):
+    lc = cfg.lifecycle.model_copy(update={
+        "manual_capture_share": {}, "manual_capture_share_default": 1.0,
+        "manual_outcomes": {"capture": 0.0, "void": 0.0, "capture_failed": 0.0, "zombie": 1.0},
+    })
+    zombie_cfg = cfg.model_copy(update={"lifecycle": lc})
+    zombies = 0
+    for plan in _make_plans(zombie_cfg, merchants, card_world, n=300):
+        final = {aid: evs[-1].values["status"] for aid, evs in _attempts(plan).items()}
+        if "authorized" in final.values():
+            zombies += 1
+            assert _intent_statuses(plan)[-1] == "requires_capture"
+            assert not any("amount_captured" in e.values for e in plan.events)
+    assert zombies > 100
+
+
 def test_rates_are_in_the_expected_range(plans):
     draws = [d for p in plans for d in p.draws]
     assert sum(d.approved for d in draws) / len(draws) == pytest.approx(0.84, abs=0.04)
@@ -2425,6 +2455,8 @@ Expected: FAIL, `ModuleNotFoundError: No module named 'tohaku_sim.behavior.lifec
 
 simulate_order returns every insert/update the order will cause, each stamped with
 its business time. The engine pushes them into the ledger; nothing here touches a DB.
+When `notes` is given, every decision also appends a human-readable reason; notes never
+draw random numbers, so the plan is identical with or without them (used by `trace`).
 """
 from __future__ import annotations
 
@@ -2474,13 +2506,20 @@ class _Outcome:
     decline: DeclineCode | None = None
 
 
-def simulate_order(cfg: SimConfig, card_world: CardWorld, arrival: Arrival, rng: np.random.Generator) -> OrderPlan:
-    return _OrderSim(cfg, card_world, arrival, rng).run()
+Notes = list[tuple[datetime, str]]
+
+
+def simulate_order(
+    cfg: SimConfig, card_world: CardWorld, arrival: Arrival, rng: np.random.Generator, notes: Notes | None = None,
+) -> OrderPlan:
+    return _OrderSim(cfg, card_world, arrival, rng, notes).run()
 
 
 class _OrderSim:
-    def __init__(self, cfg: SimConfig, card_world: CardWorld, arrival: Arrival, rng: np.random.Generator):
-        self.cfg, self.cards, self.rng = cfg, card_world, rng
+    def __init__(
+        self, cfg: SimConfig, card_world: CardWorld, arrival: Arrival, rng: np.random.Generator, notes: Notes | None,
+    ):
+        self.cfg, self.cards, self.rng, self.notes = cfg, card_world, rng, notes
         self.merchant = arrival.merchant
         self.created_at = arrival.created_at
         m = self.merchant
@@ -2493,6 +2532,12 @@ class _OrderSim:
         self.payment_id = hyperswitch_id(rng, "pay")
         self.plan = OrderPlan(self.payment_id)
         self.intent_status: str | None = None
+        self._note(self.created_at, f"order at {m.merchant_id} ({m.industry}): {self.amount} {self.currency}, "
+                                    f"capture {self.capture_method} (manual share {manual_share:.2f})")
+
+    def _note(self, at: datetime, text: str) -> None:
+        if self.notes is not None:
+            self.notes.append((at, text))
 
     # ---- event helpers -------------------------------------------------------------
 
@@ -2518,10 +2563,12 @@ class _OrderSim:
         lo, hi = getattr(self.cfg.timings_s, timing)
         return at + timedelta(seconds=float(self.rng.uniform(lo, hi)))
 
-    def _draw(self, ctx: AttemptContext) -> bool:
+    def _draw(self, at: datetime, ctx: AttemptContext) -> bool:
         p = approve_probability(self.cfg.approval, ctx)
-        approved = bool(self.rng.random() < p)
+        u = float(self.rng.random())
+        approved = u < p
         self.plan.draws.append(ApprovalDraw(ctx.connector, p, approved))
+        self._note(at, f"approval on {ctx.connector}: p={p:.3f}, draw={u:.3f} -> {'approved' if approved else 'declined'}")
         return approved
 
     def _three_ds_rate(self, card: Card) -> float:
@@ -2536,6 +2583,8 @@ class _OrderSim:
         cfg, lc, rng, m = self.cfg, self.cfg.lifecycle, self.rng, self.merchant
         card = new_card(self.cards, cfg.cards, rng, self.currency)
         t = self.created_at
+        self._note(t, f"card {card.network} BIN {card.bin.bin} ({card.issuer.name}, "
+                      f"{'domestic' if card.domestic else 'international'} {card.card_type})")
         self.intent_status = "requires_payment_method"
         self._emit(t, "insert", "payment_intent", self._intent_key(), {
             "status": "requires_payment_method",
@@ -2551,6 +2600,7 @@ class _OrderSim:
         tried: set[str] = set()
         connector = first_connector(rng, m)
         retry_type, routing = None, first_routing_approach(rng, lc)
+        self._note(t, f"first connector {connector} ({routing})")
         auto_retries, after_hard = 0, False
         for attempt_no in range(1, lc.max_attempts + 1):
             tried.add(connector)
@@ -2568,19 +2618,23 @@ class _OrderSim:
             ):
                 nxt = auto_retry_connector(m, tried, card, cfg.approval)
                 if nxt is not None:
+                    self._note(t, f"{outcome.decline.code} is retryable -> PSP auto-retries on {nxt}")
                     auto_retries += 1
                     connector, retry_type, routing, after_hard = nxt, "auto_retry", "default_fallback", False
                     t = self._wait(t, "auto_retry_gap")
                     continue
             if rng.random() < lc.manual_retry_share:
-                if rng.random() < lc.manual_retry_new_card_share:
+                new = rng.random() < lc.manual_retry_new_card_share
+                if new:
                     card = new_card(self.cards, cfg.cards, rng, self.currency)
                 connector = manual_retry_connector(rng, m, connector, lc)
+                self._note(t, f"customer tries again on {connector}" + (f" with a new card BIN {card.bin.bin}" if new else ""))
                 retry_type, routing = "manual_retry", "rule_based_routing"
                 after_hard = outcome.kind == "declined" and not outcome.decline.retryable
                 t = self._wait(t, "manual_retry_gap")
                 continue
             break
+        self._note(t, "no retry left or customer gives up -> order fails")
         self._set_intent(self._wait(t, "give_up"), "failed")
         return self.plan
 
@@ -2592,7 +2646,9 @@ class _OrderSim:
     ) -> _Outcome:
         cfg, lc, rng, m = self.cfg, self.cfg.lifecycle, self.rng, self.merchant
         attempt_id = f"{self.payment_id}_{attempt_no}"
-        three_ds = rng.random() < self._three_ds_rate(card)
+        rate = self._three_ds_rate(card)
+        three_ds = rng.random() < rate
+        self._note(t, f"attempt {attempt_no} on {connector}: 3DS {'yes' if three_ds else 'no'} (rate {rate:.2f})")
         self._emit(t, "insert", "payment_attempt", self._attempt_key(attempt_id), {
             "payment_id": self.payment_id,
             "status": "started",
@@ -2625,10 +2681,12 @@ class _OrderSim:
                 if rng.random() < lc.three_ds_fail_share:
                     t = self._wait(t, "three_ds_fail")
                     code = pick_authentication_failure(rng, connector)
+                    self._note(t, f"3DS fails: {code.code}")
                     self._set_attempt(t, attempt_id, "authentication_failed",
                                       error_code=code.code, error_message=code.message)
                     self._set_intent(t, "requires_payment_method")
                     return _Outcome("auth_failed", t, code)
+                self._note(t, "customer abandons 3DS (attempt stays authentication_pending)")
                 return _Outcome("abandoned", t)
             t = self._wait(t, "otp")
             self._set_attempt(t, attempt_id, "authentication_successful")
@@ -2642,22 +2700,26 @@ class _OrderSim:
         if self.capture_method == "automatic" and rng.random() < lc.hanging_rate:
             t = self._wait(t, "connector_response")
             self._set_attempt(t, attempt_id, "pending", connector_transaction_id=txn_id)
-            if rng.random() < lc.hanging_resolved_share:
+            resolved = rng.random() < lc.hanging_resolved_share
+            self._note(t, "connector does not answer -> attempt hangs" + ("" if resolved else " forever"))
+            if resolved:
                 later = self._wait(t, "hanging_resolve")
-                if self._draw(ctx):
+                if self._draw(later, ctx):
                     self._set_attempt(later, attempt_id, "charged")
                     self._set_intent(later, "succeeded", amount_captured=self.amount)
                 else:
                     code = pick_decline(rng, cfg.declines, connector)
+                    self._note(later, f"decline {code.code} [{code.group}]")
                     self._set_attempt(later, attempt_id, declined_status(rng, cfg.declines),
                                       error_code=code.code, error_message=code.message)
                     self._set_intent(later, "failed")
             return _Outcome("hanging", t)
 
-        approved = self._draw(ctx)
+        approved = self._draw(t, ctx)
         t = self._wait(t, "connector_response")
         if not approved:
             code = pick_decline(rng, cfg.declines, connector)
+            self._note(t, f"decline {code.code} [{code.group}, {'retryable' if code.retryable else 'not retryable'}]")
             self._set_attempt(t, attempt_id, declined_status(rng, cfg.declines),
                               connector_transaction_id=txn_id, error_code=code.code, error_message=code.message)
             self._set_intent(t, "requires_payment_method")
@@ -2673,9 +2735,12 @@ class _OrderSim:
 
     def _manual_capture(self, t: datetime, attempt_id: str) -> None:
         outcomes = self.cfg.lifecycle.manual_outcomes
-        names = ["capture", "void", "capture_failed"]
+        names = ["capture", "void", "capture_failed", "zombie"]
         w = np.array([outcomes[n] for n in names])
         choice = names[self.rng.choice(len(names), p=w / w.sum())]
+        self._note(t, f"merchant's manual capture outcome: {choice}")
+        if choice == "zombie":
+            return                      # nobody captures or voids: attempt stays authorized (docs/05 §4.6)
         if choice == "void":
             t = self._wait(t, "void")
             self._set_attempt(t, attempt_id, "void_initiated")
@@ -2697,13 +2762,13 @@ class _OrderSim:
 - [ ] **Step 4: Chạy test**
 
 Run: `uv run --project simulator pytest simulator/tests/unit/test_lifecycle.py -v`
-Expected: 9 passed. Nếu `test_rates_are_in_the_expected_range` lệch, **không** sửa ngưỡng test: kiểm lại cấu hình và `approve_probability` so với `05` §4.4.
+Expected: 11 passed. Nếu `test_rates_are_in_the_expected_range` lệch, **không** sửa ngưỡng test: kiểm lại cấu hình và `approve_probability` so với `05` §4.4.
 
 - [ ] **Step 5: Commit**
 
 ```bash
 git add simulator/src/tohaku_sim/behavior/lifecycle.py simulator/tests/unit/test_lifecycle.py
-git commit -m "feat(simulator): vòng đời đơn — 3DS, retry, capture thủ công, void, attempt treo"
+git commit -m "feat(simulator): vòng đời đơn — 3DS, retry, capture thủ công, void, zombie, attempt treo, ghi chú lý do"
 ```
 
 ---
@@ -3528,14 +3593,849 @@ git commit -m "feat(simulator): CLI backfill/check và tự kiểm tra theo 05 �
 
 ---
 
-### Task 14: Chạy đủ 12 tháng, đo, cập nhật tài liệu
+### Task 14: Nhánh vòng đời, đơn mẫu và chỉ mục đơn
+
+Spec §6.4. Mỗi đơn được gán một nhánh; đơn đầu tiên của mỗi nhánh thành đơn mẫu; mọi đơn được ghi vào chỉ mục để `trace` (Task 15) tìm lại.
+
+**Files:**
+- Create: `simulator/src/tohaku_sim/behavior/paths.py`
+- Modify: `simulator/src/tohaku_sim/engine.py`, `simulator/src/tohaku_sim/writers/answers.py`, `simulator/src/tohaku_sim/cli.py`, `simulator/tests/unit/test_answers.py`, `simulator/tests/integration/test_cli.py`
+- Test: `simulator/tests/unit/test_paths.py`, `simulator/tests/unit/test_engine.py` (thêm test)
+
+**Interfaces:**
+- Consumes: `OrderPlan`, `simulate_order` (Task 10); `RunStats`, `run_backfill` (Task 11); `write_answers` (Task 12); CLI (Task 13).
+- Produces: `PATHS: tuple[str, ...]` (13 nhánh, đúng thứ tự spec §6.4); `classify(plan: OrderPlan) -> str`. `RunStats` có thêm `paths: dict[str, int]`, `demo: dict[str, dict[str, str]]` (nhánh → `payment_id`, `created_at`, `merchant_id`); `RunStats.add(plan, arrival) -> str` trả về nhánh; `to_dict()` có thêm khóa `paths`, `demo_orders`. `run_backfill(..., on_order: Callable[[Arrival, OrderPlan, str], None] | None = None)`. `class OrdersIndex(answers_dir: Path)` (context manager, `add(arrival, plan, path)`, hằng `FILE = "orders_index.csv.gz"`). `write_answers` ghi thêm `demo_orders.csv`.
+
+- [ ] **Step 1: Viết test `simulator/tests/unit/test_paths.py`**
+
+```python
+from datetime import date, timedelta
+
+import numpy as np
+import pytest
+
+from tests.conftest import SEED
+from tohaku_sim.behavior.arrivals import Arrival
+from tohaku_sim.behavior.lifecycle import simulate_order
+from tohaku_sim.behavior.paths import PATHS, classify
+from tohaku_sim.clock import vn_datetime
+
+T0 = vn_datetime(date(2025, 10, 14), 20)
+
+
+@pytest.fixture(scope="module")
+def plans(cfg, merchants, card_world):
+    return [
+        simulate_order(cfg, card_world, Arrival(0, i, T0 + timedelta(seconds=i), merchants[i % len(merchants)]),
+                       np.random.default_rng([SEED, i]))
+        for i in range(3000)
+    ]
+
+
+def test_there_are_thirteen_paths():
+    assert len(PATHS) == len(set(PATHS)) == 13
+
+
+def test_every_plan_gets_a_known_path(plans):
+    assert all(classify(p) in PATHS for p in plans)
+
+
+def test_common_paths_appear(plans):
+    seen = {classify(p) for p in plans}
+    assert {
+        "success_no_3ds", "success_3ds", "auto_retry_rescued", "manual_retry_rescued", "declined_gave_up",
+        "three_ds_failed", "three_ds_abandoned", "manual_capture", "voided", "zombie_auth",
+    } <= seen
+
+
+def test_path_matches_the_final_attempt(plans):
+    for plan in plans:
+        last_attempt = [e for e in plan.events if e.table == "payment_attempt"][-1].key["attempt_id"]
+        final = [e.values["status"] for e in plan.events
+                 if e.table == "payment_attempt" and e.key["attempt_id"] == last_attempt][-1]
+        path = classify(plan)
+        if path == "zombie_auth":
+            assert final == "authorized"
+        if path.endswith("_rescued"):
+            assert final == "charged" and last_attempt.endswith(("_2", "_3"))
+        if path in ("success_no_3ds", "success_3ds", "manual_capture"):
+            assert final == "charged" and last_attempt.endswith("_1")
+```
+
+- [ ] **Step 2: Thêm test vào cuối `simulator/tests/unit/test_engine.py`**
+
+```python
+def test_paths_and_demo_orders(cfg):
+    seen = []
+    stats = run_backfill(cfg, SEED, date(2025, 10, 14), date(2025, 10, 15), ListSink(),
+                         on_order=lambda a, p, path: seen.append((a.created_at, p.payment_id, path)))
+    assert len(seen) == stats.orders == sum(stats.paths.values())
+    assert set(stats.demo) == set(stats.paths)
+    for path, demo in stats.demo.items():
+        first = min((t, pid) for t, pid, p in seen if p == path)
+        assert demo["payment_id"] == first[1]
+    assert stats.to_dict()["paths"] == stats.paths
+```
+
+- [ ] **Step 3: Sửa `simulator/tests/unit/test_answers.py`** — thêm `demo` vào `RunStats` và kiểm hai file mới. Thay toàn bộ file bằng:
+
+```python
+import csv
+import gzip
+import json
+from datetime import date
+
+import pytest
+
+from tests.conftest import SEED
+from tohaku_sim.engine import RunStats, run_backfill
+from tohaku_sim.writers.answers import OrdersIndex, write_answers
+
+
+class _NullSink:
+    def write(self, event):
+        pass
+
+    def flush(self):
+        pass
+
+
+def test_write_answers(tmp_path, cfg, card_world):
+    stats = RunStats(
+        expected_orders=2990.5, orders=3001, approve_p_sum={"kestrel": 8.6}, approve_n={"kestrel": 10},
+        paths={"zombie_auth": 2, "success_3ds": 5},
+        demo={
+            "zombie_auth": {"payment_id": "pay_z", "created_at": "2025-10-14T08:00:00+07:00", "merchant_id": "m_01"},
+            "success_3ds": {"payment_id": "pay_s", "created_at": "2025-10-14T07:00:00+07:00", "merchant_id": "m_02"},
+        },
+    )
+    write_answers(tmp_path, cfg, SEED, date(2025, 10, 14), date(2025, 10, 15), stats, card_world)
+
+    with open(tmp_path / "run_info.csv", encoding="utf-8") as f:
+        (row,) = list(csv.DictReader(f))
+    assert row["seed"] == "42"
+    assert row["config_hash"] == cfg.config_hash()
+    assert row["generator_version"] == "0.1.0"
+    assert (row["run_from"], row["run_to_exclusive"]) == ("2025-10-14", "2025-10-15")
+
+    expected = json.loads((tmp_path / "expected_stats.json").read_text(encoding="utf-8"))
+    assert expected["orders"] == 3001
+    assert expected["expected_approve_rate"]["kestrel"] == pytest.approx(0.86)
+    assert expected["paths"] == {"zombie_auth": 2, "success_3ds": 5}
+
+    with open(tmp_path / "bins.csv", encoding="utf-8") as f:
+        assert {r["bin"] for r in csv.DictReader(f)} == {b.bin for b in card_world.bins}
+
+    with open(tmp_path / "demo_orders.csv", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    assert [(r["path"], r["payment_id"]) for r in rows] == [("success_3ds", "pay_s"), ("zombie_auth", "pay_z")]
+
+
+def test_orders_index_lists_every_order(tmp_path, cfg):
+    with OrdersIndex(tmp_path) as index:
+        stats = run_backfill(cfg, SEED, date(2025, 10, 14), date(2025, 10, 15), _NullSink(), on_order=index.add)
+    with gzip.open(tmp_path / OrdersIndex.FILE, "rt", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == stats.orders
+    assert len({r["payment_id"] for r in rows}) == stats.orders
+    assert set(rows[0]) == {"payment_id", "hour_index", "k", "path"}
+```
+
+- [ ] **Step 4: Chạy test, thấy lỗi**
+
+Run: `uv run --project simulator pytest simulator/tests/unit/test_paths.py simulator/tests/unit/test_engine.py simulator/tests/unit/test_answers.py -v`
+Expected: FAIL, `ModuleNotFoundError: No module named 'tohaku_sim.behavior.paths'`.
+
+- [ ] **Step 5: Tạo `simulator/src/tohaku_sim/behavior/paths.py`**
+
+```python
+"""Name the lifecycle path an order took (spec §6.4, docs/05 §4.6–§4.8).
+
+The path is decided by the order's last attempt. It is generator-side metadata for demo
+picks, trace and the summary; it is never written to the OLTP.
+"""
+from __future__ import annotations
+
+from tohaku_sim.behavior.lifecycle import OrderPlan
+
+PATHS = (
+    "success_no_3ds",
+    "success_3ds",
+    "auto_retry_rescued",
+    "manual_retry_rescued",
+    "declined_gave_up",
+    "three_ds_failed",
+    "three_ds_abandoned",
+    "manual_capture",
+    "voided",
+    "capture_failed",
+    "zombie_auth",
+    "hanging_resolved",
+    "hanging_forever",
+)
+
+_BY_FINAL_STATUS = {
+    "authentication_pending": "three_ds_abandoned",
+    "authentication_failed": "three_ds_failed",
+    "authorized": "zombie_auth",
+    "voided": "voided",
+    "capture_failed": "capture_failed",
+}
+
+
+def classify(plan: OrderPlan) -> str:
+    attempts: dict[str, list] = {}
+    for e in plan.events:
+        if e.table == "payment_attempt":
+            attempts.setdefault(e.key["attempt_id"], []).append(e)
+    last = list(attempts.values())[-1]
+    inserted = last[0].values
+    statuses = [e.values["status"] for e in last]
+    final = statuses[-1]
+    if "pending" in statuses:
+        return "hanging_forever" if final == "pending" else "hanging_resolved"
+    if final in _BY_FINAL_STATUS:
+        return _BY_FINAL_STATUS[final]
+    if final == "charged":
+        if len(attempts) > 1:
+            return "auto_retry_rescued" if inserted["retry_type"] == "auto_retry" else "manual_retry_rescued"
+        if inserted["capture_method"] == "manual":
+            return "manual_capture"
+        return "success_3ds" if inserted["authentication_type"] == "three_ds" else "success_no_3ds"
+    return "declined_gave_up"
+```
+
+- [ ] **Step 6: Sửa `simulator/src/tohaku_sim/engine.py`**
+
+Thêm import:
+
+```python
+from tohaku_sim.behavior.arrivals import Arrival, sample_hour
+from tohaku_sim.behavior.paths import classify
+```
+
+(thay dòng `from tohaku_sim.behavior.arrivals import sample_hour`). Thay class `RunStats` bằng:
+
+```python
+@dataclass
+class RunStats:
+    expected_orders: float = 0.0
+    orders: int = 0
+    approve_p_sum: dict[str, float] = field(default_factory=dict)
+    approve_n: dict[str, int] = field(default_factory=dict)
+    paths: dict[str, int] = field(default_factory=dict)
+    demo: dict[str, dict[str, str]] = field(default_factory=dict)   # path -> first order of that path
+
+    def add(self, plan: OrderPlan, arrival: Arrival) -> str:
+        self.orders += 1
+        for d in plan.draws:
+            self.approve_p_sum[d.connector] = self.approve_p_sum.get(d.connector, 0.0) + d.p
+            self.approve_n[d.connector] = self.approve_n.get(d.connector, 0) + 1
+        path = classify(plan)
+        self.paths[path] = self.paths.get(path, 0) + 1
+        if path not in self.demo:
+            self.demo[path] = {
+                "payment_id": plan.payment_id,
+                "created_at": arrival.created_at.isoformat(),
+                "merchant_id": arrival.merchant.merchant_id,
+            }
+        return path
+
+    def expected_approve_rate(self) -> dict[str, float]:
+        return {c: self.approve_p_sum[c] / n for c, n in self.approve_n.items()}
+
+    def to_dict(self) -> dict:
+        return {
+            "orders": self.orders,
+            "expected_orders": self.expected_orders,
+            "expected_approve_rate": self.expected_approve_rate(),
+            "approve_draws": dict(self.approve_n),
+            "paths": dict(self.paths),
+            "demo_orders": dict(self.demo),
+        }
+```
+
+Trong `run_backfill`, thêm tham số cuối `on_order: Callable[[Arrival, OrderPlan, str], None] | None = None` và thay hai dòng
+
+```python
+                plan = simulate_order(cfg, world.card_world, arrival, rng)
+                stats.add(plan)
+```
+
+bằng
+
+```python
+                plan = simulate_order(cfg, world.card_world, arrival, rng)
+                path = stats.add(plan, arrival)
+                if on_order is not None:
+                    on_order(arrival, plan, path)
+```
+
+- [ ] **Step 7: Sửa `simulator/src/tohaku_sim/writers/answers.py`**
+
+Thêm import `gzip`, `from tohaku_sim.behavior.arrivals import Arrival`, `from tohaku_sim.behavior.lifecycle import OrderPlan`, `from tohaku_sim.behavior.paths import PATHS`. Thêm vào cuối hàm `write_answers`:
+
+```python
+    with open(answers_dir / "demo_orders.csv", "w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(["path", "payment_id", "created_at_vn", "merchant_id"])
+        for path in PATHS:
+            if path in stats.demo:
+                d = stats.demo[path]
+                writer.writerow([path, d["payment_id"], d["created_at"], d["merchant_id"]])
+```
+
+Thêm vào cuối file:
+
+```python
+class OrdersIndex:
+    """Streams one row per order: the (hour_index, k) key that re-creates its rng (spec §4.4, §6.4)."""
+
+    FILE = "orders_index.csv.gz"
+
+    def __init__(self, answers_dir: Path) -> None:
+        answers_dir.mkdir(parents=True, exist_ok=True)
+        self._file = gzip.open(answers_dir / self.FILE, "wt", newline="", encoding="utf-8")
+        self._writer = csv.writer(self._file)
+        self._writer.writerow(["payment_id", "hour_index", "k", "path"])
+
+    def add(self, arrival: Arrival, plan: OrderPlan, path: str) -> None:
+        self._writer.writerow([plan.payment_id, arrival.hour_index, arrival.k, path])
+
+    def close(self) -> None:
+        self._file.close()
+
+    def __enter__(self) -> OrdersIndex:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+```
+
+- [ ] **Step 8: Sửa `simulator/src/tohaku_sim/cli.py`** — ghi chỉ mục trong lúc backfill.
+
+Thêm `OrdersIndex` vào import từ `tohaku_sim.writers.answers`. Thay
+
+```python
+        with conn.pipeline():
+            stats = run_backfill(cfg, args.seed, run_from, run_to, PostgresSink(conn),
+                                 on_day_done=lambda d: print(f"done {d}", file=sys.stderr, flush=True))
+```
+
+bằng
+
+```python
+        with OrdersIndex(args.answers_dir) as index, conn.pipeline():
+            stats = run_backfill(cfg, args.seed, run_from, run_to, PostgresSink(conn),
+                                 on_day_done=lambda d: print(f"done {d}", file=sys.stderr, flush=True),
+                                 on_order=index.add)
+```
+
+- [ ] **Step 9: Sửa `simulator/tests/integration/test_cli.py`** — tập file đáp án sau backfill. Thay
+
+```python
+    assert {p.name for p in tmp_path.iterdir()} == {"run_info.csv", "expected_stats.json", "bins.csv"}
+```
+
+bằng
+
+```python
+    assert {p.name for p in tmp_path.iterdir()} == {
+        "run_info.csv", "expected_stats.json", "bins.csv", "demo_orders.csv", "orders_index.csv.gz",
+    }
+```
+
+- [ ] **Step 10: Chạy test**
+
+Run: `TOHAKU_TEST_OLTP_DSN=postgresql://tohaku:tohaku@localhost:55432/oltp_test uv run --project simulator pytest simulator/tests -v`
+Expected: tất cả pass. `test_paths.py`: 4 passed.
+
+- [ ] **Step 11: Commit**
+
+```bash
+git add simulator/src/tohaku_sim simulator/tests
+git commit -m "feat(simulator): nhánh vòng đời, đơn mẫu và chỉ mục đơn"
+```
+
+---
+
+### Task 15: Lệnh `trace`
+
+Spec §6.4. Tính lại một đơn từ khóa trong chỉ mục, in dòng thời gian kèm lý do, và so với DB nếu có `--dsn`.
+
+**Files:**
+- Create: `simulator/src/tohaku_sim/trace.py`
+- Modify: `simulator/src/tohaku_sim/cli.py`, `simulator/tests/integration/test_cli.py`
+- Test: `simulator/tests/unit/test_trace.py`
+
+**Interfaces:**
+- Consumes: `simulate_order` với `notes` (Task 10); `classify` (Task 14); `World`, `build_world`, `run_backfill` (Task 11); `OrdersIndex`, `write_answers` (Task 12, 14); `sample_hour` (Task 7); `rng_for`, `Domain` (Task 3); `vn_datetime`, `VN_TZ` (Task 4).
+- Produces: `read_run_info(answers_dir) -> dict[str, str]`; `find_order(answers_dir, ref: str) -> tuple[str, int, int, str]` (`ref` là `payment_id` hoặc `demo:<nhánh>`; ném `KeyError` nếu không thấy); `resimulate(cfg, world, seed, hour_index, k) -> tuple[Arrival, OrderPlan, list[tuple[datetime, str]]]`; `expected_final_states(plan, run_to_exclusive: date) -> dict[str, str]`; `db_final_states(conn, payment_id) -> dict[str, str]`; `format_trace(plan, path, notes, run_to_exclusive, db_states: dict | None) -> str`. CLI `tohaku-sim trace <ref> [--dsn]`: exit 0 khi in được (và `MATCH` nếu có DB); 1 khi không tìm thấy đơn hoặc `MISMATCH`; 2 khi cấu hình đã đổi so với lần backfill.
+
+- [ ] **Step 1: Viết test `simulator/tests/unit/test_trace.py`**
+
+```python
+from datetime import date
+
+import pytest
+
+from tests.conftest import SEED
+from tohaku_sim.engine import build_world, run_backfill
+from tohaku_sim.trace import expected_final_states, find_order, format_trace, resimulate
+from tohaku_sim.writers.answers import OrdersIndex, write_answers
+
+DAY, NEXT = date(2025, 10, 14), date(2025, 10, 15)
+
+
+class _NullSink:
+    def write(self, event):
+        pass
+
+    def flush(self):
+        pass
+
+
+@pytest.fixture(scope="module")
+def run(cfg, card_world, tmp_path_factory):
+    answers = tmp_path_factory.mktemp("answers")
+    plans = {}
+
+    with OrdersIndex(answers) as index:
+        def on_order(arrival, plan, path):
+            index.add(arrival, plan, path)
+            plans[plan.payment_id] = plan
+
+        stats = run_backfill(cfg, SEED, DAY, NEXT, _NullSink(), on_order=on_order)
+    write_answers(answers, cfg, SEED, DAY, NEXT, stats, card_world)
+    return answers, plans, stats
+
+
+def test_resimulated_orders_equal_the_backfill(cfg, run):
+    answers, plans, _ = run
+    world = build_world(cfg, SEED)
+    sample = list(plans)[:: max(1, len(plans) // 40)]
+    for pid in sample:
+        found, hidx, k, _ = find_order(answers, pid)
+        assert found == pid
+        _, plan, notes = resimulate(cfg, world, SEED, hidx, k)
+        assert plan == plans[pid]
+        assert notes
+
+
+def test_demo_reference_resolves(run):
+    answers, _, stats = run
+    path, demo = next(iter(stats.demo.items()))
+    assert find_order(answers, f"demo:{path}")[0] == demo["payment_id"]
+    with pytest.raises(KeyError):
+        find_order(answers, "demo:no_such_path")
+    with pytest.raises(KeyError):
+        find_order(answers, "pay_missing")
+
+
+def test_format_marks_events_after_the_run_window(cfg, run):
+    answers, plans, _ = run
+    world = build_world(cfg, SEED)
+    _, hidx, k, path = find_order(answers, next(iter(plans)))
+    _, plan, notes = resimulate(cfg, world, SEED, hidx, k)
+    inside = format_trace(plan, path, notes, NEXT, None)
+    assert "why:" in inside and "not written" not in inside
+    cut = format_trace(plan, path, notes, DAY, None)          # window ends before the order: nothing written
+    assert "not written" in cut
+    assert expected_final_states(plan, DAY) == {}
+
+
+def test_format_reports_db_match(cfg, run):
+    answers, plans, _ = run
+    world = build_world(cfg, SEED)
+    _, hidx, k, path = find_order(answers, next(iter(plans)))
+    _, plan, notes = resimulate(cfg, world, SEED, hidx, k)
+    states = expected_final_states(plan, NEXT)
+    assert "MATCH:" in format_trace(plan, path, notes, NEXT, states)
+    wrong = {**states, plan.payment_id: "failed" if states[plan.payment_id] != "failed" else "succeeded"}
+    assert "MISMATCH" in format_trace(plan, path, notes, NEXT, wrong)
+```
+
+- [ ] **Step 2: Chạy test, thấy lỗi**
+
+Run: `uv run --project simulator pytest simulator/tests/unit/test_trace.py -v`
+Expected: FAIL, `ModuleNotFoundError: No module named 'tohaku_sim.trace'`.
+
+- [ ] **Step 3: Tạo `simulator/src/tohaku_sim/trace.py`**
+
+```python
+"""Explain one generated order (spec §6.4).
+
+The order is re-simulated from its (hour_index, k) key with notes switched on. Notes never
+draw random numbers, so the re-simulated plan equals the one the backfill wrote.
+"""
+from __future__ import annotations
+
+import csv
+import gzip
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+import psycopg
+
+from tohaku_sim.behavior.arrivals import Arrival, sample_hour
+from tohaku_sim.behavior.lifecycle import OrderPlan, simulate_order
+from tohaku_sim.clock import VN_TZ, vn_datetime
+from tohaku_sim.config import SimConfig
+from tohaku_sim.engine import World
+from tohaku_sim.rng import Domain, rng_for
+
+Notes = list[tuple[datetime, str]]
+
+
+def read_run_info(answers_dir: Path) -> dict[str, str]:
+    with open(answers_dir / "run_info.csv", encoding="utf-8") as f:
+        (row,) = list(csv.DictReader(f))
+    return row
+
+
+def find_order(answers_dir: Path, ref: str) -> tuple[str, int, int, str]:
+    """Resolve a payment_id or `demo:<path>` to (payment_id, hour_index, k, path)."""
+    if ref.startswith("demo:"):
+        wanted = ref.removeprefix("demo:")
+        with open(answers_dir / "demo_orders.csv", encoding="utf-8") as f:
+            demo = {r["path"]: r["payment_id"] for r in csv.DictReader(f)}
+        if wanted not in demo:
+            raise KeyError(f"no demo order for path {wanted!r}; known: {', '.join(demo)}")
+        ref = demo[wanted]
+    with gzip.open(answers_dir / "orders_index.csv.gz", "rt", encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            if row["payment_id"] == ref:
+                return ref, int(row["hour_index"]), int(row["k"]), row["path"]
+    raise KeyError(f"payment {ref!r} is not in the orders index of {answers_dir}")
+
+
+def resimulate(cfg: SimConfig, world: World, seed: int, hour_index: int, k: int) -> tuple[Arrival, OrderPlan, Notes]:
+    hour_start = vn_datetime(cfg.window_start) + timedelta(hours=hour_index)   # Vietnam has no DST
+    arrivals, _ = sample_hour(cfg, world.merchants, world.hour_factors, seed, hour_start)
+    arrival = arrivals[k]
+    notes: Notes = []
+    rng = rng_for(seed, Domain.ORDER, arrival.hour_index, arrival.k)
+    return arrival, simulate_order(cfg, world.card_world, arrival, rng, notes), notes
+
+
+def _row_id(key: dict[str, str]) -> str:
+    return key.get("attempt_id") or key["payment_id"]
+
+
+def expected_final_states(plan: OrderPlan, run_to_exclusive: date) -> dict[str, str]:
+    """Last status of the intent and each attempt among the events the backfill actually wrote."""
+    end = vn_datetime(run_to_exclusive)
+    states: dict[str, str] = {}
+    for e in plan.events:
+        if e.at < end and "status" in e.values:
+            states[_row_id(e.key)] = str(e.values["status"])
+    return states
+
+
+def db_final_states(conn: psycopg.Connection, payment_id: str) -> dict[str, str]:
+    rows = conn.execute(
+        "SELECT payment_id, status::text FROM payment_intent WHERE payment_id = %s "
+        "UNION ALL SELECT attempt_id, status::text FROM payment_attempt WHERE payment_id = %s",
+        [payment_id, payment_id],
+    ).fetchall()
+    return dict(rows)
+
+
+def format_trace(
+    plan: OrderPlan, path: str, notes: Notes, run_to_exclusive: date, db_states: dict[str, str] | None,
+) -> str:
+    end = vn_datetime(run_to_exclusive)
+    rows: list[tuple[datetime, int, str]] = [(at, 0, f"  why: {text}") for at, text in notes]
+    for e in plan.events:
+        status = e.values.get("status", "")
+        late = "" if e.at < end else "   (after run window: not written)"
+        rows.append((e.at, 1, f"  {e.op:6} {e.table:15} {_row_id(e.key):34} {status}{late}"))
+    lines = [f"payment {plan.payment_id}   path {path}", ""]
+    lines += [f"{at.astimezone(VN_TZ):%Y-%m-%d %H:%M:%S}{text}" for at, _, text in sorted(rows, key=lambda r: r[:2])]
+    if db_states is not None:
+        expected = expected_final_states(plan, run_to_exclusive)
+        lines.append("")
+        if expected == db_states:
+            lines.append("MATCH: final states in the DB equal the re-simulated order")
+        else:
+            lines.append("MISMATCH between the DB and the re-simulated order:")
+            for row_id in sorted(set(expected) | set(db_states)):
+                lines.append(f"  {row_id:34} expected {expected.get(row_id)!s:24} db {db_states.get(row_id)!s}")
+    return "\n".join(lines)
+```
+
+- [ ] **Step 4: Sửa `simulator/src/tohaku_sim/cli.py`** — thêm lệnh `trace`.
+
+Thêm import:
+
+```python
+from tohaku_sim.behavior.paths import classify
+from tohaku_sim.trace import db_final_states, find_order, format_trace, read_run_info, resimulate
+```
+
+Trong `_parser()`, sau khối `check`:
+
+```python
+    trace = sub.add_parser("trace", help="Explain one order: a payment_id or demo:<path>")
+    common(trace)
+    trace.add_argument("ref", help="payment_id, or demo:<path> (see answers/demo_orders.csv)")
+```
+
+Thêm hàm:
+
+```python
+def _trace(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    info = read_run_info(args.answers_dir)
+    if info["config_hash"] != cfg.config_hash():
+        print("config changed since the backfill; trace would not reproduce it", file=sys.stderr)
+        return 2
+    try:
+        payment_id, hour_index, k, path = find_order(args.answers_dir, args.ref)
+    except KeyError as exc:
+        print(exc.args[0], file=sys.stderr)
+        return 1
+    seed = int(info["seed"])
+    _, plan, notes = resimulate(cfg, build_world(cfg, seed), seed, hour_index, k)
+    if plan.payment_id != payment_id or classify(plan) != path:
+        print(f"re-simulation gave {plan.payment_id} ({classify(plan)}), expected {payment_id} ({path})",
+              file=sys.stderr)
+        return 1
+    db_states = None
+    if args.dsn:
+        with psycopg.connect(args.dsn) as conn:
+            db_states = db_final_states(conn, payment_id)
+    report = format_trace(plan, path, notes, date.fromisoformat(info["run_to_exclusive"]), db_states)
+    print(report)
+    return 1 if "MISMATCH" in report else 0
+```
+
+Thay thân `main` bằng:
+
+```python
+def main(argv: list[str] | None = None) -> int:
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if args.command == "trace":
+        return _trace(args)
+    if not args.dsn:
+        parser.error("no database: pass --dsn or set TOHAKU_OLTP_DSN")
+    if args.command == "backfill":
+        return _backfill(args, parser)
+    return _check(args)
+```
+
+- [ ] **Step 5: Thêm test tích hợp vào cuối `simulator/tests/integration/test_cli.py`**
+
+```python
+def test_trace_demo_orders_match_the_database(pg_dsn, tmp_path, capsys):
+    assert main(["backfill", "--dsn", pg_dsn, "--from", "2025-10-14", "--to", "2025-10-15",
+                 "--answers-dir", str(tmp_path), "--truncate"]) == 0
+    capsys.readouterr()
+    for path in ("success_3ds", "auto_retry_rescued", "declined_gave_up"):
+        rc = main(["trace", f"demo:{path}", "--dsn", pg_dsn, "--answers-dir", str(tmp_path)])
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        assert f"path {path}" in out and "MATCH:" in out and "why:" in out
+    assert main(["trace", "pay_does_not_exist", "--answers-dir", str(tmp_path)]) == 1
+```
+
+- [ ] **Step 6: Chạy test**
+
+Run: `TOHAKU_TEST_OLTP_DSN=postgresql://tohaku:tohaku@localhost:55432/oltp_test uv run --project simulator pytest simulator/tests/unit/test_trace.py simulator/tests/integration/test_cli.py -v`
+Expected: tất cả pass (`test_trace.py`: 4 passed). Nếu `test_resimulated_orders_equal_the_backfill` lệch: có chỗ ghi chú rút số ngẫu nhiên hoặc `resimulate` dựng sai giờ; **không** sửa test.
+
+- [ ] **Step 7: Commit**
+
+```bash
+git add simulator/src/tohaku_sim/trace.py simulator/src/tohaku_sim/cli.py simulator/tests
+git commit -m "feat(simulator): lệnh trace kể lại vòng đời một đơn và so với DB"
+```
+
+---
+
+### Task 16: Báo cáo tóm tắt
+
+Spec §6.4. `check` ghi thêm `answers/summary.md`: một trang để biết dữ liệu có gì.
+
+**Files:**
+- Create: `simulator/src/tohaku_sim/checks/summary.py`
+- Modify: `simulator/src/tohaku_sim/cli.py`, `simulator/tests/integration/test_cli.py`, `simulator/README.md`
+- Test: `simulator/tests/unit/test_summary.py`
+
+**Interfaces:**
+- Consumes: `CheckResult`, `run_checks` (Task 13); `PATHS` (Task 14); `read_run_info` (Task 15).
+- Produces: `md_table(header: list[str], rows: list[list[object]]) -> str`; `build_summary(conn, answers_dir: Path, results: list[CheckResult]) -> str`; `check` ghi `answers_dir / "summary.md"`.
+
+- [ ] **Step 1: Viết test `simulator/tests/unit/test_summary.py`**
+
+```python
+from tohaku_sim.checks.summary import md_table
+
+
+def test_md_table():
+    assert md_table(["a", "b"], [[1, "x"], [2, "y"]]) == "| a | b |\n|---|---|\n| 1 | x |\n| 2 | y |"
+
+
+def test_md_table_formats_floats():
+    assert md_table(["share"], [[0.123456]]) == "| share |\n|---|\n| 0.1235 |"
+```
+
+- [ ] **Step 2: Thêm test tích hợp vào cuối `simulator/tests/integration/test_cli.py`**
+
+```python
+def test_check_writes_a_summary(pg_dsn, tmp_path):
+    assert main(["backfill", "--dsn", pg_dsn, "--from", "2025-10-14", "--to", "2025-10-15",
+                 "--answers-dir", str(tmp_path), "--truncate"]) == 0
+    main(["check", "--dsn", pg_dsn, "--answers-dir", str(tmp_path)])
+    text = (tmp_path / "summary.md").read_text(encoding="utf-8")
+    for heading in ("## Lần chạy", "## Tự kiểm tra", "## Số đơn theo tháng", "## Theo merchant",
+                    "## Lần thử đầu theo connector và network", "## Trạng thái cuối của đơn",
+                    "## Nhánh vòng đời", "## Đơn mẫu"):
+        assert heading in text
+    with open(tmp_path / "demo_orders.csv", encoding="utf-8") as f:
+        next(f)
+        for line in f:
+            assert line.split(",")[1] in text
+```
+
+- [ ] **Step 3: Chạy test, thấy lỗi**
+
+Run: `uv run --project simulator pytest simulator/tests/unit/test_summary.py -v`
+Expected: FAIL, `ModuleNotFoundError: No module named 'tohaku_sim.checks.summary'`.
+
+- [ ] **Step 4: Tạo `simulator/src/tohaku_sim/checks/summary.py`**
+
+```python
+"""One-page markdown summary of a generated dataset (spec §6.4). Written by `tohaku-sim check`."""
+from __future__ import annotations
+
+import csv
+import json
+from pathlib import Path
+
+import psycopg
+
+from tohaku_sim.behavior.paths import PATHS
+from tohaku_sim.checks.report import CheckResult
+from tohaku_sim.trace import read_run_info
+
+
+def _cell(value: object) -> str:
+    return f"{value:.4f}" if isinstance(value, float) else str(value)
+
+
+def md_table(header: list[str], rows: list[list[object]]) -> str:
+    lines = ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
+    lines += ["| " + " | ".join(_cell(v) for v in row) + " |" for row in rows]
+    return "\n".join(lines)
+
+
+def _with_share(rows: list[tuple]) -> list[list[object]]:
+    total = sum(r[-1] for r in rows) or 1
+    return [[*r, r[-1] / total] for r in rows]
+
+
+def build_summary(conn: psycopg.Connection, answers_dir: Path, results: list[CheckResult]) -> str:
+    info = read_run_info(answers_dir)
+    stats = json.loads((answers_dir / "expected_stats.json").read_text(encoding="utf-8"))
+    with open(answers_dir / "demo_orders.csv", encoding="utf-8") as f:
+        demo = list(csv.DictReader(f))
+
+    by_month = conn.execute(
+        "SELECT to_char(created_at + interval '7 hours', 'YYYY-MM'), count(*) FROM payment_intent GROUP BY 1 ORDER BY 1"
+    ).fetchall()
+    by_merchant = conn.execute(
+        "SELECT merchant_id, count(*) FROM payment_intent GROUP BY 1 ORDER BY 2 DESC"
+    ).fetchall()
+    first_attempts = conn.execute(
+        "SELECT connector, card_network, count(*) FROM payment_attempt "
+        "WHERE attempt_id = payment_id || '_1' GROUP BY 1, 2 ORDER BY 1, 2"
+    ).fetchall()
+    final_status = conn.execute(
+        "SELECT status::text, count(*) FROM payment_intent GROUP BY 1 ORDER BY 2 DESC"
+    ).fetchall()
+    paths = stats.get("paths", {})
+
+    sections = [
+        "# Tóm tắt dữ liệu sinh ra",
+        "## Lần chạy",
+        md_table(list(info), [list(info.values())]),
+        "## Tự kiểm tra",
+        md_table(["kết quả", "kiểm tra", "kỳ vọng", "thực tế", "sai số cho phép"],
+                 [["PASS" if r.passed else "FAIL", r.name, r.expected, r.actual, r.tolerance] for r in results]),
+        "## Số đơn theo tháng",
+        md_table(["tháng (giờ VN)", "số đơn", "tỷ trọng"], _with_share(by_month)),
+        "## Theo merchant",
+        md_table(["merchant", "số đơn", "tỷ trọng"], _with_share(by_merchant)),
+        "## Lần thử đầu theo connector và network",
+        md_table(["connector", "network", "số attempt", "tỷ trọng"], _with_share(first_attempts)),
+        "## Trạng thái cuối của đơn",
+        md_table(["`payment_intent.status`", "số đơn", "tỷ trọng"], _with_share(final_status)),
+        "## Nhánh vòng đời",
+        "Tính từ sổ sự kiện của generator, kể cả sự kiện rơi sau cửa sổ chạy.",
+        md_table(["nhánh", "số đơn", "tỷ trọng"], _with_share([(p, paths.get(p, 0)) for p in PATHS])),
+        "## Đơn mẫu",
+        "Xem chi tiết một đơn: `uv run --project simulator tohaku-sim trace demo:<nhánh>`.",
+        md_table(["nhánh", "payment_id", "tạo lúc (giờ VN)", "merchant"],
+                 [[d["path"], d["payment_id"], d["created_at_vn"], d["merchant_id"]] for d in demo]),
+    ]
+    return "\n\n".join(sections) + "\n"
+```
+
+- [ ] **Step 5: Sửa `_check` trong `simulator/src/tohaku_sim/cli.py`**
+
+Thêm import `from tohaku_sim.checks.summary import build_summary`. Thay thân `_check` bằng:
+
+```python
+def _check(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    with psycopg.connect(args.dsn) as conn:
+        results = run_checks(conn, cfg, args.answers_dir)
+        summary = build_summary(conn, args.answers_dir, results)
+    (args.answers_dir / "summary.md").write_text(summary, encoding="utf-8")
+    print(format_report(results))
+    print(f"summary written to {args.answers_dir / 'summary.md'}")
+    return 0 if all(r.passed for r in results) else 1
+```
+
+- [ ] **Step 6: Sửa phần "Chạy" trong `simulator/README.md`** — thay hai gạch đầu dòng cuối bằng:
+
+```markdown
+- Đáp án ghi vào `.data/answers/`: `run_info.csv`, `expected_stats.json`, `bins.csv`, `demo_orders.csv` (đơn mẫu của từng nhánh vòng đời), `orders_index.csv.gz` (khóa để `trace` tính lại đơn). Nền tảng dữ liệu không bao giờ đọc thư mục này.
+- `check` in bảng PASS/FAIL theo `docs/05` §15 (exit code 1 nếu có kiểm tra không đạt) và ghi `.data/answers/summary.md`: một trang tóm tắt dữ liệu có gì.
+- `trace` kể lại một đơn kèm lý do từng quyết định, và so với DB nếu có `TOHAKU_OLTP_DSN`:
+
+  ```bash
+  uv run --project simulator tohaku-sim trace demo:zombie_auth
+  uv run --project simulator tohaku-sim trace pay_XXXXXXXXXXXXXXXXXXXX
+  ```
+
+  Các nhánh: `success_no_3ds`, `success_3ds`, `auto_retry_rescued`, `manual_retry_rescued`, `declined_gave_up`, `three_ds_failed`, `three_ds_abandoned`, `manual_capture`, `voided`, `capture_failed`, `zombie_auth`, `hanging_resolved`, `hanging_forever`.
+```
+
+- [ ] **Step 7: Chạy toàn bộ test**
+
+Run: `TOHAKU_TEST_OLTP_DSN=postgresql://tohaku:tohaku@localhost:55432/oltp_test uv run --project simulator pytest simulator/tests -v`
+Expected: tất cả pass, không có test bị skip.
+
+- [ ] **Step 8: Commit**
+
+```bash
+git add simulator/src/tohaku_sim/checks/summary.py simulator/src/tohaku_sim/cli.py simulator/tests simulator/README.md
+git commit -m "feat(simulator): báo cáo tóm tắt summary.md khi chạy check"
+```
+
+---
+
+### Task 17: Chạy đủ 12 tháng, đo, cập nhật tài liệu
 
 **Files:**
 - Modify: `simulator/README.md` (thêm kết quả đo), `README.md` (trạng thái), `CLAUDE.md` (giai đoạn hiện tại)
 
 **Interfaces:**
-- Consumes: CLI (Task 13).
-- Produces: dữ liệu 12 tháng trong DB `oltp`, đáp án trong `.data/answers/`, số đo thời gian chạy.
+- Consumes: CLI (Task 13, 15, 16).
+- Produces: dữ liệu 12 tháng trong DB `oltp`, đáp án trong `.data/answers/` (kể cả `summary.md`, `demo_orders.csv`), số đo thời gian chạy.
 
 - [ ] **Step 1: Chạy backfill 12 tháng và đo thời gian**
 
@@ -3549,7 +4449,18 @@ Expected: dòng cuối dạng `backfill 2025-10-01..2026-10-01: ~1100000 orders 
 - [ ] **Step 2: Chạy tự kiểm tra**
 
 Run: `uv run --project simulator tohaku-sim check`
-Expected: mọi dòng `PASS`, exit code 0. Có dòng `FAIL` thì dừng lại, tìm nguyên nhân bằng superpowers:systematic-debugging; không nới ngưỡng trong `config/default.yaml`.
+Expected: mọi dòng `PASS`, exit code 0, và có file `.data/answers/summary.md`. Có dòng `FAIL` thì dừng lại, tìm nguyên nhân bằng superpowers:systematic-debugging; không nới ngưỡng trong `config/default.yaml`.
+
+- [ ] **Step 2b: Kiểm đơn mẫu và trace**
+
+```bash
+wc -l .data/answers/demo_orders.csv
+for p in zombie_auth auto_retry_rescued hanging_forever three_ds_abandoned; do
+  uv run --project simulator tohaku-sim trace demo:$p | tail -1
+done
+```
+
+Expected: `demo_orders.csv` có 14 dòng (tiêu đề + 13 nhánh, spec §6.3). Mỗi lệnh `trace` kết thúc bằng dòng `MATCH: ...`.
 
 - [ ] **Step 3: Đếm số dòng để so với ước lượng của `05` §16**
 
@@ -3572,6 +4483,7 @@ Expected: `payment_intent` khoảng 1,1 triệu; `payment_attempt` khoảng 1,3�
 | `payment_attempt` | <số dòng> |
 | Thời gian backfill | <phút> (mục tiêu của `05` §13.2: dưới 2 giờ cho toàn bộ dữ liệu) |
 | `tohaku-sim check` | <tất cả PASS / danh sách FAIL> |
+| Số đơn theo nhánh | <chép bảng "Nhánh vòng đời" từ `.data/answers/summary.md`> |
 ```
 
 - [ ] **Step 5: Cập nhật `README.md`** — thay đoạn trong mục "Trạng thái":

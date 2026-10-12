@@ -1,6 +1,6 @@
 # 05 — Luật sinh dữ liệu giả
 
-- **Trạng thái:** đã duyệt (2026-10-09). **Bổ sung 2026-10-12:** 14 case mới lấy từ khảo sát thực tế (`research/2026-10-10-mock-cases.md`), đánh dấu **[bổ sung]**; phần bổ sung chờ duyệt.
+- **Trạng thái:** đã duyệt (2026-10-09). **Bổ sung 2026-10-12:** 14 case mới lấy từ khảo sát thực tế (`research/2026-10-10-mock-cases.md`), đánh dấu **[bổ sung]**; phần bổ sung đã duyệt (2026-10-12).
 - **Ngày:** 2026-10-09
 - **Đọc trước:** `02` (bài toán, KPI, giả định A1–A10), `03` (nguồn dữ liệu), `04` (bảng OLTP), `decisions/006` (kiến trúc).
 - **Phạm vi tài liệu:** mô tả **dữ liệu nào được sinh ra và theo quy luật nào**. Không mô tả code. Mọi con số là **tham số mặc định**, sẽ đặt trong file cấu hình khi viết code và đổi được mà không sửa code. Nhãn nguồn gốc mặc định là **giả lập**, trừ khi ghi khác.
@@ -672,8 +672,8 @@ Các câu hỏi về **cách tính KPI** (OQ-04-03, 04, 05, 11, 12, 13, 14) đ�
 |---|---|---|
 | OQ-05-01 | Attempt 3DS bỏ dở dừng ở `authentication_pending` mãi mãi sẽ bị tính là "treo" theo A9. Có nên tách riêng không? | Tài liệu mô hình gold quyết định. Generator vẫn sinh như §4.6 |
 | OQ-05-02 | Bảng ngày nghỉ lễ Việt Nam 2025–2026 lấy từ đâu | Nhập tay theo thông báo chính thức của Chính phủ, ghi nguồn khi viết code |
-| OQ-05-03 | Tên trường chính xác trong JSON thông tin thẻ của Hyperswitch | Kiểm lại trong mã nguồn Hyperswitch (commit `1592793`) khi viết code |
-| OQ-05-04 | Định dạng chính xác của các loại ID Hyperswitch | Như OQ-05-03 |
+| OQ-05-03 | Tên trường chính xác trong JSON thông tin thẻ của Hyperswitch | **Đã chốt (2026-10-13):** theo `AdditionalCardInfo` trong `crates/api_models/src/payments.rs`, JSON dạng `{"card": {...}}`; chi tiết ở plan simulator lát 1, mục "Ghi chú đã xác minh" |
+| OQ-05-04 | Định dạng chính xác của các loại ID Hyperswitch | **Đã chốt (2026-10-13):** `<tiền tố>_` + 20 ký tự `[0-9a-zA-Z]` (`crates/common_utils/src/consts.rs`); `attempt_id` = `payment_id` + `_` + số thứ tự |
 | **[bổ sung]** OQ-05-05 | KPI cho fraud report (kiểu VAMP) và đối soát với sao kê chưa có ID trong `02` | Bổ sung vào `02` khi làm giai đoạn 2; hiện chỉ sinh dữ liệu |
 | **[bổ sung]** OQ-05-06 | Ngưỡng VAMP và thời hạn auth của Visa/Mastercard có nhiều số liệu mâu thuẫn giữa các nguồn | Để là tham số; kiểm lại theo tài liệu chính thức của scheme trước khi demo |
 
