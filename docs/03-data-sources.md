@@ -265,7 +265,7 @@ Trong dự án, mọi bảng tham chiếu do **script của sub-project "Nguồn
 
 ## 6. Ngoài phạm vi
 
-- Sao kê ngân hàng (nguồn thứ ba của đối soát ba bên).
+- Đối soát ba bên với sao kê ngân hàng. Dữ liệu sao kê và fraud report (kiểu TC40) đã được **sinh** từ 2026-10-12 (`05` §7.4) để sẵn cho giai đoạn sau, nhưng chưa có KPI và chưa nằm trong luồng POC.
 - Thanh toán tại quầy (POS), QR / chuyển khoản, hóa đơn VAT ([decisions/005](decisions/005-scope-multi-acquirer-card-online.md)).
 - Bảng `interchange_rate` và mô hình giá IC++ (để giai đoạn sau; cấu trúc đã có trong ghi chú nghiên cứu).
 - Dữ liệu PaySim ([decisions/004](decisions/004-paysim-kept-separate.md)).

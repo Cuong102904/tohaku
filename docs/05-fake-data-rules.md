@@ -1,6 +1,6 @@
 # 05 — Luật sinh dữ liệu giả
 
-- **Trạng thái:** đã duyệt (2026-10-09).
+- **Trạng thái:** đã duyệt (2026-10-09). **Bổ sung 2026-10-12:** 14 case mới lấy từ khảo sát thực tế (`research/2026-10-10-mock-cases.md`), đánh dấu **[bổ sung]**; phần bổ sung chờ duyệt.
 - **Ngày:** 2026-10-09
 - **Đọc trước:** `02` (bài toán, KPI, giả định A1–A10), `03` (nguồn dữ liệu), `04` (bảng OLTP), `decisions/006` (kiến trúc).
 - **Phạm vi tài liệu:** mô tả **dữ liệu nào được sinh ra và theo quy luật nào**. Không mô tả code. Mọi con số là **tham số mặc định**, sẽ đặt trong file cấu hình khi viết code và đổi được mà không sửa code. Nhãn nguồn gốc mặc định là **giả lập**, trừ khi ghi khác.
@@ -15,7 +15,7 @@
 6. [Dispute](#6-dispute)
 7. [File settlement](#7-file-settlement)
 8. [Bảng tham chiếu và các lần thay đổi trong năm](#8-bảng-tham-chiếu-và-các-lần-thay-đổi-trong-năm)
-9. [Sáu câu chuyện demo](#9-sáu-câu-chuyện-demo)
+9. [Câu chuyện demo](#9-câu-chuyện-demo)
 10. [Lỗi cố ý cài để kiểm tra pipeline](#10-lỗi-cố-ý-cài-để-kiểm-tra-pipeline)
 11. [Quy luật cho DS](#11-quy-luật-cho-ds)
 12. [Luật điền cột OLTP](#12-luật-điền-cột-oltp)
@@ -39,6 +39,8 @@ Dữ liệu ngẫu nhiên thuần túy thì dashboard không phát hiện đư�
 | Cố ý cài gì vào để demo? | §9, §11 |
 | Cố ý làm hỏng gì để kiểm tra pipeline? | §10 |
 | Sinh ra bằng cách nào, kiểm tra ra sao? | §12–§16 |
+| **[bổ sung]** Nguồn ngoài OLTP và file settlement (fraud report, sao kê) | §7.4 |
+| **[bổ sung]** Chịu tải lớn | §13.2 (chế độ stress) |
 
 Nguyên tắc:
 
@@ -82,6 +84,7 @@ Nguyên tắc:
 | Ngày bắt đầu hợp tác | 26 merchant bắt đầu trước cửa sổ. 4 merchant mới bắt đầu vào 2025-12-01, 2026-02-01, 2026-04-01 và 2026-06-01. Merchant mới có lượng đơn tăng dần trong 60 ngày đầu và được quyết toán T+7 trong 90 ngày đầu (§7) |
 | Merchant test | 2 merchant có `merchant_profile.is_test = true`. Mỗi merchant khoảng 20 đơn/ngày, hành vi như merchant nhỏ. Mọi KPI phải loại hai merchant này (`02` §4.3) |
 | Tên hiển thị | Tên hư cấu (`merchant_profile.display_name`). Tên trong OLTP bị mã hóa nên điền bytes giả (§12) |
+| **[bổ sung]** Merchant của câu chuyện D7–D10 | Lấy từ 30 merchant sẵn có, không tăng tổng số. **D8:** merchant mới bắt đầu 2026-02-01. **D9:** một merchant nhỏ, khai MCC 7392 (tư vấn quản lý), ngành riêng chỉ merchant này có. **D10:** một merchant vừa ngành điện tử. Không trùng merchant của D2, D5, D6 |
 
 ### 3.2 Tài khoản connector và cấu hình định tuyến
 
@@ -238,7 +241,7 @@ Trạng thái attempt khi bị từ chối: `failure` (85%) hoặc `authorizatio
 | Tỷ lệ attempt có 3DS (`authentication_type = three_ds`) | NAPAS 100%. Visa/MC/JCB nội địa 70%. Thẻ quốc tế 50% |
 | Rớt ở 3DS | 8% số attempt có 3DS: 60% `authentication_failed`, 40% bỏ dở |
 | Cách capture (`capture_method`) | `automatic` 88%, `manual` 10%, `manual_multiple` 2% của toàn hệ thống, tập trung ở merchant du lịch và khách sạn |
-| Trong số capture thủ công | 90% capture, 8% void, 2% `capture_failed` |
+| Trong số capture thủ công | **[bổ sung]** 86% capture, 8% void, 2% `capture_failed`, **4% zombie**: không capture cũng không void, attempt nằm mãi ở `authorized` và intent ở `requires_capture` (không dùng `expired`, §17) |
 | `manual_multiple` | 2–3 lần capture, tổng đúng bằng số tiền đã authorize; mỗi lần là một dòng `captures`. Không sinh trường hợp capture thiếu (OQ-04-15) |
 
 **Retry:**
@@ -270,6 +273,9 @@ Trạng thái attempt khi bị từ chối: `failure` (85%) hoặc `authorizatio
 |---|---|---|
 | `integrity_failure` | khoảng 50 attempt/năm | Số tiền connector trả về khác số tiền gửi đi |
 | Không gửi được connector | Theo blocklist (§3.6) | `router_declined` |
+| **[bổ sung]** Double charge | khoảng 500 cặp/năm | Khách bấm hai lần hoặc client retry sau timeout mà backend không chặn được. Sinh **2 `payment_intent` khác nhau**: cùng merchant, cùng khách (hoặc cùng vãng lai), cùng thẻ (`fingerprint_id`), cùng số tiền, cách nhau 2–60 giây, cả hai `charged`. Hậu quả: 60% merchant refund đơn thứ hai trong 1–5 ngày với lý do "trùng thanh toán"; 15% khách mở dispute nhóm "trùng tiền" sau 15–60 ngày; 25% không ai phát hiện. Cả hai đơn đều có dòng settlement, nên đối soát **khớp**: đây là lỗi đối soát không bắt được, phải phát hiện bằng phân tích |
+| **[bổ sung]** Trạng thái bị lùi | khoảng 100 attempt/năm, chỉ Heron | Webhook đến lệch thứ tự: attempt đã `charged`, sau đó 1–30 phút có một update ghi đè thành `authorized`; intent quay về `requires_capture`, `amount_captured` giữ nguyên. Đây là mô phỏng bug của backend. CDC thấy chuỗi `charged → authorized`. File Heron vẫn có dòng `charge` cho attempt này |
+| **[bổ sung]** Zombie auth | khoảng 3.500–4.000 attempt/năm | §4.6. Không có dòng settlement nào. Là doanh thu bị bỏ quên |
 
 ### 4.8 Attempt treo (A9)
 
@@ -297,7 +303,7 @@ Trạng thái attempt khi bị từ chối: `failure` (85%) hoặc `authorizatio
 
 | Tham số | Mặc định |
 |---|---|
-| Tỷ lệ | **0,3%** đơn đã capture (chưa tính D6 và giao dịch gian lận ở §11) |
+| Tỷ lệ | **0,3%** đơn đã capture (chưa tính D6, giao dịch gian lận ở §11, và **[bổ sung]** dispute do double charge ở §4.7 và của D8) |
 | Thời điểm mở | 15–120 ngày sau capture. Vì vậy các tháng cuối cửa sổ có ít dispute hơn: đây là hiện tượng nhãn đến muộn |
 | Có bước `pre_dispute` | 25% số vụ. Trong đó 60% chuyển sang `dispute` sau 5–15 ngày, 40% kết thúc `dispute_cancelled` |
 | Hạn phản hồi (`challenge_required_by`) | Ngày mở + 7 tới 10 ngày |
@@ -325,6 +331,8 @@ Trạng thái attempt khi bị từ chối: `failure` (85%) hoặc `authorizatio
 | Chargeback (vào giai đoạn `dispute`) | T + 1 | `Chargeback` | `dispute` | chargeback, `DR` |
 | Phí chargeback | Cùng ngày với chargeback | `Fee` | `fee` | phí, `DR` |
 | Thắng dispute | T + 1 | `ChargebackReversed` | `dispute_reversal` | hoàn chargeback, `CR` |
+| **[bổ sung]** Giữ ký quỹ (rolling reserve) | Cùng ngày với dòng capture | `ReserveAdjustment` (âm) | — | — |
+| **[bổ sung]** Trả ký quỹ | Ngày giữ + 90 ngày | `ReserveAdjustment` (dương) | — | — |
 | Chuyển tiền cuối batch | Cuối mỗi file | `MerchantPayout` | (gộp theo `automatic_payout_id`) | rút tiền |
 
 - **n (ngày làm việc):**
@@ -332,6 +340,8 @@ Trạng thái attempt khi bị từ chối: `failure` (85%) hoặc `authorizatio
   - **merchant mới: 7 trong 90 ngày đầu**.
 - Ngày làm việc là thứ 2 tới thứ 6, trừ ngày nghỉ lễ Việt Nam trong bảng lịch của generator (OQ-05-02).
 - Không có ngày quyết toán vào ngày nghỉ. Dòng rơi vào ngày nghỉ được dồn sang ngày làm việc kế tiếp.
+- **[bổ sung] Rolling reserve (chỉ Kestrel):** merchant trong **180 ngày đầu** hợp tác bị giữ **10%** gross mỗi ngày, trả lại sau 90 ngày. Tiền giữ làm `MerchantPayout` nhỏ hơn gross − phí, và **không phải** lệch phí. Áp cho 4 merchant mới (§3.1), trong đó có D8.
+- **[bổ sung] Cut-off theo UTC (chỉ Heron):** Heron tính ngày giao dịch theo **UTC**, tức ngày của Heron bắt đầu lúc 07:00 giờ VN. Capture từ 00:00 tới 06:59 giờ VN được Heron xếp vào ngày hôm trước rồi mới cộng T + 2. Đây là luật cố định, không phải lỗi: đối soát ghép theo khóa thì khớp, nhưng so tổng theo ngày VN thì lệch. Không ghi vào `recon_breaks`.
 
 ### 7.2 Số tiền, phí, tỷ giá
 
@@ -341,6 +351,7 @@ Trạng thái attempt khi bị từ chối: `failure` (85%) hoặc `authorizatio
 | Tách phí (Kestrel) | Tổng phí chia thành interchange, scheme fee, markup theo các khoảng ở `03` §4.3. Ba phần cộng lại đúng bằng tổng phí, phần lẻ do làm tròn dồn vào markup |
 | Giao dịch USD | Kestrel ghi gross bằng USD, net bằng VND, `Exchange Rate` = tỷ giá chuyển khoản Vietcombank ngày giao dịch trừ chênh lệch 100 bps (giả lập). Heron và Ibis ghi theo tiền tệ gốc, không có tỷ giá |
 | Dấu và đơn vị | Theo đúng format từng connector (`03` §3.2): Kestrel tách cột Debit/Credit, Heron đơn vị lớn và gross âm cho refund/dispute, Ibis minor unit không dấu kèm `CR`/`DR` |
+| **[bổ sung]** Interchange downgrade (Kestrel) | Capture muộn hơn **48 giờ** sau authorize (capture thủ công muộn, attempt treo được giải quyết muộn ở §4.8) bị tính interchange **× 1,5**. Tổng phí cao hơn biểu phí `connector_cost`, nhưng có lý do. Ghi vào `recon_breaks` với loại `fee_downgrade`, nhóm "lệch có giải thích", tách khỏi "lệch phí" ở §10.1 |
 | Khóa ghép | `connector_transaction_id` của attempt có dạng riêng cho từng connector: Kestrel 16 ký tự chữ và số, Heron `ch_` + 24 ký tự, Ibis 17 ký tự chữ và số |
 
 ### 7.3 Đóng gói và giao file
@@ -352,6 +363,30 @@ Trạng thái attempt khi bị từ chối: `failure` (85%) hoặc `authorizatio
 | Footer Ibis | Đủ các dòng `SF`, `SC`, `RF`, `RC`, `FF`, với số dòng và tổng tiền đúng |
 | Giờ giao | 06:00 sáng (giờ VN) ngày quyết toán, vào `landing/<connector>/` |
 | File chia nhiều phần | Một số ngày (§10.2), file được chia thành 2 phần. Kestrel và Heron thêm hậu tố `_part<N>`. Ibis dùng số thứ tự ở giữa tên: `STL-<yyyymmdd>.<NN>.002.CSV` với `NN` = 01, 02 (quy ước của ta) |
+
+### 7.4 [bổ sung] Nguồn bổ sung: fraud report và sao kê ngân hàng
+
+Hai nguồn này không có trong OLTP và không có trong file settlement. Chúng được sinh để có dữ liệu cho chỉ số giám sát của card scheme và cho đối soát ba bên. KPI cho hai nguồn này **chưa có** trong `02`, làm ở giai đoạn sau. Nhãn: **giả lập**.
+
+**Fraud report (kiểu TC40 / SAFE).** Issuer báo một giao dịch là gian lận, không nhất thiết kèm chargeback.
+
+| Mục | Quy luật |
+|---|---|
+| File | Một file CSV mỗi ngày cho cả 3 connector: `landing/fraud_reports/fraud_report_<YYYY-MM-DD>.csv` |
+| Cột | `report_id`, `connector`, `connector_transaction_id`, `card_network`, `report_date`, `transaction_date`, `fraud_type` (bộ mã tự đặt: thẻ bị mất cắp, thẻ giả, chiếm tài khoản, khác), `amount`, `currency` |
+| Giao dịch nào có report | 70% giao dịch gian lận đã capture (§11.2, D7, D8), báo sau **5–60 ngày** kể từ capture, tức thường sớm hơn dispute. 30% trong số có report **không bao giờ** có dispute |
+| Thêm cho D6 | §9 |
+| Chỉ số dùng nó | Tỷ lệ kiểu Visa VAMP theo merchant theo tháng = (số fraud report + số dispute) / số giao dịch đã quyết toán. Ngưỡng tham khảo **1,5%**. Là tham số, chỉ để demo; phải kiểm lại theo chương trình hiện hành của Visa trước khi trình bày với khách |
+
+**Sao kê ngân hàng.** Tài khoản ngân hàng của PSP nhận tiền từ acquirer.
+
+| Mục | Quy luật |
+|---|---|
+| File | Một file CSV mỗi ngày làm việc: `landing/bank_statement/bank_statement_<YYYY-MM-DD>.csv` |
+| Mỗi dòng là | Một khoản tiền về từ một connector, ứng với **một batch** của file settlement (Kestrel: `Batch Number`; Heron: `automatic_payout_id`; Ibis: một file) |
+| Cột | `statement_date`, `value_date`, `amount` (VND), `currency`, `counterparty` (tên connector), `description` (chứa mã batch) |
+| Thời điểm | Ngày quyết toán + 0 hoặc 1 ngày làm việc |
+| Lỗi cài | Mỗi năm: 3 khoản bị **trừ phí chuyển khoản** 11.000đ; 2 khoản **không về**; 2 lần **hai batch gộp làm một** khoản; 5 khoản có `description` **bị cắt** còn 12 ký tự đầu, làm mã batch không đọc được. Ghi vào đáp án `bank_breaks` (§14) |
 
 ---
 
@@ -371,7 +406,7 @@ Các bảng tham chiếu được sinh **trước** file settlement (`03` §4.6)
 
 ---
 
-## 9. Sáu câu chuyện demo
+## 9. Câu chuyện demo
 
 Mỗi câu chuyện có **tiêu chí nghiệm thu**: con số mà dashboard phải cho ra. Nếu không ra, hoặc là generator sai, hoặc là pipeline sai.
 
@@ -383,8 +418,13 @@ Mỗi câu chuyện có **tiêu chí nghiệm thu**: con số mà dashboard ph�
 | **D4** | Tính phí hai lần | **2026-06-18 và 19**, 150 dòng `Settled` trong file Kestrel có phí gấp đôi (cả 3 thành phần) | RECON-04 "lệch phí" của Kestrel có 150 khoản trong 2 ngày đó. FEE-04 chỉ ra chênh lệch đúng bằng tổng phí của 150 dòng |
 | **D5** | Merchant lớn lỗ | Merchant lớn thứ 2: 40% giao dịch là thẻ quốc tế, 70% đi qua Ibis. Từ **2026-01-01** được giảm MDR (§8) | FEE-03 của merchant này dương trước 1/1, **âm** từ 1/1 |
 | **D6** | Chargeback tăng dần | Một merchant vừa (thời trang) có tỷ lệ chargeback theo tháng mở: 0,3% (tháng 5) → 0,5% (tháng 6) → 0,8% (tháng 7) → 1,0% (tháng 8) → 1,0% (tháng 9). Các dispute thêm vào có thời gian mở ngắn (15–30 ngày) để kịp hiện trong cửa sổ | DISP-02: merchant này ở mức "cảnh báo" ở tháng 7, "vượt" ở tháng 8 và 9 |
+| **D6** **[bổ sung]** | (phần thêm) Fraud report | Tháng 8–9, merchant D6 có thêm fraud report bằng 0,6% số giao dịch, phần lớn không kèm dispute | Tỷ lệ kiểu VAMP (§7.4) của merchant này vượt 1,5% ở tháng 8 và 9, trong khi DISP-02 chỉ ở mức 1,0% |
+| **D7** **[bổ sung]** | Dò thẻ rải qua nhiều merchant | **2026-04-10 tới 20**. Khoảng 3.000 thẻ thuộc 3 dải BIN giả được thử ở **20 merchant** (không gồm merchant D2), mỗi thẻ 1–3 attempt mỗi merchant, số tiền 10–20 nghìn đồng. Mỗi merchant không quá 15 attempt dò mỗi giờ, nên nhìn từng merchant gần như bình thường. 85% bị từ chối với lỗi khách/thẻ. **30% số thẻ được duyệt quay lại sau 30–90 ngày** với giao dịch gian lận số tiền lớn (tính vào tập §11.2) | Tỷ lệ từ chối của từng merchant trong 10 ngày tăng dưới 2 điểm. Ở cấp toàn hệ thống, 3 dải BIN xuất hiện ở ít nhất 15 merchant. Giao dịch quay lại có trong `fraud_labels` loại `enumeration_followon` |
+| **D8** **[bổ sung]** | Merchant bust-out | Merchant mới bắt đầu **2026-02-01** (§3.1), đi qua Kestrel và Heron. Tuần 1–8 bình thường. Tuần 9–12 (**2026-03-29 tới 04-25**) khối lượng **× 10**, giá trị đơn **× 3**, 60% thẻ quốc tế, không có refund. **Ngừng hẳn** từ 2026-04-26. Sau đó 8% giao dịch của tuần 9–12 bị dispute gian lận, mở sau 30–120 ngày, và có fraud report (§7.4) | Tỷ lệ dispute theo tháng giao dịch của tháng 4 trên 5%. Từ tháng 6, tổng tiền Kestrel trả cho merchant này **âm** (chargeback lớn hơn tiền ký quỹ còn giữ, §7.1) |
+| **D9** **[bổ sung]** | Transaction laundering | Merchant khai MCC 7392 (tư vấn). Từ **2026-06-01**, ngoài khách thật còn có khoảng 150 đơn/ngày giá trị 300 nghìn tới 1,2 triệu, 60% thẻ quốc tế, 35% vào 0–5h sáng; dispute nhóm "không nhận được hàng" 1,5% | Từ tháng 6, giá trị đơn trung vị và tỷ trọng đơn ban đêm của merchant này lệch hẳn so với trước tháng 6; tỷ trọng thẻ quốc tế từ dưới 5% lên trên 40% |
+| **D10** **[bổ sung]** | Đáo hạn thẻ tín dụng | Merchant điện tử. Khoảng 40 thẻ **tín dụng nội địa**, mỗi thẻ mỗi tháng một giao dịch số tiền tròn ngay dưới hạn mức: 9.900.000, 19.900.000 hoặc 29.900.000đ, vào **ngày 20–25**. Luôn được duyệt, không refund, không dispute. Mô phỏng theo mô tả trên báo chí Việt Nam về quẹt thẻ khống; chưa có nguồn xác nhận hình thức này qua cổng online | 40 thẻ đó lặp lại ít nhất 6 tháng tại merchant này; trên 90% giao dịch của chúng rơi vào ngày 20–25 và có số tiền kết thúc bằng 900.000 |
 
-Các câu chuyện không chồng lên nhau: khác merchant, khác connector hoặc khác thời gian. Riêng D1 và D3 cũng là sự cố cho DS-3 (§11).
+Các câu chuyện không chồng lên nhau: khác merchant, khác connector hoặc khác thời gian. Riêng D1 và D3 cũng là sự cố cho DS-3 (§11). **[bổ sung]** D7 dùng chung merchant với các câu chuyện khác nhưng chỉ thêm attempt dò thẻ, không đổi hành vi gốc của merchant; khung 10–20/4 không trùng D2. Không cài lỗi đối soát §10.1 vào giao dịch của D8.
 
 ---
 
@@ -407,6 +447,7 @@ Số sự kiện tiền cả năm khoảng 950 nghìn (§16). Cài khoảng **0,
 - Mỗi loại chia đều cho 3 connector, trừ lệch tỷ giá (chỉ Kestrel), rải đều trong năm.
 - Không cài lỗi vào các dòng thuộc câu chuyện D3, D4.
 - Mục tiêu A10: pipeline bắt ≥99% số khoản trên (cộng 150 khoản của D4), và báo nhầm ≤1%.
+- **[bổ sung]** Ba thứ sau **không** được tính là lỗi khi đo A10, nếu pipeline báo chúng là lệch thì là báo nhầm: tiền ký quỹ (§7.1), lệch ngày do cut-off UTC của Heron (§7.1), double charge (§4.7). Interchange downgrade (§7.2) phải được báo ở nhóm "lệch có giải thích", không ở nhóm "lệch phí".
 
 ### 10.2 Lỗi file
 
@@ -418,6 +459,7 @@ Số sự kiện tiền cả năm khoảng 950 nghìn (§16). Cài khoảng **0,
 | File bị cắt cụt | 2: Ibis 1 (footer không khớp số dòng/tổng tiền), Kestrel 1 (mất phần cuối, dòng `MerchantPayout` không khớp tổng các dòng) | Từ chối cả file. Hôm sau có bản đầy đủ gửi lại |
 | Dòng hỏng (số tiền không đọc được, thiếu cột) | khoảng 50 dòng, rải trong năm | Cô lập dòng hỏng, nạp phần còn lại |
 | File chia 2 phần | 3 ngày (1 mỗi connector) | Nạp đủ cả 2 phần |
+| **[bổ sung]** Sai đơn vị tiền ×100 | 1 lần: file Ibis ngày **2026-08-07**, mọi dòng VND có số tiền nhân 100 (acquirer hiểu nhầm VND có 2 chữ số lẻ). Footer vẫn khớp với các dòng sai. Bản sửa cho cùng batch đến ngày hôm sau | Kiểm tra độ hợp lý của số tiền phát hiện được; bản sửa thay trọn batch |
 
 ### 10.3 Lỗi chất lượng dữ liệu OLTP
 
@@ -428,6 +470,7 @@ Số sự kiện tiền cả năm khoảng 950 nghìn (§16). Cài khoảng **0,
 | Attempt `integrity_failure` | khoảng 50 | Hiện trên báo cáo chất lượng dữ liệu (`02` §4.4) |
 | Mã lỗi không có trong bảng ánh xạ | ≈ 0,5% số lần từ chối | Nhóm "Chưa phân loại" của PERF-04 |
 | Attempt qua tài khoản `test_mode` và merchant test | §3.1, §3.2 | Bị loại khỏi mọi KPI |
+| **[bổ sung]** Trạng thái bị lùi | khoảng 100 (§4.7) | Lịch sử CDC có bước lùi trạng thái; trạng thái hiện tại không khớp với file settlement |
 
 Các kịch bản sự cố hạ tầng (kill Debezium, snapshot lại cả bảng, event cũ đến muộn) là **test của pipeline**, không phải dữ liệu, nên không nằm ở đây.
 
@@ -463,6 +506,8 @@ Một model biết chọn connector theo BIN/issuer sẽ tăng được PERF-01 
 - Như vậy giao dịch gian lận của 2–3 tháng cuối phần lớn **chưa có nhãn**. Đây là đúng thực tế mà DS phải xử lý.
 - Cờ "giao dịch này là gian lận" thật sự chỉ nằm trong file đáp án.
 - Câu chuyện D2 là tấn công dò thẻ, không có dispute. Nó được ghi riêng trong đáp án.
+- **[bổ sung]** Giao dịch gian lận còn có fraud report (§7.4), thường đến sớm hơn dispute. Nhãn từ fraud report là nhãn sớm nhưng thiếu: 30% vụ có report không bao giờ có dispute.
+- **[bổ sung]** Tập gian lận được cộng thêm: giao dịch quay lại của D7 và giao dịch tuần 9–12 của D8. Đáp án ghi riêng loại của từng nhóm.
 
 ### 11.3 DS-3 Phát hiện bất thường
 
@@ -511,6 +556,18 @@ Các sự cố cần phát hiện, đều ghi trong đáp án:
 |---|---|---|
 | **Backfill** | Chạy nhanh hết mức qua 12 tháng của cửa sổ | Dựng dữ liệu lịch sử. Mục tiêu dưới 2 giờ trên máy local |
 | **Live** | Theo giờ thật (khoảng 2 đơn/phút), có thể tăng tốc N lần | Demo dữ liệu chảy vào gần real-time |
+| **[bổ sung] Stress** | Chạy nhanh hết mức qua một khoảng ngắn (mặc định: một ngày 11/11) | Kiểm tra pipeline chịu tải. Ghi vào **Postgres và bucket riêng**, không trộn với dữ liệu backfill |
+
+**[bổ sung] Tham số chế độ stress:**
+
+| Tham số | Mặc định | Mục đích |
+|---|---|---|
+| Hệ số khối lượng | × 50 số đơn (khoảng 450 nghìn đơn trong ngày 11/11, đỉnh khoảng 40 nghìn đơn/giờ lúc 19–22h) | Đẩy Debezium, Kafka, sink và Trino tới giới hạn |
+| Số merchant | × 10 (300 merchant), giữ tỷ trọng các nhóm của §3.1 | Nhiều merchant ghi cùng lúc |
+| Cập nhật dồn dập | 1% số attempt có 20–50 update trong 1 giây (trạng thái và `modified_at` đổi liên tục) | CDC phải giữ đủ và đúng thứ tự từng thay đổi |
+| File settlement | Một file Kestrel khoảng 2 triệu dòng; 3 connector giao file **cùng một phút** | Nạp file lớn và nhiều file đồng thời |
+
+Luật hành vi (§4–§7) giữ nguyên, chỉ đổi quy mô. Chế độ stress không có câu chuyện demo và không có lỗi cài; đáp án chỉ có `run_info` và số dòng đã sinh mỗi bảng để đối chiếu.
 
 ### 13.3 File settlement
 
@@ -538,7 +595,11 @@ File đáp án nằm **ngoài lake**, trong một thư mục riêng của genera
 | `recon_breaks` | Một khoản lệch đã cài | Connector, `external_ref`, loại sự kiện, loại lệch, số tiền chênh, mã câu chuyện nếu có (D4) |
 | `file_events` | Một tình huống file | Tên file, loại (muộn, gửi lại, bản sửa, cắt cụt, chia phần, dòng hỏng), số dòng bị ảnh hưởng |
 | `dq_planted` | Một dòng lỗi OLTP đã cài | Bảng, khóa, loại lỗi |
-| `fraud_labels` | Một đơn gian lận | `payment_id`, `merchant_id`, kiểu gian lận (§11.2 hoặc D2), có bị dispute không |
+| `fraud_labels` | Một đơn gian lận | `payment_id`, `merchant_id`, kiểu gian lận (§11.2, D2, **[bổ sung]** D7, D8), có bị dispute không, **[bổ sung]** có fraud report không |
+| **[bổ sung]** `duplicate_charges` | Một cặp double charge | Hai `payment_id`, khoảng cách giây, hậu quả (refund, dispute, không ai phát hiện) |
+| **[bổ sung]** `bank_breaks` | Một lỗi cài trong sao kê | Ngày, connector, mã batch, loại (trừ phí, không về, gộp batch, mô tả bị cắt), số tiền chênh |
+
+**[bổ sung]** Các file sẵn có nhận thêm loại mới: `scenarios` có D7–D10 và zombie auth; `recon_breaks` có `fee_downgrade`; `file_events` có `unit_x100`; `dq_planted` có `status_regression`.
 
 ---
 
@@ -555,6 +616,9 @@ Trước khi đưa dữ liệu cho pipeline, generator tự kiểm tra rằng d�
 | Mỗi câu chuyện D1–D6 | Đạt tiêu chí nghiệm thu ở §9 khi tính thẳng từ sổ sự kiện |
 | Số lỗi đã cài | Đúng bằng số đã cấu hình |
 | Không có dữ liệu thật | Không có cột nào chứa số thẻ đầy đủ; mọi BIN nằm trong bảng BIN giả |
+| **[bổ sung]** Mỗi câu chuyện D7–D10 | Đạt tiêu chí nghiệm thu ở §9 khi tính thẳng từ sổ sự kiện |
+| **[bổ sung]** Ký quỹ | Tổng giữ trừ tổng trả của mỗi merchant bằng số dư ký quỹ cuối cửa sổ |
+| **[bổ sung]** Chế độ stress | Số đơn sinh ra đúng hệ số khối lượng ± 5% |
 
 ---
 
@@ -576,6 +640,9 @@ Trước khi đưa dữ liệu cho pipeline, generator tự kiểm tra rằng d�
 | `blocklist` | khoảng 2 nghìn |
 | Sự kiện CDC (insert và update) | khoảng 6–8 triệu |
 | Dòng settlement (3 connector) | khoảng 1 triệu, trong khoảng 750 file |
+| **[bổ sung]** Fraud report | khoảng 2 nghìn dòng, 365 file |
+| **[bổ sung]** Sao kê ngân hàng | khoảng 750 dòng, 250 file |
+| **[bổ sung]** Chế độ stress (một lần chạy) | khoảng 450 nghìn đơn, 3–4 triệu sự kiện CDC, một file khoảng 2 triệu dòng |
 
 Với khối lượng này, toàn bộ dữ liệu chiếm vài GB và chạy thoải mái trên máy local (`decisions/006`).
 
@@ -607,6 +674,8 @@ Các câu hỏi về **cách tính KPI** (OQ-04-03, 04, 05, 11, 12, 13, 14) đ�
 | OQ-05-02 | Bảng ngày nghỉ lễ Việt Nam 2025–2026 lấy từ đâu | Nhập tay theo thông báo chính thức của Chính phủ, ghi nguồn khi viết code |
 | OQ-05-03 | Tên trường chính xác trong JSON thông tin thẻ của Hyperswitch | Kiểm lại trong mã nguồn Hyperswitch (commit `1592793`) khi viết code |
 | OQ-05-04 | Định dạng chính xác của các loại ID Hyperswitch | Như OQ-05-03 |
+| **[bổ sung]** OQ-05-05 | KPI cho fraud report (kiểu VAMP) và đối soát với sao kê chưa có ID trong `02` | Bổ sung vào `02` khi làm giai đoạn 2; hiện chỉ sinh dữ liệu |
+| **[bổ sung]** OQ-05-06 | Ngưỡng VAMP và thời hạn auth của Visa/Mastercard có nhiều số liệu mâu thuẫn giữa các nguồn | Để là tham số; kiểm lại theo tài liệu chính thức của scheme trước khi demo |
 
 ---
 
@@ -616,3 +685,5 @@ Các câu hỏi về **cách tính KPI** (OQ-04-03, 04, 05, 11, 12, 13, 14) đ�
 - Biểu phí IC++ chi tiết cho mọi connector (chỉ Kestrel tách phí, `03` §3.2).
 - Bảng `fraud_check` (§3.7) và các trạng thái ở §17.
 - Dữ liệu cho bài toán 5 (sức khỏe connector real-time), ngoài các sự cố S1–S3.
+- **[bổ sung]** Các case cần IP hoặc thiết bị (chiếm tài khoản, triangulation, lạm dụng khuyến mãi), vì §17 đã chốt các cột này để `NULL` (OQ-04-16). Danh sách và nguồn ở `research/2026-10-10-mock-cases.md`.
+- **[bổ sung]** Các trạng thái `partial_charged*`, `pre_arbitration`, `arbitration`, `expired` vẫn không sinh (§17), dù thực tế có.
