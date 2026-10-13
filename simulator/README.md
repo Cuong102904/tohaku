@@ -26,6 +26,7 @@ uv run --project simulator tohaku-sim check
 uv run --project simulator tohaku-sim backfill --truncate                           # đủ 12 tháng, sinh lại từ đầu
 ```
 
+- Với cửa sổ 1 tuần, kiểm tra `approve_rate` (±1 điểm) có thể FAIL do ngẫu nhiên ở một số seed vì mẫu nhỏ; dung sai này dành cho lần chạy 12 tháng.
 - `backfill` từ chối chạy nếu OLTP đã có dữ liệu; thêm `--truncate` để sinh lại từ đầu. Cùng `--seed` và cùng cấu hình thì ra cùng dữ liệu.
 - `--to` là ngày **sau** ngày cuối. Sự kiện rơi sau `--to` (ví dụ capture thủ công vài ngày sau) không được ghi.
 - Đáp án ghi vào `.data/answers/`: `run_info.csv`, `expected_stats.json`, `bins.csv`, `demo_orders.csv` (đơn mẫu của từng nhánh vòng đời), `orders_index.csv.gz` (khóa để `trace` tính lại đơn). Nền tảng dữ liệu không bao giờ đọc thư mục này.
@@ -59,7 +60,7 @@ Test tích hợp tự bỏ qua nếu chưa đặt `TOHAKU_TEST_OLTP_DSN`.
 | `tohaku-sim check` | tất cả PASS |
 | Số đơn theo nhánh | xem bảng dưới |
 
-Ghi chú: `payment_intent` đo được (khoảng 1,26 triệu) cao hơn ước lượng của `05` §16 (khoảng 1,1 triệu) chừng 15% do các hệ số mùa vụ, ngày lương và tăng trưởng 1%/tháng; `payment_attempt` vẫn nằm trong ước lượng.
+Ghi chú: (1) số đơn (`payment_intent`, khoảng 1,26 triệu) cao hơn ước lượng của `05` §16 (khoảng 1,1 triệu) chừng 15% do các hệ số mùa vụ, ngày lương và tăng trưởng 1%/tháng. (2) Số attempt trên mỗi đơn đo được là 1,08 (1.363.920 / 1.263.878), thấp hơn ≈ 1,25 ở `05` §2; đó là hệ quả của các tỷ lệ ở §4.6 (≈ 85% được duyệt, 60% tự retry, 25% retry thủ công), nên tổng attempt chỉ gần ước lượng §16 vì số đơn cao hơn 15%. (3) Đơn zombie_auth đo được 5.243 trong 12 tháng, cao hơn ước lượng 3.500–4.000/năm ở §4.7. Ba điểm này ghi ở `05` §18, `OQ-05-07`.
 
 Số đơn theo nhánh vòng đời (từ `.data/answers/summary.md`):
 

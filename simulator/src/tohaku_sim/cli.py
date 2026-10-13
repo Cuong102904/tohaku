@@ -46,6 +46,10 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+# Answer files of a previous run; removed so an interrupted run never leaves them beside a partial index.
+_STALE_ANSWER_FILES = ("run_info.csv", "expected_stats.json", "demo_orders.csv", "summary.md")
+
+
 def _backfill(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     cfg = load_config(args.config)
     run_from = args.run_from or cfg.window_start
@@ -60,6 +64,8 @@ def _backfill(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                       file=sys.stderr)
                 return 2
             truncate(conn)
+        for name in _STALE_ANSWER_FILES:
+            (args.answers_dir / name).unlink(missing_ok=True)
         started = time.monotonic()
         with OrdersIndex(args.answers_dir) as index, conn.pipeline():
             stats = run_backfill(cfg, args.seed, run_from, run_to, PostgresSink(conn),

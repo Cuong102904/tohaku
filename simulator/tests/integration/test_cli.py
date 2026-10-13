@@ -118,3 +118,16 @@ def test_check_writes_a_summary(pg_dsn, tmp_path):
         next(f)
         for line in f:
             assert line.split(",")[1] in text
+
+
+def test_failed_backfill_removes_stale_answers(pg_dsn, tmp_path, monkeypatch):
+    (tmp_path / "run_info.csv").write_text("stale", encoding="utf-8")
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("interrupted")
+
+    monkeypatch.setattr("tohaku_sim.cli.run_backfill", boom)
+    with pytest.raises(RuntimeError):
+        main(["backfill", "--dsn", pg_dsn, "--from", "2025-10-14", "--to", "2025-10-15",
+              "--answers-dir", str(tmp_path), "--truncate"])
+    assert not (tmp_path / "run_info.csv").exists()

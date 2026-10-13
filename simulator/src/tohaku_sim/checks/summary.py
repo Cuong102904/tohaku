@@ -53,6 +53,9 @@ def build_summary(conn: psycopg.Connection, answers_dir: Path, results: list[Che
         "## Lần chạy",
         md_table(list(info), [list(info.values())]),
         "## Tự kiểm tra",
+        "Các kiểm tra `orders` và `approve_rate:*` so dữ liệu với kỳ vọng do chính generator tính "
+        "(tổng tỷ lệ theo giờ, xác suất duyệt trung bình), nên chỉ bắt lỗi lấy mẫu, không bắt được "
+        "luật `05` bị cài sai.",
         md_table(["kết quả", "kiểm tra", "kỳ vọng", "thực tế", "sai số cho phép"],
                  [["PASS" if r.passed else "FAIL", r.name, r.expected, r.actual, r.tolerance] for r in results]),
         "## Số đơn theo tháng",
