@@ -46,3 +46,33 @@ uv run --project simulator pytest simulator/tests -v
 ```
 
 Test tích hợp tự bỏ qua nếu chưa đặt `TOHAKU_TEST_OLTP_DSN`.
+
+## Kết quả đo (lát 1)
+
+| Mục | Giá trị |
+|---|---|
+| Ngày đo | 2026-10-13 |
+| Cửa sổ | 2025-10-01 → 2026-10-01, seed 42 |
+| `payment_intent` | 1263878 |
+| `payment_attempt` | 1363920 |
+| Thời gian backfill | 25 phút 6 giây (1506 s trong lệnh; mục tiêu của `05` §13.2: dưới 2 giờ cho toàn bộ dữ liệu) |
+| `tohaku-sim check` | tất cả PASS |
+| Số đơn theo nhánh | xem bảng dưới |
+
+Số đơn theo nhánh vòng đời (từ `.data/answers/summary.md`):
+
+| nhánh | số đơn | tỷ trọng |
+|---|---|---|
+| success_no_3ds | 263024 | 0.2081 |
+| success_3ds | 608389 | 0.4814 |
+| auto_retry_rescued | 31906 | 0.0252 |
+| manual_retry_rescued | 20064 | 0.0159 |
+| declined_gave_up | 149062 | 0.1179 |
+| three_ds_failed | 34935 | 0.0276 |
+| three_ds_abandoned | 30580 | 0.0242 |
+| manual_capture | 105334 | 0.0833 |
+| voided | 10418 | 0.0082 |
+| capture_failed | 2605 | 0.0021 |
+| zombie_auth | 5243 | 0.0041 |
+| hanging_resolved | 1628 | 0.0013 |
+| hanging_forever | 690 | 0.0005 |

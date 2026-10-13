@@ -17,7 +17,7 @@ Nền tảng dữ liệu cho một **PSP / payment gateway / payment orchestrato
 
 ## Trạng thái
 
-Đang ở **giai đoạn 0: nghiệp vụ**. Chưa có code.
+Đang ở **giai đoạn 1: POC**, xây từng lát cắt theo [decisions/006](docs/decisions/006-tech-stack-lakehouse.md). Đã có generator dữ liệu giả cho lát 1 ([simulator/](simulator/README.md)): `payment_intent` và `payment_attempt` của 12 tháng.
 
 ## Đọc gì trước
 
