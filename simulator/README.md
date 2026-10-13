@@ -17,6 +17,20 @@ uv sync --project simulator
 | `TOHAKU_OLTP_DSN` | `postgresql://tohaku:tohaku@localhost:55432/oltp` (dữ liệu thật của POC) |
 | `TOHAKU_TEST_OLTP_DSN` | `postgresql://tohaku:tohaku@localhost:55432/oltp_test` (chỉ dùng cho test; test xóa sạch DB này) |
 
+## Chạy
+
+```bash
+export TOHAKU_OLTP_DSN=postgresql://tohaku:tohaku@localhost:55432/oltp
+uv run --project simulator tohaku-sim backfill --from 2025-10-13 --to 2025-10-20   # thử 1 tuần
+uv run --project simulator tohaku-sim check
+uv run --project simulator tohaku-sim backfill --truncate                           # đủ 12 tháng, sinh lại từ đầu
+```
+
+- `backfill` từ chối chạy nếu OLTP đã có dữ liệu; thêm `--truncate` để sinh lại từ đầu. Cùng `--seed` và cùng cấu hình thì ra cùng dữ liệu.
+- `--to` là ngày **sau** ngày cuối. Sự kiện rơi sau `--to` (ví dụ capture thủ công vài ngày sau) không được ghi.
+- Đáp án ghi vào `.data/answers/` (`run_info.csv`, `expected_stats.json`, `bins.csv`). Nền tảng dữ liệu không bao giờ đọc thư mục này.
+- `check` in bảng PASS/FAIL theo `docs/05` §15; exit code 1 nếu có kiểm tra không đạt.
+
 ## Test
 
 ```bash
