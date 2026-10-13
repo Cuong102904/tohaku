@@ -24,3 +24,11 @@ def test_hyperswitch_id_format():
 def test_random_string_respects_alphabet():
     s = random_string(rng_for(1, Domain.WORLD, 0), 200, UPPER_ALNUM)
     assert len(s) == 200 and set(s) <= set(UPPER_ALNUM)
+
+
+def test_index_length_changes_stream():
+    # SeedSequence zero-pads short entropy, so without the index length in the key
+    # (10,) and (10, 0) would seed the same stream.
+    short = rng_for(42, Domain.ORDER, 10).random()
+    padded = rng_for(42, Domain.ORDER, 10, 0).random()
+    assert short != padded

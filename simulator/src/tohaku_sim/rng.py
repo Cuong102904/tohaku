@@ -20,7 +20,14 @@ class Domain(IntEnum):
 
 
 def rng_for(seed: int, domain: Domain, *index: int) -> np.random.Generator:
-    return np.random.Generator(np.random.PCG64(np.random.SeedSequence([seed, int(domain), *index])))
+    """Return the stream for one entity.
+
+    Key layout: [seed, domain, len(index), *index]. The index length is part of the key
+    because SeedSequence zero-pads short entropy, so (10,) and (10, 0) would otherwise
+    seed the same stream. seed and index values must be non-negative ints.
+    """
+    key = [seed, int(domain), len(index), *index]
+    return np.random.Generator(np.random.PCG64(np.random.SeedSequence(key)))
 
 
 def random_string(rng: np.random.Generator, length: int, alphabet: str = ALPHANUMERIC) -> str:
