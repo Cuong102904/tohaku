@@ -12,6 +12,7 @@ import psycopg
 
 from tohaku_sim.behavior.paths import classify
 from tohaku_sim.checks.report import format_report, run_checks
+from tohaku_sim.checks.summary import build_summary
 from tohaku_sim.config import DEFAULT_CONFIG_PATH, load_config
 from tohaku_sim.engine import build_world, run_backfill
 from tohaku_sim.trace import db_final_states, find_order, format_trace, read_run_info, resimulate
@@ -73,7 +74,10 @@ def _check(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     with psycopg.connect(args.dsn) as conn:
         results = run_checks(conn, cfg, args.answers_dir)
+        summary = build_summary(conn, args.answers_dir, results)
+    (args.answers_dir / "summary.md").write_text(summary, encoding="utf-8")
     print(format_report(results))
+    print(f"summary written to {args.answers_dir / 'summary.md'}")
     return 0 if all(r.passed for r in results) else 1
 
 

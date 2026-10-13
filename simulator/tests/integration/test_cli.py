@@ -103,3 +103,18 @@ def test_trace_demo_orders_match_the_database(pg, pg_dsn, tmp_path, capsys):
         assert rc == 0, out
         assert f"path {path}" in out and "MATCH:" in out and "why:" in out
     assert main(["trace", "pay_does_not_exist", "--answers-dir", str(tmp_path)]) == 1
+
+
+def test_check_writes_a_summary(pg_dsn, tmp_path):
+    assert main(["backfill", "--dsn", pg_dsn, "--from", "2025-10-14", "--to", "2025-10-15",
+                 "--answers-dir", str(tmp_path), "--truncate"]) == 0
+    main(["check", "--dsn", pg_dsn, "--answers-dir", str(tmp_path)])
+    text = (tmp_path / "summary.md").read_text(encoding="utf-8")
+    for heading in ("## Lần chạy", "## Tự kiểm tra", "## Số đơn theo tháng", "## Theo merchant",
+                    "## Lần thử đầu theo connector và network", "## Trạng thái cuối của đơn",
+                    "## Nhánh vòng đời", "## Đơn mẫu"):
+        assert heading in text
+    with open(tmp_path / "demo_orders.csv", encoding="utf-8") as f:
+        next(f)
+        for line in f:
+            assert line.split(",")[1] in text
