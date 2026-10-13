@@ -1,4 +1,4 @@
-"""Command line: `tohaku-sim backfill` and `tohaku-sim check`."""
+"""Command line: `tohaku-sim backfill`, `check` and `trace`."""
 from __future__ import annotations
 
 import argparse
@@ -10,9 +10,11 @@ from pathlib import Path
 
 import psycopg
 
+from tohaku_sim.behavior.paths import classify
 from tohaku_sim.checks.report import format_report, run_checks
 from tohaku_sim.config import DEFAULT_CONFIG_PATH, load_config
 from tohaku_sim.engine import build_world, run_backfill
+from tohaku_sim.trace import db_final_states, find_order, format_trace, read_run_info, resimulate
 from tohaku_sim.writers.answers import OrdersIndex, write_answers
 from tohaku_sim.writers.postgres import PostgresSink, count_rows, truncate
 
@@ -36,6 +38,10 @@ def _parser() -> argparse.ArgumentParser:
 
     check = sub.add_parser("check", help="Self-check generated data against the configuration")
     common(check)
+
+    trace = sub.add_parser("trace", help="Explain one order: a payment_id or demo:<path>")
+    common(trace)
+    trace.add_argument("ref", help="payment_id, or demo:<path> (see answers/demo_orders.csv)")
     return parser
 
 
@@ -71,9 +77,37 @@ def _check(args: argparse.Namespace) -> int:
     return 0 if all(r.passed for r in results) else 1
 
 
+def _trace(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    info = read_run_info(args.answers_dir)
+    if info["config_hash"] != cfg.config_hash():
+        print("config changed since the backfill; trace would not reproduce it", file=sys.stderr)
+        return 2
+    try:
+        payment_id, hour_index, k, path = find_order(args.answers_dir, args.ref)
+    except KeyError as exc:
+        print(exc.args[0], file=sys.stderr)
+        return 1
+    seed = int(info["seed"])
+    _, plan, notes = resimulate(cfg, build_world(cfg, seed), seed, hour_index, k)
+    if plan.payment_id != payment_id or classify(plan) != path:
+        print(f"re-simulation gave {plan.payment_id} ({classify(plan)}), expected {payment_id} ({path})",
+              file=sys.stderr)
+        return 1
+    db_states = None
+    if args.dsn:
+        with psycopg.connect(args.dsn) as conn:
+            db_states = db_final_states(conn, payment_id)
+    report = format_trace(plan, path, notes, date.fromisoformat(info["run_to_exclusive"]), db_states)
+    print(report)
+    return 1 if "MISMATCH" in report else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
+    if args.command == "trace":
+        return _trace(args)
     if not args.dsn:
         parser.error("no database: pass --dsn or set TOHAKU_OLTP_DSN")
     if args.command == "backfill":

@@ -90,3 +90,16 @@ def test_backfill_requires_a_dsn(monkeypatch, tmp_path):
     with pytest.raises(SystemExit) as exc:
         main(["backfill", "--answers-dir", str(tmp_path)])
     assert exc.value.code == 2
+
+
+def test_trace_demo_orders_match_the_database(pg, pg_dsn, tmp_path, capsys):
+    assert main(["backfill", "--dsn", pg_dsn, "--from", "2025-10-14", "--to", "2025-10-15",
+                 "--answers-dir", str(tmp_path), "--truncate"]) == 0
+    capsys.readouterr()
+    pg.commit()  # end any read transaction on this connection
+    for path in ("success_3ds", "auto_retry_rescued", "declined_gave_up"):
+        rc = main(["trace", f"demo:{path}", "--dsn", pg_dsn, "--answers-dir", str(tmp_path)])
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        assert f"path {path}" in out and "MATCH:" in out and "why:" in out
+    assert main(["trace", "pay_does_not_exist", "--answers-dir", str(tmp_path)]) == 1
