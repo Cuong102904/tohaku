@@ -1,0 +1,24 @@
+# Local stack for tohaku. Services are added slice by slice (docs/decisions/006).
+name: tohaku-psp
+
+services:
+  oltp:
+    image: postgres:17.11
+    environment:
+      POSTGRES_USER: tohaku
+      POSTGRES_PASSWORD: tohaku
+      POSTGRES_DB: oltp
+    ports:
+      - "55432:5432"
+    volumes:
+      - oltp-data:/var/lib/postgresql/data
+      - ./.data/vendor/hyperswitch/migrations:/hyperswitch-migrations:ro
+      - ./simulator/scripts/apply_migrations.sh:/apply_migrations.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tohaku -d oltp"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  oltp-data:

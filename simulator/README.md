@@ -1,0 +1,26 @@
+# simulator — generator dữ liệu giả
+
+Đóng vai **PSP và các acquirer** (hệ thống bên ngoài). Chỉ ghi vào Postgres OLTP và `.data/`. Luật sinh dữ liệu: `docs/05-fake-data-rules.md`. Thiết kế: `docs/superpowers/specs/2026-10-09-data-generator-design.md`.
+
+## Setup (một lần)
+
+```bash
+simulator/scripts/fetch_hyperswitch_migrations.sh      # tải migration Hyperswitch v1 về .data/vendor
+docker compose up -d --wait oltp
+docker compose exec oltp bash /apply_migrations.sh oltp
+docker compose exec oltp bash /apply_migrations.sh oltp_test
+uv sync --project simulator
+```
+
+| Biến | Giá trị |
+|---|---|
+| `TOHAKU_OLTP_DSN` | `postgresql://tohaku:tohaku@localhost:55432/oltp` (dữ liệu thật của POC) |
+| `TOHAKU_TEST_OLTP_DSN` | `postgresql://tohaku:tohaku@localhost:55432/oltp_test` (chỉ dùng cho test; test xóa sạch DB này) |
+
+## Test
+
+```bash
+uv run --project simulator pytest simulator/tests -v
+```
+
+Test tích hợp tự bỏ qua nếu chưa đặt `TOHAKU_TEST_OLTP_DSN`.
