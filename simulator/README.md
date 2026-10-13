@@ -59,6 +59,8 @@ Test tích hợp tự bỏ qua nếu chưa đặt `TOHAKU_TEST_OLTP_DSN`.
 | `tohaku-sim check` | tất cả PASS |
 | Số đơn theo nhánh | xem bảng dưới |
 
+Ghi chú: `payment_intent` đo được (khoảng 1,26 triệu) cao hơn ước lượng của `05` §16 (khoảng 1,1 triệu) chừng 15% do các hệ số mùa vụ, ngày lương và tăng trưởng 1%/tháng; `payment_attempt` vẫn nằm trong ước lượng.
+
 Số đơn theo nhánh vòng đời (từ `.data/answers/summary.md`):
 
 | nhánh | số đơn | tỷ trọng |
