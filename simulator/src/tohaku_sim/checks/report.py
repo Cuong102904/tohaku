@@ -12,6 +12,8 @@ from tohaku_sim.config import SimConfig
 
 APPROVED = ["charged", "authorized", "capture_initiated", "capture_failed", "void_initiated", "voided"]
 DECLINED = ["failure", "authorization_failed"]
+# \y word boundaries: the digit run must stand alone, so hex ids (fingerprint_id) are not mistaken for PANs.
+PAN_PATTERN = r"\y[0-9]([ -]?[0-9]){12,18}\y"
 NETWORK_FROM_LABEL = {"Visa": "visa", "Mastercard": "mastercard", "JCB": "jcb", "Napas": "napas"}
 
 
@@ -75,8 +77,11 @@ def run_checks(conn: psycopg.Connection, cfg: SimConfig, answers_dir: Path) -> l
     seen = {r[0] for r in conn.execute(
         "SELECT DISTINCT payment_method_data -> 'card' ->> 'card_isin' FROM payment_attempt").fetchall()}
     results.append(CheckResult("unknown_bins", 0, len(seen - known), 0))
-    full_numbers = conn.execute(
-        "SELECT count(*) FROM payment_attempt WHERE payment_method_data::text ~ '[0-9]{12,}'").fetchone()[0]
+    # Whole-row scan of both tables; also catches PANs written with spaces or dashes.
+    full_numbers = sum(
+        conn.execute(f"SELECT count(*) FROM {table} t WHERE row_to_json(t)::text ~ %s", [PAN_PATTERN]).fetchone()[0]
+        for table in ("payment_attempt", "payment_intent")
+    )
     results.append(CheckResult("full_card_numbers", 0, full_numbers, 0))
     return results
 

@@ -38,6 +38,44 @@ def test_check_fails_when_a_full_card_number_appears(pg, pg_dsn, tmp_path, capsy
     assert "FAIL  full_card_numbers" in capsys.readouterr().out
 
 
+def test_check_catches_a_spaced_card_number_in_an_order(pg, pg_dsn, tmp_path, capsys):
+    assert main(["backfill", "--dsn", pg_dsn, "--from", "2025-10-14", "--to", "2025-10-15",
+                 "--answers-dir", str(tmp_path)]) == 0
+    pg.execute("UPDATE payment_intent SET description = '4111 1111 1111 1111' "
+               "WHERE payment_id = (SELECT min(payment_id) FROM payment_intent)")
+    pg.commit()
+    assert main(["check", "--dsn", pg_dsn, "--answers-dir", str(tmp_path)]) == 1
+    assert "FAIL  full_card_numbers" in capsys.readouterr().out
+
+
+def test_check_fails_on_an_unknown_bin(pg, pg_dsn, tmp_path, capsys):
+    assert main(["backfill", "--dsn", pg_dsn, "--from", "2025-10-14", "--to", "2025-10-15",
+                 "--answers-dir", str(tmp_path)]) == 0
+    pg.execute(
+        "UPDATE payment_attempt SET payment_method_data = jsonb_set(payment_method_data, '{card,card_isin}', "
+        "'\"999999\"') WHERE attempt_id = (SELECT min(attempt_id) FROM payment_attempt)"
+    )
+    pg.commit()
+    assert main(["check", "--dsn", pg_dsn, "--answers-dir", str(tmp_path)]) == 1
+    assert "FAIL  unknown_bins" in capsys.readouterr().out
+
+
+def test_truncate_replaces_existing_rows(pg, pg_dsn, tmp_path):
+    args = ["backfill", "--dsn", pg_dsn, "--from", "2025-10-14", "--to", "2025-10-15", "--answers-dir", str(tmp_path)]
+    assert main(args) == 0
+    before = count_rows(pg)
+    pg.commit()  # end the read transaction so TRUNCATE is not blocked by this connection
+    assert main([*args, "--truncate"]) == 0
+    assert count_rows(pg) == before
+
+
+def test_backfill_reads_the_dsn_from_the_environment(pg, pg_dsn, monkeypatch, tmp_path):
+    monkeypatch.setenv("TOHAKU_OLTP_DSN", pg_dsn)
+    assert main(["backfill", "--from", "2025-10-14", "--to", "2025-10-15",
+                 "--answers-dir", str(tmp_path), "--truncate"]) == 0
+    assert all(n > 0 for n in count_rows(pg).values())
+
+
 @pytest.mark.parametrize(("start", "end"), [("2025-09-30", "2025-10-02"), ("2025-10-05", "2025-10-05")])
 def test_backfill_rejects_bad_windows(pg_dsn, tmp_path, start, end):
     with pytest.raises(SystemExit) as exc:
