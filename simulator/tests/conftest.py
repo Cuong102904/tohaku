@@ -14,3 +14,11 @@ def cfg() -> SimConfig:
 @pytest.fixture(scope="session")
 def merchants(cfg) -> list[Merchant]:
     return build_merchants(cfg, SEED)
+
+
+from tohaku_sim.world.cards import CardWorld, build_card_world
+
+
+@pytest.fixture(scope="session")
+def card_world() -> CardWorld:
+    return build_card_world(SEED)
