@@ -10,7 +10,9 @@ def test_one_week_backfill_then_check_passes(pg_dsn, tmp_path, capsys):
     rc = main(["backfill", "--dsn", pg_dsn, "--from", "2025-10-13", "--to", "2025-10-20",
                "--answers-dir", str(tmp_path), "--truncate"])
     assert rc == 0
-    assert {p.name for p in tmp_path.iterdir()} == {"run_info.csv", "expected_stats.json", "bins.csv"}
+    assert {p.name for p in tmp_path.iterdir()} == {
+        "run_info.csv", "expected_stats.json", "bins.csv", "demo_orders.csv", "orders_index.csv.gz",
+    }
     rc = main(["check", "--dsn", pg_dsn, "--answers-dir", str(tmp_path)])
     out = capsys.readouterr().out
     assert rc == 0, out

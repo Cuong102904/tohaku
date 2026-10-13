@@ -84,3 +84,15 @@ def test_progress_callback_is_called_per_day(cfg):
     seen = []
     _run(cfg, date(2025, 10, 14), date(2025, 10, 15), on_day_done=seen.append)
     assert seen == [date(2025, 10, 14)]
+
+
+def test_paths_and_demo_orders(cfg):
+    seen = []
+    stats = run_backfill(cfg, SEED, date(2025, 10, 14), date(2025, 10, 15), ListSink(),
+                         on_order=lambda a, p, path: seen.append((a.created_at, p.payment_id, path)))
+    assert len(seen) == stats.orders == sum(stats.paths.values())
+    assert set(stats.demo) == set(stats.paths)
+    for path, demo in stats.demo.items():
+        first = min((t, pid) for t, pid, p in seen if p == path)
+        assert demo["payment_id"] == first[1]
+    assert stats.to_dict()["paths"] == stats.paths

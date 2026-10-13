@@ -6,8 +6,9 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Protocol
 
-from tohaku_sim.behavior.arrivals import sample_hour
+from tohaku_sim.behavior.arrivals import Arrival, sample_hour
 from tohaku_sim.behavior.lifecycle import OrderPlan, simulate_order
+from tohaku_sim.behavior.paths import classify
 from tohaku_sim.behavior.seasonality import normalized_hour_factors
 from tohaku_sim.clock import days, vn_datetime
 from tohaku_sim.config import SimConfig
@@ -44,12 +45,23 @@ class RunStats:
     orders: int = 0
     approve_p_sum: dict[str, float] = field(default_factory=dict)
     approve_n: dict[str, int] = field(default_factory=dict)
+    paths: dict[str, int] = field(default_factory=dict)
+    demo: dict[str, dict[str, str]] = field(default_factory=dict)   # path -> first order of that path
 
-    def add(self, plan: OrderPlan) -> None:
+    def add(self, plan: OrderPlan, arrival: Arrival) -> str:
         self.orders += 1
         for d in plan.draws:
             self.approve_p_sum[d.connector] = self.approve_p_sum.get(d.connector, 0.0) + d.p
             self.approve_n[d.connector] = self.approve_n.get(d.connector, 0) + 1
+        path = classify(plan)
+        self.paths[path] = self.paths.get(path, 0) + 1
+        if path not in self.demo:
+            self.demo[path] = {
+                "payment_id": plan.payment_id,
+                "created_at": arrival.created_at.isoformat(),
+                "merchant_id": arrival.merchant.merchant_id,
+            }
+        return path
 
     def expected_approve_rate(self) -> dict[str, float]:
         return {c: self.approve_p_sum[c] / n for c, n in self.approve_n.items()}
@@ -60,6 +72,8 @@ class RunStats:
             "expected_orders": self.expected_orders,
             "expected_approve_rate": self.expected_approve_rate(),
             "approve_draws": dict(self.approve_n),
+            "paths": dict(self.paths),
+            "demo_orders": dict(self.demo),
         }
 
 
@@ -70,6 +84,7 @@ def run_backfill(
     end_exclusive: date,
     sink: Sink,
     on_day_done: Callable[[date], None] | None = None,
+    on_order: Callable[[Arrival, OrderPlan, str], None] | None = None,
 ) -> RunStats:
     if not (cfg.window_start <= start < end_exclusive <= cfg.window_end_exclusive):
         raise ValueError(
@@ -88,7 +103,9 @@ def run_backfill(
                     sink.write(event)
                 rng = rng_for(seed, Domain.ORDER, arrival.hour_index, arrival.k)
                 plan = simulate_order(cfg, world.card_world, arrival, rng)
-                stats.add(plan)
+                path = stats.add(plan, arrival)
+                if on_order is not None:
+                    on_order(arrival, plan, path)
                 for event in plan.events:
                     queue.push(event)
         if on_day_done is not None:

@@ -13,7 +13,7 @@ import psycopg
 from tohaku_sim.checks.report import format_report, run_checks
 from tohaku_sim.config import DEFAULT_CONFIG_PATH, load_config
 from tohaku_sim.engine import build_world, run_backfill
-from tohaku_sim.writers.answers import write_answers
+from tohaku_sim.writers.answers import OrdersIndex, write_answers
 from tohaku_sim.writers.postgres import PostgresSink, count_rows, truncate
 
 
@@ -54,9 +54,10 @@ def _backfill(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 return 2
             truncate(conn)
         started = time.monotonic()
-        with conn.pipeline():
+        with OrdersIndex(args.answers_dir) as index, conn.pipeline():
             stats = run_backfill(cfg, args.seed, run_from, run_to, PostgresSink(conn),
-                                 on_day_done=lambda d: print(f"done {d}", file=sys.stderr, flush=True))
+                                 on_day_done=lambda d: print(f"done {d}", file=sys.stderr, flush=True),
+                                 on_order=index.add)
     write_answers(args.answers_dir, cfg, args.seed, run_from, run_to, stats, build_world(cfg, args.seed).card_world)
     print(f"backfill {run_from}..{run_to}: {stats.orders} orders in {time.monotonic() - started:.0f}s")
     return 0
