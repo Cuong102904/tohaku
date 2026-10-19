@@ -77,6 +77,13 @@ def run_checks(conn: psycopg.Connection, cfg: SimConfig, answers_dir: Path) -> l
     seen = {r[0] for r in conn.execute(
         "SELECT DISTINCT payment_method_data -> 'card' ->> 'card_isin' FROM payment_attempt").fetchall()}
     results.append(CheckResult("unknown_bins", 0, len(seen - known), 0))
+    # docs/05 §4.5: every error carries all five error columns.
+    incomplete_errors = conn.execute(
+        "SELECT count(*) FROM payment_attempt WHERE status::text = ANY(%s) AND (error_code IS NULL "
+        "OR error_message IS NULL OR unified_code IS NULL OR unified_message IS NULL OR error_details IS NULL)",
+        [DECLINED + ["authentication_failed"]],
+    ).fetchone()[0]
+    results.append(CheckResult("incomplete_error_columns", 0, incomplete_errors, 0))
     # Whole-row scan of both tables; also catches PANs written with spaces or dashes.
     full_numbers = sum(
         conn.execute(f"SELECT count(*) FROM {table} t WHERE row_to_json(t)::text ~ %s", [PAN_PATTERN]).fetchone()[0]

@@ -27,7 +27,7 @@ from tohaku_sim.ledger.events import Event
 from tohaku_sim.rng import hyperswitch_id
 from tohaku_sim.world.cards import NETWORK_LABELS, Card, CardWorld, card_payment_method_data, new_card
 from tohaku_sim.world.connectors import connector_transaction_id
-from tohaku_sim.world.decline_codes import DeclineCode
+from tohaku_sim.world.decline_codes import DeclineCode, error_columns
 
 SESSION_MINUTES = 15
 
@@ -230,7 +230,7 @@ class _OrderSim:
                     code = pick_authentication_failure(rng, connector)
                     self._note(t, f"3DS fails: {code.code}")
                     self._set_attempt(t, attempt_id, "authentication_failed",
-                                      error_code=code.code, error_message=code.message)
+                                      **error_columns(code, NETWORK_LABELS[card.network]))
                     self._set_intent(t, "requires_payment_method")
                     return _Outcome("auth_failed", t, code)
                 self._note(t, "customer abandons 3DS (attempt stays authentication_pending)")
@@ -258,7 +258,7 @@ class _OrderSim:
                     code = pick_decline(rng, cfg.declines, connector)
                     self._note(later, f"decline {code.code} [{code.group}]")
                     self._set_attempt(later, attempt_id, declined_status(rng, cfg.declines),
-                                      error_code=code.code, error_message=code.message)
+                                      **error_columns(code, NETWORK_LABELS[card.network]))
                     self._set_intent(later, "failed")
             return _Outcome("hanging", t)
 
@@ -268,7 +268,7 @@ class _OrderSim:
             code = pick_decline(rng, cfg.declines, connector)
             self._note(t, f"decline {code.code} [{code.group}, {'retryable' if code.retryable else 'not retryable'}]")
             self._set_attempt(t, attempt_id, declined_status(rng, cfg.declines),
-                              connector_transaction_id=txn_id, error_code=code.code, error_message=code.message)
+                              connector_transaction_id=txn_id, **error_columns(code, NETWORK_LABELS[card.network]))
             self._set_intent(t, "requires_payment_method")
             return _Outcome("declined", t, code)
         if self.capture_method == "automatic":

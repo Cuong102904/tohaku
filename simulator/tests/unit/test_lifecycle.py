@@ -156,3 +156,13 @@ def test_rates_are_in_the_expected_range(plans):
     assert sum(d.approved for d in draws) / len(draws) == pytest.approx(0.84, abs=0.04)
     retried = sum(len(_attempts(p)) > 1 for p in plans) / len(plans)
     assert 0.05 < retried < 0.25
+
+
+def test_every_error_carries_all_five_error_columns(plans):
+    failed = [e for p in plans for e in p.events if e.table == "payment_attempt"
+              and e.values.get("status") in ("failure", "authorization_failed", "authentication_failed")]
+    assert failed
+    for e in failed:
+        assert e.values["unified_code"].startswith("UE_")
+        assert e.values["unified_message"]
+        assert e.values["error_details"]["connector_details"]["code"] == e.values["error_code"]
