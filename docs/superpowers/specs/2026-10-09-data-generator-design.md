@@ -154,7 +154,7 @@ Mỗi bước có spec ngắn và plan riêng, giống pipeline.
   - 30 merchant thật; nhóm lớn/vừa/nhỏ, ngành, ngày bắt đầu hợp tác; 5 merchant nhận USD (`05` §3.1).
   - Connector của từng merchant và tỷ trọng định tuyến (`05` §3.2).
   - Issuer và BIN giả; thẻ có `fingerprint_id` ổn định (`05` §3.4).
-  - Mã lỗi riêng của từng connector, kể cả 2 mã không có trong bảng ánh xạ (`05` §3.5). Lát 1 chỉ dùng để điền `error_code`; bảng `gateway_status_map` ghi ở lát 3–5.
+  - Mã lỗi riêng của từng connector, kể cả 2 mã không có trong bảng ánh xạ (`05` §3.5). Lát 1 dùng để điền năm cột lỗi của attempt (`error_code`, `error_message`, `unified_code`, `unified_message`, `error_details`, `05` §4.5); mã chưa phân loại nhận `UE_9000`. Bảng `gateway_status_map` ghi ở lát 3–5, từ cùng danh mục mã.
 - **`behavior`:**
   - Số đơn mỗi giờ theo mùa vụ (`05` §4.1); số tiền log-normal theo ngành (`05` §4.2).
   - Định tuyến lần đầu và khi retry (`05` §4.3); tỷ lệ approve và các điều chỉnh, trừ dòng "giao dịch gian lận" (`05` §4.4).
