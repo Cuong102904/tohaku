@@ -59,9 +59,9 @@ def _source_progress(settings,*,deadline=None):
     except psycopg.Error:
         raise CdcError("DEPENDENCY","Source progress unavailable") from None
 
-def _read_status(settings,api,target=None,*,deadline=None):
+def _read_status(settings,api,target=None,*,deadline=None,missing_ok=False):
     remaining_time(deadline)
-    status=api.get_status(settings.connector_name,deadline=deadline)
+    status=api.get_status(settings.connector_name,deadline=deadline,missing_ok=missing_ok)
     remaining_time(deadline)
     if status.reason:
         return status
@@ -101,7 +101,7 @@ def wait_ready(settings,api,timeout_s=300):
     target=_source_progress(settings,deadline=deadline)["target"]
     remaining_time(deadline)
     while True:
-        status=_read_status(settings,api,target,deadline=deadline)
+        status=_read_status(settings,api,target,deadline=deadline,missing_ok=True)
         remaining_time(deadline)
         if status.connector_state=="FAILED" or "FAILED" in status.task_states:
             raise CdcError("FAILED","Connector task failed")

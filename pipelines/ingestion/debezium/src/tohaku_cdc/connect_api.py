@@ -103,10 +103,14 @@ class ConnectClient:
     def get_live_response(self,url,*,deadline):
         return asyncio.run(self._get_live(url,deadline))
 
-    def get_status(self,name,*,deadline=None):
+    def get_status(self,name,*,deadline=None,missing_ok=False):
         path="/connectors/"+quote(name,safe="")+"/status"
         response=(self._request("GET",path) if deadline is None else
                   self.get_live_response(self.base_url+path,deadline=deadline))
+        if response.status_code==404 and missing_ok:
+            # While waiting: a just-registered connector is unknown to /status until the herder starts it.
+            # Other readers (status command, metrics) still treat 404 as a failed read.
+            return ConnectorStatus("NOT_FOUND",(),None,None,None,None,"Connector is not known to Connect yet")
         data=self._json(response)
         try:
             state=data["connector"]["state"]

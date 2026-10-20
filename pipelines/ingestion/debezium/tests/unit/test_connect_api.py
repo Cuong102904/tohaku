@@ -98,3 +98,14 @@ def test_async_status_initial_trickling_409_obeys_retry_cap(monkeypatch):
     assert elapsed<.2
     assert error.value.code=="TIMEOUT"
     assert "rebalance retry deadline" in str(error.value)
+
+
+def test_status_404_right_after_register_is_not_ready_yet():
+    # Connect answers 404 on /status until the herder has picked up a just-written config.
+    import time
+    api=ConnectClient("http://connect",httpx.Client())
+    api.get_live_response=lambda url,deadline:httpx.Response(404,request=httpx.Request("GET",url))
+    status=api.get_status("x",deadline=time.monotonic()+5,missing_ok=True)
+    assert status.connector_state=="NOT_FOUND" and status.task_states==() and status.reason
+    with pytest.raises(CdcError):
+        api.get_status("x",deadline=time.monotonic()+5)
