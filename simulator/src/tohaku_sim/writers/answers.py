@@ -11,8 +11,10 @@ from tohaku_sim import __version__
 from tohaku_sim.behavior.arrivals import Arrival
 from tohaku_sim.behavior.lifecycle import OrderPlan
 from tohaku_sim.behavior.paths import PATHS
+from tohaku_sim.clock import VN_TZ
 from tohaku_sim.config import SimConfig
 from tohaku_sim.engine import RunStats
+from tohaku_sim.ledger.events import Event
 from tohaku_sim.world.cards import CardWorld
 
 
@@ -71,3 +73,54 @@ class OrdersIndex:
 
     def __exit__(self, *exc: object) -> None:
         self.close()
+
+
+RUN_IDENTITY_FILE = "run_identity.json"
+EVENT_COUNTS_FILE = "event_counts.csv"
+
+
+def write_run_identity(answers_dir: Path, seed: int, config_hash: str, run_from: date) -> None:
+    """What a resume must match; written before the first database write of a run."""
+    answers_dir.mkdir(parents=True, exist_ok=True)
+    identity = {"seed": seed, "config_hash": config_hash, "run_from": run_from.isoformat()}
+    (answers_dir / RUN_IDENTITY_FILE).write_text(json.dumps(identity, indent=2), encoding="utf-8")
+
+
+def read_run_identity(answers_dir: Path) -> dict | None:
+    path = answers_dir / RUN_IDENTITY_FILE
+    if not path.exists():
+        return None
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+class EventCounter:
+    """Counts generated statements per VN day, table and op: the expected CDC c/u events."""
+
+    def __init__(self) -> None:
+        self._counts: dict[tuple[date, str, str], int] = {}
+
+    def add(self, event: Event) -> None:
+        key = (event.at.astimezone(VN_TZ).date(), f"public.{event.table}", event.op)
+        self._counts[key] = self._counts.get(key, 0) + 1
+
+    def write(self, answers_dir: Path) -> None:
+        answers_dir.mkdir(parents=True, exist_ok=True)
+        with open(answers_dir / EVENT_COUNTS_FILE, "w", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            writer.writerow(["day", "table", "op", "count"])
+            for (day, table, op), n in sorted(self._counts.items()):
+                writer.writerow([day.isoformat(), table, op, n])
+
+
+_OP_CODE = {"insert": "c", "update": "u"}
+
+
+def count_events(answers_dir: Path, day_from: date, day_to_exclusive: date) -> dict[str, dict[str, int]]:
+    """Statements per table in [day_from, day_to_exclusive), as Debezium op codes."""
+    out: dict[str, dict[str, int]] = {}
+    with open(answers_dir / EVENT_COUNTS_FILE, newline="", encoding="utf-8") as f:
+        for row in csv.DictReader(f):
+            ops = out.setdefault(row["table"], {"c": 0, "u": 0})
+            if day_from <= date.fromisoformat(row["day"]) < day_to_exclusive:
+                ops[_OP_CODE[row["op"]]] += int(row["count"])
+    return dict(sorted(out.items()))

@@ -6,8 +6,12 @@ from datetime import date
 import pytest
 
 from tests.conftest import SEED
+from tohaku_sim.clock import vn_datetime
 from tohaku_sim.engine import RunStats, run_backfill
-from tohaku_sim.writers.answers import OrdersIndex, write_answers
+from tohaku_sim.ledger.events import Event
+from tohaku_sim.writers.answers import (
+    EventCounter, OrdersIndex, count_events, read_run_identity, write_answers, write_run_identity,
+)
 
 
 class _NullSink:
@@ -57,3 +61,21 @@ def test_orders_index_lists_every_order(tmp_path, cfg):
     assert len(rows) == stats.orders
     assert len({r["payment_id"] for r in rows}) == stats.orders
     assert set(rows[0]) == {"payment_id", "hour_index", "k", "path"}
+
+
+def test_event_counts_roundtrip(tmp_path):
+    c = EventCounter()
+    c.add(Event(vn_datetime(date(2025, 11, 1), 1), "insert", "payment_attempt", {}, {}))
+    c.add(Event(vn_datetime(date(2025, 11, 1), 2), "update", "payment_attempt", {}, {}))
+    c.add(Event(vn_datetime(date(2025, 10, 31), 23), "insert", "payment_intent", {}, {}))
+    c.write(tmp_path)
+    assert count_events(tmp_path, date(2025, 11, 1), date(2025, 11, 2)) == {
+        "public.payment_attempt": {"c": 1, "u": 1}, "public.payment_intent": {"c": 0, "u": 0}}
+    assert count_events(tmp_path, date(2025, 10, 31), date(2025, 11, 2)) == {
+        "public.payment_attempt": {"c": 1, "u": 1}, "public.payment_intent": {"c": 1, "u": 0}}
+
+
+def test_run_identity_roundtrip(tmp_path):
+    assert read_run_identity(tmp_path) is None
+    write_run_identity(tmp_path, 42, "abc", date(2025, 10, 13))
+    assert read_run_identity(tmp_path) == {"seed": 42, "config_hash": "abc", "run_from": "2025-10-13"}

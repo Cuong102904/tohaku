@@ -1,11 +1,12 @@
 """Write ledger events into the Hyperswitch OLTP schema: one SQL statement per event.
 
 Each update stays a separate statement so CDC sees every state change (docs/05 §13.1).
-Statements are committed in batches for speed.
+Statements are committed only when the engine flushes, at the end of each simulated hour,
+so the database always holds whole hours and a resume can find where to continue.
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from functools import cache
 
 import psycopg
@@ -70,21 +71,37 @@ def build_statement(event: Event) -> tuple[sql.Composed, list]:
 
 
 class PostgresSink:
-    def __init__(self, conn: psycopg.Connection, batch_size: int = 5000) -> None:
+    def __init__(self, conn: psycopg.Connection) -> None:
         self._conn = conn
-        self._batch_size = batch_size
-        self._pending = 0
+        self._pending: dict[str, int] = {}
+        self.statements: dict[str, int] = {}   # committed, keyed public.<table>.<op>
 
     def write(self, event: Event) -> None:
         statement, params = build_statement(event)
         self._conn.execute(statement, params)
-        self._pending += 1
-        if self._pending >= self._batch_size:
-            self.flush()
+        key = f"public.{event.table}.{event.op}"
+        self._pending[key] = self._pending.get(key, 0) + 1
 
     def flush(self) -> None:
         self._conn.commit()
-        self._pending = 0
+        for key, n in self._pending.items():
+            self.statements[key] = self.statements.get(key, 0) + n
+        self._pending = {}
+
+
+def resume_point(conn: psycopg.Connection) -> datetime | None:
+    """Start of the hour after the last written event; None for an empty database.
+
+    Commits cover whole simulated hours, so every hour up to max(modified_at) is complete.
+    """
+    last = conn.execute(
+        "SELECT greatest((SELECT max(modified_at) FROM payment_intent),"
+        " (SELECT max(modified_at) FROM payment_attempt))"
+    ).fetchone()[0]
+    if last is None:
+        return None
+    hour = last.replace(minute=0, second=0, microsecond=0, tzinfo=timezone.utc)
+    return hour + timedelta(hours=1)
 
 
 def count_rows(conn: psycopg.Connection) -> dict[str, int]:

@@ -1,6 +1,7 @@
 from datetime import date, datetime, timedelta
 
 import numpy as np
+import psycopg
 import pytest
 
 from tests.conftest import SEED
@@ -52,3 +53,29 @@ def test_one_day_backfill_row_counts(pg, cfg):
     counts = count_rows(pg)
     assert counts["payment_intent"] == stats.orders
     assert counts["payment_attempt"] >= stats.orders
+
+
+def test_sink_commits_only_on_flush(pg, pg_dsn, cfg):
+    sink = PostgresSink(pg)
+    sim = _Collect()
+    run_backfill(cfg, SEED, date(2025, 10, 14), date(2025, 10, 15), sim)
+    for event in sim.events:                       # one day is well above the old 5000-statement batch
+        sink.write(event)
+    with psycopg.connect(pg_dsn) as other:
+        assert count_rows(other) == {"payment_intent": 0, "payment_attempt": 0}
+    assert sink.statements == {}
+    sink.flush()
+    inserts = sum(1 for e in sim.events if e.op == "insert" and e.table == "payment_attempt")
+    assert sink.statements["public.payment_attempt.insert"] == inserts
+    assert sum(sink.statements.values()) == len(sim.events)
+
+
+class _Collect:
+    def __init__(self):
+        self.events = []
+
+    def write(self, event):
+        self.events.append(event)
+
+    def flush(self):
+        pass
