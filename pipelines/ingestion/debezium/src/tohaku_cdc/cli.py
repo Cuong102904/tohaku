@@ -34,6 +34,10 @@ def main(argv: list[str] | None = None) -> int:
     bench.add_argument("--warmup", type=int, default=30)
     bench.add_argument("--duration", type=int, default=120)
     bench.add_argument("--policy", type=Path, default=_DEFAULT_POLICY)
+    reconcile = commands.add_parser("reconcile", help="Compare the final Kafka state with PostgreSQL row by row")
+    reconcile.add_argument("--expect", type=Path, required=True, help="JSON {reads, changes} expected counts")
+    reconcile.add_argument("--output", type=Path, required=True)
+    reconcile.add_argument("--policy", type=Path, default=_DEFAULT_POLICY)
     args = parser.parse_args(argv)
     try:
         if args.command == "metrics":
@@ -57,6 +61,23 @@ def main(argv: list[str] | None = None) -> int:
             levels = result.get("levels", [])
             snapshot = result.get("snapshot", {"complete": True})
             return 0 if snapshot["complete"] and all(level["complete"] for level in levels) else 4
+        elif args.command == "reconcile":
+            import json
+            from .reconcile import run_reconcile
+            try:
+                expect = json.loads(args.expect.read_text())
+            except (OSError, ValueError):
+                raise CdcError("CONFIG", "Cannot read expectation file") from None
+            result = run_reconcile(load_settings(os.environ), load_policy(args.policy), expect, args.output)
+            for table, r in result["tables"].items():
+                print(f"{table}: kafka {r['kafka_rows']} pg {r['pg_rows']} missing {r['missing']} "
+                      f"extra {r['extra']} mismatched {r['mismatched']} ops {r['ops']} duplicates {r['duplicates']}")
+            for line in result["findings"]:
+                print(f"FINDING: {line}")
+            for line in result["fail_reasons"]:
+                print(f"FAIL: {line}")
+            print("PASS" if result["passed"] else "FAIL")
+            return 0 if result["passed"] else 4
         elif args.command == "check-config":
             load_settings(os.environ)
             load_policy(args.policy)
