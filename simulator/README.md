@@ -6,9 +6,9 @@
 
 ```bash
 simulator/scripts/fetch_hyperswitch_migrations.sh      # tải migration Hyperswitch v1 về .data/vendor
-docker compose up -d --wait oltp
-docker compose exec oltp bash /apply_migrations.sh oltp
-docker compose exec oltp bash /apply_migrations.sh oltp_test
+docker compose -f simulator/compose.yml up -d --wait oltp
+docker compose -f simulator/compose.yml exec oltp bash /apply_migrations.sh oltp
+docker compose -f simulator/compose.yml exec oltp bash /apply_migrations.sh oltp_test
 uv sync --project simulator
 ```
 
