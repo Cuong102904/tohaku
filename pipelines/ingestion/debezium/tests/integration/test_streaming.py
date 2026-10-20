@@ -47,7 +47,8 @@ def test_multiple_updates_one_transaction(streaming):
     assert [e.after["status"] for e in updates]==["authorized","charged"]
     assert updates[0].offset < updates[1].offset
     assert updates[0].source["lsn"] <= updates[1].source["lsn"]
-    assert updates[0].transaction["id"] == updates[1].transaction["id"]
+    # Debezium 3.3 ids are "<txid>:<lsn>" and the LSN part differs per event of one transaction.
+    assert updates[0].transaction["id"].split(":")[0] == updates[1].transaction["id"].split(":")[0]
     assert updates[0].transaction["total_order"] < updates[1].transaction["total_order"]
 
 
