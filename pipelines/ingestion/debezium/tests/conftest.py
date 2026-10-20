@@ -1,0 +1,12 @@
+from pathlib import Path
+from dataclasses import replace
+import pytest
+from tohaku_cdc.policy import load_policy
+@pytest.fixture
+def policy():
+    return load_policy(Path(__file__).parents[1] / "connectors/column-policy.yaml")
+@pytest.fixture
+def changed_schema(policy):
+    actual = dict(policy.tables)
+    actual["public.payment_intent"] = tuple(replace(c, pg_type="DOUBLE PRECISION") if c.name == "amount" else c for c in actual["public.payment_intent"])
+    return actual
