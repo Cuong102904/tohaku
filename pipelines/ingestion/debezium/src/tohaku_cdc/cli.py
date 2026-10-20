@@ -38,6 +38,8 @@ def main(argv: list[str] | None = None) -> int:
     reconcile.add_argument("--expect", type=Path, required=True, help="JSON {reads, changes} expected counts")
     reconcile.add_argument("--output", type=Path, required=True)
     reconcile.add_argument("--policy", type=Path, default=_DEFAULT_POLICY)
+    reset = commands.add_parser("reset", help="Drop connector, offsets, slot, publication, topics and TRUNCATE oltp_test")
+    reset.add_argument("--confirm", required=True, help="the source database name, typed by the operator")
     args = parser.parse_args(argv)
     try:
         if args.command == "metrics":
@@ -78,6 +80,14 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"FAIL: {line}")
             print("PASS" if result["passed"] else "FAIL")
             return 0 if result["passed"] else 4
+        elif args.command == "reset":
+            import httpx
+            from .connect_api import ConnectClient
+            from .reset import reset_source
+            settings = load_settings(os.environ)
+            with httpx.Client(timeout=10) as client:
+                for step in reset_source(settings, None, ConnectClient(settings.connect_url, client), args.confirm):
+                    print(f"done: {step}")
         elif args.command == "check-config":
             load_settings(os.environ)
             load_policy(args.policy)

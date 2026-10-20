@@ -59,6 +59,27 @@ class ConnectClient:
         response=self._request("PUT","/connectors/"+quote(name,safe="")+"/config",json=config)
         if not response.is_success: raise CdcError("DEPENDENCY","Connect configuration update failed")
 
+    def _mutate(self,method,path,what):
+        response=self._request(method,"/connectors/"+path)
+        if response.status_code!=404 and not response.is_success:
+            raise CdcError("DEPENDENCY",f"Connect {what} failed")
+        return response
+
+    def stop_connector(self,name):
+        self._mutate("PUT",quote(name,safe="")+"/stop","stop")
+
+    def reset_offsets(self,name,timeout=30.0):
+        # Offsets can only be reset once the stop has taken effect; retry until then.
+        deadline=time.monotonic()+timeout
+        while True:
+            response=self._request("DELETE","/connectors/"+quote(name,safe="")+"/offsets")
+            if response.status_code==404 or response.is_success: return
+            if time.monotonic()>=deadline: raise CdcError("DEPENDENCY","Connect offset reset failed")
+            time.sleep(1)
+
+    def delete_connector(self,name):
+        self._mutate("DELETE",quote(name,safe=""),"delete")
+
     async def _get_live(self,url,deadline):
         # HTTPX timeouts measure phase inactivity. Bound the complete first
         # response too: get() consumes its body before exposing a 409 status.
