@@ -43,6 +43,11 @@ def table_privileges(cur, user, table, privileges):
 def evaluate_source(state: dict, policy: ColumnPolicy, *, phase: Literal["prepare", "ready"]) -> SourceReport:
     if phase not in {"prepare", "ready"}:
         raise CdcError("CONFIG", "Invalid preflight phase")
+    if phase=="prepare" and not state.get("heartbeat_exists",True):
+        # Bootstrap creates cdc.heartbeat; before that only the source tables are compared.
+        policy=ColumnPolicy({t:c for t,c in policy.tables.items() if t!="cdc.heartbeat"},
+                            {t:k for t,k in policy.keys.items() if t!="cdc.heartbeat"})
+        state={**state,"keys":{t:k for t,k in state["keys"].items() if t!="cdc.heartbeat"}}
     checks=list(validate_schema(state["columns"],policy))
     def check(code, ok, message):
         checks.append(CheckResult(code,bool(ok),message))

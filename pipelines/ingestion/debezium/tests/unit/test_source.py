@@ -124,3 +124,12 @@ def test_active_slot_ownership_required_with_spare_senders(phase,owned):
     state=valid();state.update(slot_active=True,active_slot_owned=owned,sender_count=1)
     report=source.evaluate_source(state,POLICY,phase=phase)
     assert next(c.ok for c in report.checks if c.code=="SLOT_OWNERSHIP")==owned
+
+
+def test_prepare_before_bootstrap_has_no_heartbeat_table():
+    policy=ColumnPolicy({**POLICY.tables,"cdc.heartbeat":(ColumnRule("id","integer",False,True,"key"),)},
+                        {**POLICY.keys,"cdc.heartbeat":("id",)})
+    state=valid();state.update(publication=False,slot=False,heartbeat=False,privileges=False,identities={},heartbeat_exists=False,
+        columns=POLICY.tables,keys={**POLICY.keys,"cdc.heartbeat":()})
+    assert evaluate_source(state,policy,phase="prepare").ok
+    assert not evaluate_source(state,policy,phase="ready").ok

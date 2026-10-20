@@ -11,6 +11,8 @@ services:
     env_file: .env
     volumes:
       - ${TOHAKU_SOURCE_PASSWORD_FILE:?Set source password path}:${TOHAKU_SOURCE_PASSWORD_FILE}:ro
+      # Admin credential for `preflight --phase prepare` and `bootstrap`; unset -> an inert mount.
+      - ${TOHAKU_ADMIN_PASSWORD_FILE:-/dev/null}:${TOHAKU_ADMIN_PASSWORD_FILE:-/run/secrets/no-admin-password}:ro
   # Read-only monitor role (CONNECT + pg_monitor) with its own password file.
   postgres-exporter:
     image: quay.io/prometheuscommunity/postgres-exporter:v0.17.1

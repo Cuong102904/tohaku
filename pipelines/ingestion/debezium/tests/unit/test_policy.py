@@ -41,3 +41,12 @@ def test_scalar_exclusions(policy):
         assert all(not columns[name].include for name in names.split())
     kept = {c.name: c.include for c in policy.tables["public.payment_attempt"]}
     assert all(kept[n] for n in ("error_code", "unified_code", "card_network"))
+
+
+def test_hyperswitch_enums_match_quoted_source_types(policy):
+    # format_type() on Hyperswitch returns quoted, case-sensitive enum names such as "IntentStatus".
+    builtin = ("varchar", "timestamp", "bigint", "smallint", "integer", "boolean", "text", "bytea", "json")
+    actual = {t: tuple(replace(c, pg_type=c.pg_type if c.pg_type.lower().startswith(builtin)
+                               else '"' + c.pg_type.strip('"') + '"') for c in cols)
+              for t, cols in policy.tables.items()}
+    assert all(c.ok for c in validate_schema(actual, policy))

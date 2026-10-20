@@ -19,7 +19,7 @@
       },
       {
         "name": "status",
-        "pg_type": "IntentStatus",
+        "pg_type": "\"IntentStatus\"",
         "nullable": false,
         "include": true,
         "reason": "Scalar được giữ theo đặc tả §6.2."
@@ -33,7 +33,7 @@
       },
       {
         "name": "currency",
-        "pg_type": "Currency",
+        "pg_type": "\"Currency\"",
         "nullable": true,
         "include": true,
         "reason": "Scalar được giữ theo đặc tả §6.2."
@@ -110,7 +110,7 @@
       },
       {
         "name": "payment_confirm_source",
-        "pg_type": "PaymentSource",
+        "pg_type": "\"PaymentSource\"",
         "nullable": true,
         "include": true,
         "reason": "Scalar được giữ theo đặc tả §6.2."
@@ -131,7 +131,7 @@
       },
       {
         "name": "psd2_sca_exemption_type",
-        "pg_type": "ScaExemptionType",
+        "pg_type": "\"ScaExemptionType\"",
         "nullable": true,
         "include": true,
         "reason": "Scalar được giữ theo đặc tả §6.2."
@@ -201,7 +201,7 @@
       },
       {
         "name": "setup_future_usage",
-        "pg_type": "FutureUsage",
+        "pg_type": "\"FutureUsage\"",
         "nullable": true,
         "include": true,
         "reason": "Scalar được giữ theo đặc tả §6.2."
@@ -222,7 +222,7 @@
       },
       {
         "name": "business_country",
-        "pg_type": "CountryAlpha2",
+        "pg_type": "\"CountryAlpha2\"",
         "nullable": true,
         "include": true,
         "reason": "Scalar được giữ theo đặc tả §6.2."
@@ -285,7 +285,7 @@
       },
       {
         "name": "request_incremental_authorization",
-        "pg_type": "RequestIncrementalAuthorization",
+        "pg_type": "\"RequestIncrementalAuthorization\"",
         "nullable": true,
         "include": true,
         "reason": "Scalar được giữ theo đặc tả §6.2."
@@ -602,7 +602,7 @@
       },
       {
         "name": "status",
-        "pg_type": "AttemptStatus",
+        "pg_type": "\"AttemptStatus\"",
         "nullable": false,
         "include": true,
         "reason": "Scalar được giữ theo đặc tả §6.2."
@@ -616,7 +616,7 @@
       },
       {
         "name": "currency",
-        "pg_type": "Currency",
+        "pg_type": "\"Currency\"",
         "nullable": true,
         "include": true,
         "reason": "Scalar được giữ theo đặc tả §6.2."
@@ -651,14 +651,14 @@
       },
       {
         "name": "capture_method",
-        "pg_type": "CaptureMethod",
+        "pg_type": "\"CaptureMethod\"",
         "nullable": true,
         "include": true,
         "reason": "Scalar được giữ theo đặc tả §6.2."
       },
       {
         "name": "authentication_type",
-        "pg_type": "AuthenticationType",
+        "pg_type": "\"AuthenticationType\"",
         "nullable": true,
         "include": true,
         "reason": "Scalar được giữ theo đặc tả §6.2."
@@ -826,7 +826,7 @@
       },
       {
         "name": "routing_approach",
-        "pg_type": "RoutingApproach",
+        "pg_type": "\"RoutingApproach\"",
         "nullable": true,
         "include": true,
         "reason": "Scalar được giữ theo đặc tả §6.2."
@@ -1113,7 +1113,7 @@
       },
       {
         "name": "card_discovery",
-        "pg_type": "CardDiscovery",
+        "pg_type": "\"CardDiscovery\"",
         "nullable": true,
         "include": true,
         "reason": "Scalar được giữ theo đặc tả §6.2."
@@ -1141,7 +1141,7 @@
       },
       {
         "name": "setup_future_usage_applied",
-        "pg_type": "FutureUsage",
+        "pg_type": "\"FutureUsage\"",
         "nullable": true,
         "include": true,
         "reason": "Scalar được giữ theo đặc tả §6.2."
