@@ -1,5 +1,5 @@
 """Validated local CDC configuration and shared result types."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping
 import ipaddress
@@ -70,6 +70,8 @@ class Event:
     transaction: dict | None
     observed_ns: int
     tombstone: bool
+    raw_key: dict | None = field(default=None, repr=False)
+    raw_value: dict | None = field(default=None, repr=False)
 
 def read_password(path: Path) -> str:
     try:

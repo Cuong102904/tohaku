@@ -1,3 +1,6 @@
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).parent))
 from pathlib import Path
 from dataclasses import replace
 import pytest
