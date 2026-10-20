@@ -23,9 +23,20 @@ def main(argv: list[str] | None = None) -> int:
         sub=commands.add_parser(command)
         sub.add_argument("--policy",type=Path,default=_DEFAULT_POLICY)
         if command=="wait-ready": sub.add_argument("--timeout",type=float,default=300)
+    metrics = commands.add_parser("metrics", help="Serve REST-only Connect status metrics")
+    metrics.add_argument("--port", type=int, default=9405)
+    monitoring = commands.add_parser("render-monitoring", help="Render postgres_exporter slot queries")
+    monitoring.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
-        if args.command == "check-config":
+        if args.command == "metrics":
+            # Needs only the Connect URL and connector name, never source credentials.
+            from .metrics import load_status_settings, serve_status
+            serve_status(load_status_settings(os.environ), args.port)
+        elif args.command == "render-monitoring":
+            from .metrics import render_pg_queries
+            args.output.write_text(render_pg_queries(os.environ.get("TOHAKU_SLOT_NAME") or "tohaku_payments_cdc"))
+        elif args.command == "check-config":
             load_settings(os.environ)
             load_policy(args.policy)
             print("Configuration valid")

@@ -12,3 +12,12 @@ Runtime role riêng cần LOGIN REPLICATION NOSUPERUSER, CONNECT, USAGE, SELECT 
 Slot tạo sau commit DDL; lỗi giữa hai pha có thể chạy lại. Chạy sát thời điểm đăng ký connector để tránh giữ WAL vô ích.
 
 Nguồn test phải do Task 5 bàn giao, DB `_test`, namespace riêng. Chưa bàn giao thì nghiệm thu nguồn là BLOCKED; không dùng DB demo/container của workflow khác.
+
+## Role monitor cho profile monitoring
+
+Bên nguồn cấp role riêng `tohaku_cdc_monitor` (tên đổi được qua `TOHAKU_MONITOR_USER`):
+`LOGIN NOSUPERUSER NOREPLICATION`, `GRANT CONNECT ON DATABASE <db>` và `GRANT pg_monitor`.
+Không cấp REPLICATION, superuser hay SELECT bảng nghiệp vụ. Password để trong file riêng
+(`TOHAKU_MONITOR_PASSWORD_FILE`), khác file của runtime role. postgres_exporter chỉ chạy
+query slot cố định trong `infra/monitoring/prometheus/postgres-queries.yml` cùng collector
+mặc định (có `pg_stat_database_numbackends`), không đọc bảng ứng dụng hay query text.

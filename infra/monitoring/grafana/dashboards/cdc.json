@@ -1,0 +1,580 @@
+{
+  "uid": "tohaku-cdc",
+  "title": "Tohaku CDC",
+  "editable": false,
+  "schemaVersion": 41,
+  "version": 1,
+  "refresh": "15s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "tags": [
+    "cdc"
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Connector / task state",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          },
+          "expr": "max by (task, state) (tohaku_connect_state == 1)",
+          "legendFormat": "{{task}} {{state}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          },
+          "expr": "tohaku_connect_status_scrape_success",
+          "legendFormat": "REST scrape OK"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "description": "State hiện tại theo Connect REST. Scrape lỗi thì không còn state cũ."
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Scrape targets up",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          },
+          "expr": "up",
+          "legendFormat": "{{job}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Source lag (s)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 7,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          },
+          "expr": "tohaku_cdc_source_lag_seconds and on() (tohaku_cdc_stream_connected == 1)",
+          "legendFormat": "lag"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "description": "MilliSecondsBehindSource; chỉ có ý nghĩa khi streaming connected."
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Snapshot",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 7,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          },
+          "expr": "tohaku_cdc_snapshot_running",
+          "legendFormat": "running"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          },
+          "expr": "tohaku_cdc_snapshot_completed",
+          "legendFormat": "completed"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          },
+          "expr": "tohaku_cdc_snapshot_aborted",
+          "legendFormat": "aborted"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "description": "Không suy ra % hoàn thành vì không có mẫu số tin cậy."
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Snapshot rows scanned",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 14,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          },
+          "expr": "tohaku_cdc_snapshot_rows_scanned",
+          "legendFormat": "{{table}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Snapshot duration",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 14,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          },
+          "expr": "tohaku_cdc_snapshot_duration_seconds",
+          "legendFormat": "duration"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Event rate",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 21,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          },
+          "expr": "rate(tohaku_cdc_events_total[1m])",
+          "legendFormat": "events/s"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "description": "Gồm cả heartbeat, không chỉ business event."
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Debezium queue usage",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 21,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          },
+          "expr": "1 - tohaku_cdc_queue_remaining / tohaku_cdc_queue_capacity",
+          "legendFormat": "queue"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Slot WAL retained / budget",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 28,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          },
+          "expr": "tohaku_pg_slot_retained_bytes / tohaku_pg_slot_wal_budget_bytes and on(slot) (tohaku_pg_slot_lsn_available == 1) and on(slot) (tohaku_pg_slot_wal_budget_bytes > 0)",
+          "legendFormat": "{{slot}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "description": "N/A khi LSN chưa biết hoặc budget không hợp lệ."
+    },
+    {
+      "id": 10,
+      "type": "stat",
+      "title": "Slot state",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 28,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          },
+          "expr": "tohaku_pg_slot_present",
+          "legendFormat": "present"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          },
+          "expr": "tohaku_pg_slot_active",
+          "legendFormat": "active"
+        },
+        {
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          },
+          "expr": "tohaku_pg_slot_lost",
+          "legendFormat": "lost"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Slot confirmed lag",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 35,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          },
+          "expr": "tohaku_pg_slot_confirmed_lag_bytes and on(slot) (tohaku_pg_slot_lsn_available == 1)",
+          "legendFormat": "{{slot}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Source backends",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 35,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          },
+          "expr": "pg_stat_database_numbackends",
+          "legendFormat": "{{datname}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Kafka ingress",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 42,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          },
+          "expr": "rate(tohaku_kafka_bytes_in_total[1m])",
+          "legendFormat": "bytes/s"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          },
+          "expr": "rate(tohaku_kafka_messages_in_total[1m])",
+          "legendFormat": "messages/s"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Kafka partition size",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 42,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          },
+          "expr": "tohaku_kafka_partition_size_bytes",
+          "legendFormat": "{{topic}}-{{partition}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "description": "Dung lượng log partition, không phải dung lượng đĩa còn trống."
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "JVM heap",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 49,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          },
+          "expr": "tohaku_jvm_heap_used_bytes / tohaku_jvm_heap_max_bytes",
+          "legendFormat": "{{job}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "JVM GC time",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 49,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          },
+          "expr": "rate(tohaku_jvm_gc_collection_seconds_total[1m])",
+          "legendFormat": "{{job}} {{gc}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          },
+          "expr": "rate(tohaku_jvm_gc_collections_total[1m])",
+          "legendFormat": "{{job}} {{gc}} count"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    }
+  ]
+}

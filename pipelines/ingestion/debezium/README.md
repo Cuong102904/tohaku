@@ -73,3 +73,28 @@ BLOCKED và không tính vào PASS.
 Phạm vi bằng chứng: các test chứng minh không mất thay đổi đã commit khi slot còn giữ
 WAL. Khi WAL đã mất, snapshot lại chỉ dựng trạng thái hiện tại; đó **không** phải hồi
 phục lịch sử thay đổi cũ và cần operator quyết định (slot/prefix mới).
+
+## Monitoring (profile tùy chọn)
+
+`docker compose --profile monitoring up -d` bật Prometheus (`127.0.0.1:19090`, retention 7 ngày,
+scrape/evaluation 15 giây), Grafana (`127.0.0.1:13000`, password admin đọc từ
+`TOHAKU_GRAFANA_PASSWORD_FILE`) và `connect-status-exporter`. Khi ghép nguồn, thêm
+`-f infra/services/kafka-connect/source-network.compose.yml` để có `postgres-exporter` dùng
+role monitor (xem `infra/services/postgres/README.md`). Tắt profile không ảnh hưởng core:
+JMX `:9404` của Kafka/Connect và lệnh `status` / `wait-ready` vẫn chạy.
+
+- `connect-status-exporter` (`tohaku-cdc metrics`) chỉ gọi Connect REST, không có credential
+  nguồn. Mỗi scrape đọc lại REST; lỗi/timeout/404/response hỏng xuất
+  `tohaku_connect_status_scrape_success 0` và bỏ hẳn `tohaku_connect_state`, không giữ trạng
+  thái xanh cũ. Exporter này không kết luận "đã bắt kịp"; READY vẫn là `wait-ready`.
+- Query slot sinh bằng `tohaku-cdc render-monitoring --output infra/monitoring/prometheus/postgres-queries.yml`
+  (đọc `TOHAKU_SLOT_NAME`, chỉ nhận `[a-z0-9_]+`). Luôn trả một dòng; slot chưa có thì
+  `tohaku_pg_slot_present=0`. Metric byte chỉ có nghĩa khi `tohaku_pg_slot_lsn_available=1`.
+- Dashboard `tohaku-cdc` provision read-only, datasource UID `tohaku-prometheus`. Event rate
+  gồm cả heartbeat; panel snapshot không suy ra % hoàn thành.
+
+Đã kiểm trên stack cô lập (chưa có nguồn): target `connect`, `kafka`, `connect-status` UP;
+sample thật cho JVM heap/GC, Kafka bytes/messages in, partition size và
+`scrape_success=0` khi connector chưa tồn tại; Grafana health OK, dashboard provision đủ
+panel. Metric Debezium (`tohaku_cdc_*`), mapping `RowsScanned` và `tohaku_pg_slot_*` cần
+connector chạy trên nguồn đã bàn giao, hiện **BLOCKED**.

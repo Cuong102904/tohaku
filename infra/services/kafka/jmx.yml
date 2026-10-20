@@ -3,3 +3,26 @@ rules:
   - pattern: 'kafka.server<type=BrokerTopicMetrics, name=MessagesInPerSec><>Count'
     name: tohaku_kafka_messages_in_total
     type: COUNTER
+  - pattern: 'kafka.server<type=BrokerTopicMetrics, name=BytesInPerSec><>Count'
+    name: tohaku_kafka_bytes_in_total
+    type: COUNTER
+  # Bytes held by one partition log; not free filesystem capacity.
+  - pattern: 'kafka.log<type=Log, name=Size, topic=(.+), partition=(.+)><>Value'
+    name: tohaku_kafka_partition_size_bytes
+    type: GAUGE
+    labels: {topic: "$1", partition: "$2"}
+  - pattern: 'java.lang<type=Memory><HeapMemoryUsage>used'
+    name: tohaku_jvm_heap_used_bytes
+    type: GAUGE
+  - pattern: 'java.lang<type=Memory><HeapMemoryUsage>max'
+    name: tohaku_jvm_heap_max_bytes
+    type: GAUGE
+  - pattern: 'java.lang<name=(.+), type=GarbageCollector><>CollectionCount'
+    name: tohaku_jvm_gc_collections_total
+    type: COUNTER
+    labels: {gc: "$1"}
+  - pattern: 'java.lang<name=(.+), type=GarbageCollector><>CollectionTime'
+    name: tohaku_jvm_gc_collection_seconds_total
+    type: COUNTER
+    valueFactor: 0.001
+    labels: {gc: "$1"}

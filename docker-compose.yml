@@ -40,5 +40,42 @@ services:
       context: .
       dockerfile: infra/services/cdc-tools/Dockerfile
     mem_limit: 512m
+  # Optional monitoring: `docker compose --profile monitoring up -d`. Core CDC and the
+  # JMX endpoints keep working when this profile is off.
+  connect-status-exporter:
+    image: tohaku-cdc-tools:0.1.0
+    profiles: [monitoring]
+    command: ["metrics", "--port", "9405"]
+    # Connect REST only; no source credential is mounted here.
+    environment:
+      TOHAKU_CONNECT_URL: http://connect:8083
+      TOHAKU_CONNECTOR_NAME: ${TOHAKU_CONNECTOR_NAME:-tohaku-payments-cdc}
+    mem_limit: 256m
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    profiles: [monitoring]
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus",
+              "--storage.tsdb.retention.time=7d"]
+    volumes:
+      - ./infra/monitoring/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    ports: ["127.0.0.1:${TOHAKU_PROMETHEUS_PORT:-19090}:9090"]
+    mem_limit: 512m
+  grafana:
+    image: grafana/grafana:12.2.0
+    profiles: [monitoring]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana-admin-password
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    volumes:
+      - ./infra/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - ${TOHAKU_GRAFANA_PASSWORD_FILE:-./.secrets/grafana-admin-password}:/run/secrets/grafana-admin-password:ro
+      - grafana-data:/var/lib/grafana
+    ports: ["127.0.0.1:${TOHAKU_GRAFANA_PORT:-13000}:3000"]
+    mem_limit: 512m
 volumes:
   kafka-data:
+  prometheus-data:
+  grafana-data:

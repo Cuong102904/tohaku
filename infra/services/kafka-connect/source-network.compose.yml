@@ -11,6 +11,20 @@ services:
     env_file: .env
     volumes:
       - ${TOHAKU_SOURCE_PASSWORD_FILE:?Set source password path}:${TOHAKU_SOURCE_PASSWORD_FILE}:ro
+  # Read-only monitor role (CONNECT + pg_monitor) with its own password file.
+  postgres-exporter:
+    image: quay.io/prometheuscommunity/postgres-exporter:v0.17.1
+    profiles: [monitoring]
+    networks: [default, source]
+    command: ["--extend.query-path=/etc/postgres-exporter/queries.yml", "--no-collector.stat_bgwriter"]
+    environment:
+      DATA_SOURCE_URI: ${TOHAKU_SOURCE_HOST:?Set source host}:${TOHAKU_SOURCE_PORT:-5432}/${TOHAKU_SOURCE_DATABASE:?Set source database}?sslmode=${TOHAKU_SOURCE_SSLMODE:-disable}
+      DATA_SOURCE_USER: ${TOHAKU_MONITOR_USER:-tohaku_cdc_monitor}
+      DATA_SOURCE_PASS_FILE: /run/secrets/monitor-password
+    volumes:
+      - ./infra/monitoring/prometheus/postgres-queries.yml:/etc/postgres-exporter/queries.yml:ro
+      - ${TOHAKU_MONITOR_PASSWORD_FILE:-./.secrets/monitor-password}:/run/secrets/monitor-password:ro
+    mem_limit: 128m
 networks:
   source:
     external: true
