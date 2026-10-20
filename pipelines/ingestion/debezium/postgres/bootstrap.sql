@@ -1,0 +1,4 @@
+-- Reference only: CLI uses psycopg Identifier and bound parameters for deployment names.
+-- Transactional: role, grants, heartbeat, explicit publication, REPLICA IDENTITY FULL.
+-- After commit: SELECT * FROM pg_create_logical_replication_slot(slot_name, 'pgoutput');
+-- Never drop/reset an existing slot. Run tohaku-cdc bootstrap.
