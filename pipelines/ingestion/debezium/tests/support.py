@@ -2,6 +2,8 @@
 import json
 import re
 import time
+from contextlib import contextmanager
+import psycopg
 from pathlib import Path
 from psycopg import sql
 from tohaku_cdc.settings import CdcError, assert_test_target
@@ -110,3 +112,45 @@ class TestContext:
         if slot:
             self.db.execute("SELECT pg_drop_replication_slot(%s)", (self.settings.slot_name,))
         self.db.execute(sql.SQL("DROP PUBLICATION IF EXISTS {}").format(sql.Identifier(self.settings.publication_name)))
+
+
+class SafeDatabase:
+    """Suppress driver diagnostics that can include rows, SQL and credentials."""
+    def __init__(self, target):
+        self._target = target
+
+    def __getattr__(self, name):
+        attribute = getattr(self._target, name)
+        if not callable(attribute):
+            return attribute
+        def call(*args, **kwargs):
+            try:
+                result = attribute(*args, **kwargs)
+                if name in {"execute", "cursor", "transaction"}:
+                    return SafeDatabase(result)
+                return result
+            except psycopg.Error:
+                raise CdcError("DEPENDENCY", "Test source database operation failed") from None
+        return call
+
+    def __enter__(self):
+        try:
+            return SafeDatabase(self._target.__enter__())
+        except psycopg.Error:
+            raise CdcError("DEPENDENCY", "Test source database operation failed") from None
+
+    def __exit__(self, *args):
+        try:
+            return self._target.__exit__(*args)
+        except psycopg.Error:
+            raise CdcError("DEPENDENCY", "Test source database operation failed") from None
+
+
+@contextmanager
+def safe_source(settings):
+    from tohaku_cdc.source import connect_source
+    try:
+        with connect_source(settings, admin=True, autocommit=True) as connection:
+            yield SafeDatabase(connection)
+    except psycopg.Error:
+        raise CdcError("DEPENDENCY", "Test source database operation failed") from None

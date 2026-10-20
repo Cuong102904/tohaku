@@ -22,8 +22,20 @@ def test_initial_snapshot_existing_rows(cdc,policy):
         assert all(e.after["created_at"]==1792454400123456 for e in rows)
         for event in rows:
             from psycopg import sql
-            row=cdc.db.execute(sql.SQL("SELECT status,amount FROM public.{} WHERE {}=%s AND merchant_id=%s").format(sql.Identifier(table),sql.Identifier(id_field)),(event.key[id_field],event.key["merchant_id"])).fetchone()
-            assert (event.after["status"],event.after["amount"])==(row["status"],row["amount"])
+            from datetime import datetime, timezone
+            columns=[rule.name for rule in policy.tables["public."+table] if rule.include]
+            row=cdc.db.execute(sql.SQL("SELECT {} FROM public.{} WHERE {}=%s AND merchant_id=%s").format(
+                sql.SQL(",").join(map(sql.Identifier,columns)),sql.Identifier(table),sql.Identifier(id_field)),
+                (event.key[id_field],event.key["merchant_id"])).fetchone()
+            for name,value in row.items():
+                if isinstance(value,datetime):
+                    utc=value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+                    delta=utc-datetime(1970,1,1,tzinfo=timezone.utc)
+                    value=(delta.days*86400+delta.seconds)*1000000+delta.microseconds
+                equal=event.after.get(name)==value
+                assert equal, "Retained snapshot projection differs from source"
+            complete=set(event.after)==set(columns)
+            assert complete, "Snapshot retained projection has unexpected fields"
 
 
 def test_snapshot_concurrent_update(cdc,policy):

@@ -50,3 +50,67 @@ def test_wrapper_blocks_before_docker_without_handoff():
     env={k:v for k,v in os.environ.items() if k!="TOHAKU_SOURCE_HANDOFF_FILE"}
     result=subprocess.run(["bash",str(wrapper),"source"],env=env,capture_output=True,text=True)
     assert result.returncode==3 and "BLOCKED" in result.stderr
+
+
+def test_database_error_is_sanitized():
+    import psycopg
+    from support import SafeDatabase
+    class Connection:
+        def execute(self, *args):
+            raise psycopg.DataError("SYNTHETIC_PRIVATE_ROW")
+    with pytest.raises(CdcError) as error:
+        SafeDatabase(Connection()).execute("SELECT 1")
+    assert str(error.value)=="Test source database operation failed"
+    assert error.value.__suppress_context__
+
+
+def test_privacy_failure_subprocess_does_not_print_payload(tmp_path):
+    import os, subprocess, sys
+    privacy=Path(__file__).parents[1]/"integration/test_privacy.py"
+    test=tmp_path/"test_leak.py"
+    test.write_text("""import sys, pytest
+from pathlib import Path
+from types import SimpleNamespace
+sys.path.insert(0,str(Path(%r).parent))
+pytest.register_assert_rewrite('test_privacy')
+import test_privacy as module
+def test_leak():
+    sentinel='PRIVATE_'+'CANARY_719'
+    event=SimpleNamespace(raw_key={},raw_value={'data': 'SYNTHETIC_CANARY_'+sentinel})
+    context=SimpleNamespace(run_id=sentinel,insert_pair=lambda *a:None,update_attempt=lambda *a,**k:None,events_until=lambda p:[event])
+    module.test_excluded_canaries(context,None,SimpleNamespace(text=''))
+""" % str(privacy))
+    result=subprocess.run([sys.executable,"-m","pytest",str(test),"-q"],capture_output=True,text=True)
+    output=result.stdout+result.stderr
+    assert result.returncode==1
+    assert "SYNTHETIC_CANARY_PRIVATE_CANARY_719" not in output
+    assert "Excluded canary leaked into Kafka" in output
+
+
+def test_wrapper_pins_endpoints_and_bounds_readiness():
+    wrapper=(Path(__file__).parents[2]/"scripts/test-stack.sh").read_text()
+    assert wrapper.count("-e TOHAKU_CONNECT_URL=http://connect:8083 -e TOHAKU_KAFKA_BOOTSTRAP=kafka:9092")==2
+    assert "deadline = time.monotonic() + 120" in wrapper
+    assert 'core["Labels"]["com.docker.compose.project"]' in wrapper
+    assert "docker.sock" not in wrapper
+
+
+def test_database_subprocess_diagnostics_exclude_row(tmp_path):
+    import subprocess, sys
+    support_dir=Path(__file__).parents[1]
+    script=tmp_path/"database_error.py"
+    script.write_text("""import sys, psycopg
+sys.path.insert(0,%r)
+from support import SafeDatabase
+class DB:
+    def execute(self,*args):
+        message='PRIVATE_'+'ROW_927'
+        raise psycopg.DataError(message)
+SafeDatabase(DB()).execute('INSERT')
+""" % str(support_dir))
+    result=subprocess.run([sys.executable,str(script)],capture_output=True,text=True)
+    output=result.stdout+result.stderr
+    clean="PRIVATE_ROW_927" not in output
+    assert result.returncode==1
+    assert clean
+    assert "Test source database operation failed" in output

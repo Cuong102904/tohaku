@@ -12,7 +12,7 @@ from tohaku_cdc.source import connect_source
 from tohaku_cdc.bootstrap import bootstrap_source
 from tohaku_cdc.connect_api import ConnectClient
 from tohaku_cdc.events import consumer_config
-from support import TestContext, validate_handoff
+from support import TestContext, validate_handoff, safe_source
 
 @pytest.fixture
 def cdc(policy):
@@ -30,7 +30,7 @@ def cdc(policy):
         context.assert_safe()
     except CdcError as error:
         pytest.exit(error.public_message, returncode=3)
-    with connect_source(settings, admin=True, autocommit=True) as db, httpx.Client(timeout=10) as client:
+    with safe_source(settings) as db, httpx.Client(timeout=10) as client:
         context.db, context.api = db, ConnectClient(settings.connect_url, client)
         context.verify_source(handoff)
         if context.api.get_config(settings.connector_name) is not None or db.execute(
