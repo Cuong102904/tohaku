@@ -63,3 +63,38 @@ def test_async_status_rebalance_has_separate_retry_cap(monkeypatch):
     assert error.value.code=="TIMEOUT"
     assert time.monotonic()-start<.5
     assert calls
+
+
+def test_async_status_initial_trickling_409_obeys_retry_cap(monkeypatch):
+    import asyncio
+    import time
+    from tohaku_cdc import connect_api
+
+    monkeypatch.setattr(connect_api,"REBALANCE_RETRY_SECONDS",.04)
+
+    class TricklingBody(httpx.AsyncByteStream):
+        closed=False
+
+        async def __aiter__(self):
+            while True:
+                yield b" "
+                await asyncio.sleep(.005)
+
+        async def aclose(self):
+            self.closed=True
+
+    body=TricklingBody()
+    async def handler(request):
+        return httpx.Response(409,stream=body)
+
+    with httpx.Client() as client:
+        api=ConnectClient("http://connect",client,async_transport=httpx.MockTransport(handler))
+        start=time.monotonic()
+        with pytest.raises(CdcError) as error:
+            api.get_status("x",deadline=start+.3)
+        elapsed=time.monotonic()-start
+
+    assert body.closed
+    assert elapsed<.2
+    assert error.value.code=="TIMEOUT"
+    assert "rebalance retry deadline" in str(error.value)

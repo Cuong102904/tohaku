@@ -60,26 +60,19 @@ class ConnectClient:
         if not response.is_success: raise CdcError("DEPENDENCY","Connect configuration update failed")
 
     async def _get_live(self,url,deadline):
-        # HTTPX timeouts measure phase inactivity. The outer timeout cancels
-        # trickling bodies; rebalance retries have their own shorter deadline.
+        # HTTPX timeouts measure phase inactivity. Bound the complete first
+        # response too: get() consumes its body before exposing a 409 status.
         retry_deadline=min(deadline,time.monotonic()+REBALANCE_RETRY_SECONDS)
-        rebalancing=False
         try:
             async with asyncio.timeout(remaining_time(deadline,float("inf"))):
                 async with httpx.AsyncClient(transport=self.async_transport) as client:
-                    response=await client.get(url,timeout=remaining_time(deadline))
-                    if response.status_code!=409: return response
-                    rebalancing=True
-                    budget=retry_deadline-time.monotonic()
-                    if budget<=0:
-                        raise CdcError("TIMEOUT","Connect rebalance retry deadline exceeded")
-                    async with asyncio.timeout(budget):
+                    async with asyncio.timeout(remaining_time(retry_deadline,float("inf"))):
                         while True:
-                            await asyncio.sleep(min(.5,remaining_time(retry_deadline)))
                             response=await client.get(url,timeout=remaining_time(retry_deadline))
                             if response.status_code!=409: return response
+                            await asyncio.sleep(min(.5,remaining_time(retry_deadline)))
         except TimeoutError:
-            message=("Connect rebalance retry deadline exceeded" if rebalancing and retry_deadline<deadline
+            message=("Connect rebalance retry deadline exceeded" if retry_deadline<deadline
                      else "Connector readiness deadline exceeded")
             raise CdcError("TIMEOUT",message) from None
         except httpx.HTTPError:
