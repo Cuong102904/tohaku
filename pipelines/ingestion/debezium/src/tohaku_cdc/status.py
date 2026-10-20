@@ -31,7 +31,7 @@ async def _async_source_progress(settings,deadline):
         return await cursor.fetchone()
     task=asyncio.create_task(query())
     try:
-        done,_=await asyncio.wait({task},timeout=remaining_time(deadline))
+        done,_=await asyncio.wait({task},timeout=remaining_time(deadline,float("inf")))
         if not done:
             # Close before cancellation: psycopg otherwise spends another five
             # seconds cancelling an in-flight query, outside our readiness budget.
@@ -69,7 +69,9 @@ def _read_status(settings,api,target=None,*,deadline=None):
         # Core JMX HTTP endpoint exists without the monitoring profile.
         hostname=urlsplit(settings.connect_url).hostname
         host=f"[{hostname}]" if ":" in hostname else hostname
-        response=api.client.get(f"http://{host}:9404/metrics",timeout=remaining_time(deadline))
+        url=f"http://{host}:9404/metrics"
+        response=(api.client.get(url,timeout=10) if deadline is None else
+                  api.get_live_response(url,deadline=deadline))
         remaining_time(deadline)
         response.raise_for_status()
         values={}

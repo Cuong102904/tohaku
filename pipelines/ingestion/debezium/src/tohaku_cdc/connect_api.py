@@ -1,5 +1,6 @@
 """Bounded Connect REST protocol; never expose server bodies or stack traces."""
 import time
+import asyncio
 from urllib.parse import quote
 import httpx
 from .settings import CdcError, ConnectorStatus
@@ -10,9 +11,10 @@ def remaining_time(deadline, maximum=10):
     return remaining
 
 class ConnectClient:
-    def __init__(self, base_url: str, client: httpx.Client):
+    def __init__(self, base_url: str, client: httpx.Client, *, async_transport=None):
         self.base_url=base_url.rstrip("/")
         self.client=client
+        self.async_transport=async_transport
 
     def _request(self, method, path, *, deadline=None, **kwargs):
         deadline=min(deadline,time.monotonic()+30) if deadline is not None else time.monotonic()+30
@@ -55,8 +57,30 @@ class ConnectClient:
         response=self._request("PUT","/connectors/"+quote(name,safe="")+"/config",json=config)
         if not response.is_success: raise CdcError("DEPENDENCY","Connect configuration update failed")
 
+    async def _get_live(self,url,deadline):
+        # HTTPX timeouts measure phase inactivity. This outer async timeout
+        # cancels the response socket even when bytes keep trickling in.
+        try:
+            async with asyncio.timeout(remaining_time(deadline,float("inf"))):
+                async with httpx.AsyncClient(transport=self.async_transport) as client:
+                    while True:
+                        response=await client.get(url,timeout=remaining_time(deadline))
+                        if response.status_code!=409: return response
+                        await asyncio.sleep(min(.5,remaining_time(deadline)))
+        except TimeoutError:
+            raise CdcError("TIMEOUT","Connector readiness deadline exceeded") from None
+        except httpx.HTTPError:
+            remaining_time(deadline)
+            raise CdcError("DEPENDENCY","Connect live endpoint unavailable") from None
+
+    def get_live_response(self,url,*,deadline):
+        return asyncio.run(self._get_live(url,deadline))
+
     def get_status(self,name,*,deadline=None):
-        data=self._json(self._request("GET","/connectors/"+quote(name,safe="")+"/status",deadline=deadline))
+        path="/connectors/"+quote(name,safe="")+"/status"
+        response=(self._request("GET",path) if deadline is None else
+                  self.get_live_response(self.base_url+path,deadline=deadline))
+        data=self._json(response)
         try:
             state=data["connector"]["state"]
             tasks=tuple(t["state"] for t in data["tasks"])

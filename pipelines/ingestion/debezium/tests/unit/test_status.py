@@ -72,7 +72,7 @@ def test_wait_passes_remaining_budget_to_dependencies(tmp_path,monkeypatch):
         clock[0]+=.4
         if request.url.port==9404: raise httpx.ReadTimeout("test")
         return httpx.Response(200,json={"connector":{"state":"RUNNING"},"tasks":[{"state":"RUNNING"}]})
-    api=ConnectClient("http://connect:8083",httpx.Client(transport=httpx.MockTransport(handler)))
+    api=ConnectClient("http://connect:8083",httpx.Client(transport=httpx.MockTransport(handler)),async_transport=httpx.MockTransport(handler))
     with pytest.raises(CdcError) as error:
         wait_ready(Settings("source",5432,"p_test","cdc",tmp_path/"secret"),api,1)
     assert error.value.code=="TIMEOUT"
@@ -101,3 +101,56 @@ def test_source_stalled_query_closes_before_cancelling(tmp_path,monkeypatch):
     assert error.value.code=="TIMEOUT"
     assert time.monotonic()-start<.5
     assert closed
+
+
+@pytest.mark.parametrize("endpoint",["rest","metrics"])
+def test_wait_hard_deadline_cancels_trickling_http(endpoint,tmp_path,monkeypatch):
+    from tohaku_cdc import status
+    import asyncio
+    import time
+    closed=[]
+    class Trickle(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            while True:
+                await asyncio.sleep(.02)
+                yield b" "
+        async def aclose(self): closed.append(True)
+    async def handler(request):
+        if endpoint=="rest" or request.url.port==9404:
+            return httpx.Response(200,stream=Trickle())
+        return httpx.Response(200,json={"connector":{"state":"RUNNING"},"tasks":[{"state":"RUNNING"}]})
+    monkeypatch.setattr(status,"_source_progress",lambda *a,**kw:{"target":"0/10"})
+    api=ConnectClient("http://connect:8083",httpx.Client(),async_transport=httpx.MockTransport(handler))
+    start=time.monotonic()
+    with pytest.raises(CdcError) as error:
+        wait_ready(Settings("source",5432,"p_test","cdc",tmp_path/"secret"),api,.15)
+    elapsed=time.monotonic()-start
+    assert error.value.code=="TIMEOUT"
+    assert .1<=elapsed<.6
+    assert closed
+
+def test_source_uses_whole_global_budget_not_default_operation_cap(tmp_path,monkeypatch):
+    from tohaku_cdc import status
+    import asyncio
+    import time
+    original=status.remaining_time
+    observed=[]
+    # Scale the old ten-second operation cap to .01 seconds. The operation
+    # lasts .03 seconds while the global deadline still has .2 seconds.
+    def scaled(deadline,maximum=10):
+        observed.append(maximum)
+        return original(deadline,.01 if maximum==10 else maximum)
+    monkeypatch.setattr(status,"remaining_time",scaled)
+    class Cursor:
+        async def fetchone(self): return {"target":"0/10","confirmed":"0/10","active":True,"wal_status":"reserved"}
+    class Connection:
+        async def execute(self,*args):
+            await asyncio.sleep(.03)
+            return Cursor()
+        async def close(self): pass
+    async def connect(**kwargs): return Connection()
+    monkeypatch.setattr(status.psycopg.AsyncConnection,"connect",connect)
+    secret=tmp_path/"secret";secret.write_text("test")
+    result=status._source_progress(Settings("source",5432,"p_test","cdc",secret),deadline=time.monotonic()+.2)
+    assert result["target"]=="0/10"
+    assert observed and observed[0]!=10
