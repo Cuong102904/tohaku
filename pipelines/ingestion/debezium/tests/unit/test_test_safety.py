@@ -89,7 +89,7 @@ def test_leak():
 
 def test_wrapper_pins_endpoints_and_bounds_readiness():
     wrapper=(Path(__file__).parents[2]/"scripts/test-stack.sh").read_text()
-    assert wrapper.count("-e TOHAKU_CONNECT_URL=http://connect:8083 -e TOHAKU_KAFKA_BOOTSTRAP=kafka:9092")==2
+    assert wrapper.count('-e "TOHAKU_CONNECT_URL=$TOHAKU_CONNECT_URL" -e TOHAKU_KAFKA_BOOTSTRAP=kafka:9092')==2
     assert "deadline = time.monotonic() + 120" in wrapper
     assert 'core["Labels"]["com.docker.compose.project"]' in wrapper
     assert "docker.sock" not in wrapper
@@ -114,3 +114,36 @@ SafeDatabase(DB()).execute('INSERT')
     assert result.returncode==1
     assert clean
     assert "Test source database operation failed" in output
+
+
+def test_wrapper_uses_project_alias_despite_hostile_env(tmp_path):
+    import json, os, shutil, subprocess
+    repository=Path(__file__).resolve().parents[5]
+    wrapper=repository/"pipelines/ingestion/debezium/scripts/test-stack.sh"
+    overlay=(repository/"infra/services/kafka-connect/source-network.compose.yml").read_text()
+    assert 'aliases: ["${COMPOSE_PROJECT_NAME:-tohaku-cdc}-connect"]' in overlay
+    # Exercise argument construction without starting any containers or source.
+    copied=tmp_path/"pipelines/ingestion/debezium/scripts/test-stack.sh"
+    copied.parent.mkdir(parents=True)
+    shutil.copyfile(wrapper,copied)
+    (tmp_path/".env").write_text("TOHAKU_CONNECT_URL=http://demo-connect:8083\nTOHAKU_KAFKA_BOOTSTRAP=demo-kafka:9092\n")
+    fakebin=tmp_path/"bin"
+    fakebin.mkdir()
+    (fakebin/"uv").write_text("#!/bin/sh\ncat >/dev/null\n")
+    (fakebin/"docker").write_text("#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$TEST_DOCKER_LOG\"\n")
+    for file in fakebin.iterdir(): file.chmod(0o755)
+    handoff=tmp_path/"handoff.json"
+    handoff.write_text("{}")
+    log=tmp_path/"docker.log"
+    env=dict(os.environ,PATH=str(fakebin)+os.pathsep+os.environ["PATH"],
+             COMPOSE_PROJECT_NAME="tohaku-cdc-test-alias",TOHAKU_SOURCE_HANDOFF_FILE=str(handoff),
+             TOHAKU_ADMIN_PASSWORD_FILE="secret",TOHAKU_SOURCE_PASSWORD_FILE="secret",
+             TOHAKU_CONNECT_SECRET_FILE="secret",TOHAKU_SOURCE_NETWORK="shared-source",
+             TOHAKU_CONNECT_URL="http://demo-connect:8083",TOHAKU_KAFKA_BOOTSTRAP="demo-kafka:9092",
+             TEST_DOCKER_LOG=str(log))
+    result=subprocess.run(["bash",str(copied),"source"],env=env,input="",capture_output=True,text=True)
+    assert result.returncode==0, result.stderr
+    calls=log.read_text()
+    assert calls.count("TOHAKU_CONNECT_URL=http://tohaku-cdc-test-alias-connect:8083")==2
+    assert "demo-connect" not in calls and "demo-kafka" not in calls
+    assert "TOHAKU_CONNECT_URL=http://connect:8083" not in calls

@@ -1,6 +1,9 @@
 services:
   connect:
-    networks: [default, source]
+    networks:
+      default: {}
+      source:
+        aliases: ["${COMPOSE_PROJECT_NAME:-tohaku-cdc}-connect"]
     volumes:
       - ${TOHAKU_CONNECT_SECRET_FILE:?Set path to Java properties secret}:/run/secrets/cdc.properties:ro
   cdc-tools:
