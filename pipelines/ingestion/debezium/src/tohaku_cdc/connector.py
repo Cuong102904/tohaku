@@ -7,6 +7,11 @@ from .source import inspect_source
 
 IDENTITY=("name","connector.class","database.hostname","database.port","database.dbname","slot.name","publication.name","topic.prefix")
 
+def output_topics(prefix):
+    """Every topic the connector writes; the broker does not auto-create topics."""
+    return [prefix+".public.payment_intent",prefix+".public.payment_attempt",prefix+".cdc.heartbeat",
+            prefix+".transaction","__debezium-heartbeat."+prefix]
+
 def render_connector(settings, policy):
     bundled=Path(__file__).with_name("payments.json")
     path=bundled if bundled.exists() else Path(__file__).resolve().parents[2]/"connectors/payments.json"

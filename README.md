@@ -19,6 +19,32 @@ Nền tảng dữ liệu cho một **PSP / payment gateway / payment orchestrato
 
 Đang ở **giai đoạn 1: POC**, xây từng lát cắt theo [decisions/006](docs/decisions/006-tech-stack-lakehouse.md). Đã có generator dữ liệu giả cho lát 1 ([simulator/](simulator/README.md)): `payment_intent` và `payment_attempt` của 12 tháng.
 
+Lát CDC 2 (PostgreSQL → Kafka) đã có code,
+unit test và kiểm tra runtime/monitoring trên stack cô lập. **Nghiệm thu với nguồn thật và benchmark
+đang BLOCKED** vì nguồn OLTP chưa được bàn giao; xem
+[pipelines/ingestion/debezium/README.md](pipelines/ingestion/debezium/README.md#trạng-thái-nghiệm-thu).
+
+```mermaid
+flowchart LR
+  PG[(PostgreSQL nguồn<br/>bên nguồn bàn giao)] -- pgoutput / slot --> CX[Kafka Connect<br/>Debezium 3.3.2]
+  CX --> K[(Kafka 4.1.1<br/>topic tohaku.oltp.*)]
+  K -. lát sau .-> B[Bronze / Iceberg]
+  CX -- JMX --> P[Prometheus]
+  SE[connect-status-exporter] --> P
+  PE[postgres-exporter] --> P
+  P --> G[Grafana]
+```
+
+| Thành phần | Vị trí | Trạng thái |
+|---|---|---|
+| Kafka KRaft + Connect + Debezium, topic bootstrap | `docker-compose.yml`, `infra/services/` | Đã làm, smoke runtime pass |
+| Tooling CDC: preflight, bootstrap, register, status, wait-ready | `pipelines/ingestion/debezium/` | Đã làm, chờ nguồn để nghiệm thu |
+| Test CDC-01..14, recovery, mất WAL | `pipelines/ingestion/debezium/tests/` | Đã viết; phần cần nguồn BLOCKED |
+| Monitoring (profile `monitoring`), alert rules | `infra/monitoring/` | Đã làm; promtool + runtime pass; metric Debezium/slot chờ nguồn |
+| Benchmark snapshot/stream | `tohaku-cdc benchmark`, `scripts/benchmark.sh` | Đã làm; **chưa đo** |
+| PostgreSQL nguồn, schema, generator | bên nguồn | Không thuộc repo này |
+| Bronze/Iceberg, dbt, Dagster | — | Chưa làm |
+
 ## Đọc gì trước
 
 Đọc theo thứ tự số:

@@ -39,7 +39,7 @@ def run_context(policy, run_id, *, fresh=True, consume=True, cleanup=True):
         failed = True
         try:
             if fresh:
-                prepare_namespace(context, policy, topics)
+                prepare_namespace(context, policy)
             if consume:
                 context.consumer = Consumer(consumer_config(settings.kafka_bootstrap, "cdc-test-"+run_id))
                 context.consumer.subscribe(topics)
@@ -57,7 +57,7 @@ def run_context(policy, run_id, *, fresh=True, consume=True, cleanup=True):
                     context.consumer.close()
 
 
-def prepare_namespace(context, policy, topics):
+def prepare_namespace(context, policy):
     db, settings = context.db, context.settings
     if context.api.get_config(settings.connector_name) is not None or db.execute(
         "SELECT 1 FROM pg_replication_slots WHERE slot_name=%s UNION ALL SELECT 1 FROM pg_publication WHERE pubname=%s",
@@ -72,8 +72,11 @@ def prepare_namespace(context, policy, topics):
             AND column_default IS NULL AND is_identity='NO' AND is_generated='NEVER'""", (table,)).fetchall()
         if not {r["column_name"] for r in rows} <= fields:
             raise CdcError("CONFIG", "Source requires additional reviewed fixture columns")
+    from tohaku_cdc.connector import output_topics
+    # Auto-create is off, so every connector output topic of the run must exist first.
     admin = AdminClient({"bootstrap.servers": settings.kafka_bootstrap})
-    futures = admin.create_topics([NewTopic(t, 1, 1, config={"cleanup.policy":"delete", "retention.ms":"604800000"}) for t in topics], request_timeout=15)
+    futures = admin.create_topics([NewTopic(t, 1, 1, config={"cleanup.policy":"delete", "retention.ms":"604800000"})
+                                   for t in output_topics(settings.topic_prefix)], request_timeout=15)
     for future in futures.values():
         future.result(20)
 

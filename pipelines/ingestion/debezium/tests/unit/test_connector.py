@@ -50,3 +50,13 @@ def test_cli_render_does_not_open_password(monkeypatch,tmp_path,capsys):
     monkeypatch.setattr(settings,"read_password",lambda path:pytest.fail("render opened secret"))
     assert main(["render"])==0
     assert "${file:/run/secrets/cdc.properties:password}" in capsys.readouterr().out
+
+
+def test_output_topics_match_runtime_topic_bootstrap():
+    import re
+    from tohaku_cdc.connector import output_topics
+    script = (Path(__file__).resolve().parents[5] / "infra/services/kafka/init-topics.sh").read_text()
+    line = next(l for l in script.splitlines() if "tohaku.oltp.public.payment_intent" in l)
+    bootstrapped = re.search(r"for topic in (.+?); do", line).group(1).split()
+    assert sorted(output_topics("tohaku.oltp")) == sorted(bootstrapped)
+    assert "__debezium-heartbeat.tohaku.oltp.r1" in output_topics("tohaku.oltp.r1")

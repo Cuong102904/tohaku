@@ -5,14 +5,14 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)
 module="$root/pipelines/ingestion/debezium"
 case "$mode" in
   unit) exec uv run --project "$module" pytest "$module/tests/unit" -q ;;
-  source|recovery) ;;
+  source|recovery|benchmark) ;;
   wal-loss)
     # CDC-14 needs a dedicated source instance whose owner allows WAL exhaustion.
     if [[ ${TOHAKU_ALLOW_WAL_FAULT:-} != 1 ]]; then
       echo "BLOCKED: CDC-14 requires TOHAKU_ALLOW_WAL_FAULT=1 on a dedicated fault instance" >&2
       exit 3
     fi ;;
-  *) echo "Usage: test-stack.sh unit|source|recovery|wal-loss" >&2; exit 2 ;;
+  *) echo "Usage: test-stack.sh unit|source|recovery|wal-loss|benchmark" >&2; exit 2 ;;
 esac
 if [[ -z ${TOHAKU_SOURCE_HANDOFF_FILE:-} || ! -f ${TOHAKU_SOURCE_HANDOFF_FILE:-} ]]; then
   echo "BLOCKED: missing source handoff; no substitute database is allowed" >&2
@@ -86,20 +86,22 @@ sys.exit(3)
   fi
 }
 wait_connect
-pytest_run=("${compose[@]}" run --rm --entrypoint /app/.venv/bin/pytest
+tools_run=("${compose[@]}" run --rm
   -v "$TOHAKU_SOURCE_HANDOFF_FILE:$TOHAKU_SOURCE_HANDOFF_FILE:ro"
   -v "$TOHAKU_ADMIN_PASSWORD_FILE:$TOHAKU_ADMIN_PASSWORD_FILE:ro"
   -e "TOHAKU_CONNECT_URL=$TOHAKU_CONNECT_URL" -e TOHAKU_KAFKA_BOOTSTRAP=kafka:9092
   -e TOHAKU_SOURCE_HANDOFF_FILE -e TOHAKU_ADMIN_PASSWORD_FILE -e TOHAKU_ADMIN_USER
   -e TOHAKU_SOURCE_HOST -e TOHAKU_SOURCE_PORT -e TOHAKU_SOURCE_DATABASE -e TOHAKU_SOURCE_USER
   -e TOHAKU_SOURCE_PASSWORD_FILE -e TOHAKU_SOURCE_SSLMODE)
+pytest_run=("${tools_run[@]}" --entrypoint /app/.venv/bin/pytest)
 if [[ $mode == source ]]; then
   exec "${pytest_run[@]}" cdc-tools /app/tests/integration -m source -q
 fi
 
-# Fault modes: each scenario owns a run namespace and keeps its evidence on failure.
-# Only the kafka and connect services of the verified test project are stopped.
+# Fault and benchmark modes: each scenario owns a run namespace and keeps its evidence
+# on failure. Only the kafka and connect services of the verified test project are stopped.
 evidence_root="$root/.data/cdc/tests"
+[[ $mode == benchmark ]] && evidence_root="$root/.data/cdc/benchmarks"
 base_run=r$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')
 mkdir -p "$evidence_root"
 record() { # run service action
@@ -131,6 +133,36 @@ outage() { # run test_file scenario service seconds
   wait_connect
   phase "$1" "$2" "$3" assert-recovered
 }
+if [[ $mode == benchmark ]]; then
+  rates=${TOHAKU_BENCH_RATES:-10,100,500}
+  lead=${TOHAKU_BENCH_OUTAGE_LEAD_S:-15}
+  outage_s=${TOHAKU_BENCH_OUTAGE_S:-10}
+  if [[ ! $rates =~ ^[0-9]{1,5}(,[0-9]{1,5})*$ || ! $lead =~ ^[0-9]{1,4}$ || ! $outage_s =~ ^[0-9]{1,4}$ ]]; then
+    echo "Invalid benchmark rates or outage timing" >&2; exit 2
+  fi
+  out="$evidence_root/$base_run"
+  mkdir -p "$out"
+  docker image inspect --format '{{.RepoTags}} {{.Id}}' tohaku-cdc-kafka:4.1.1 tohaku-cdc-connect:4.1.1-3.3.2 \
+    tohaku-cdc-tools:0.1.0 > "$out/images.txt" 2>/dev/null || true
+  bench() { # name mode [benchmark args]
+    "${tools_run[@]}" --user "$(id -u):$(id -g)" -v "$out:/evidence" -e "TOHAKU_BENCH_RUN_ID=${base_run}_$1" \
+      --entrypoint /app/.venv/bin/tohaku-cdc cdc-tools benchmark --mode "$2" --output "/evidence/$1" "${@:3}"
+  }
+  bench s snapshot
+  bench t stream --rates "$rates"
+  # Separate recovery phase per level: a 10s Connect outage while the workload runs.
+  IFS=, read -ra levels <<< "$rates"
+  for rate in "${levels[@]}"; do
+    bench "c$rate" recovery --rates "$rate" --warmup 0 --duration 40 &
+    pid=$!
+    sleep "$lead"
+    fault_service stop "$base_run" connect
+    sleep "$outage_s"
+    fault_service start "$base_run" connect
+    wait "$pid"
+  done
+  exit 0
+fi
 if [[ $mode == wal-loss ]]; then
   outage "${base_run}_l" test_wal_loss.py test_lost_slot_is_reported connect 0
   exit 0

@@ -27,6 +27,13 @@ def main(argv: list[str] | None = None) -> int:
     metrics.add_argument("--port", type=int, default=9405)
     monitoring = commands.add_parser("render-monitoring", help="Render postgres_exporter slot queries")
     monitoring.add_argument("--output", type=Path, required=True)
+    bench = commands.add_parser("benchmark", help="Benchmark on the guarded test namespace TOHAKU_BENCH_RUN_ID")
+    bench.add_argument("--mode", choices=("snapshot", "stream", "recovery"), required=True)
+    bench.add_argument("--output", type=Path, required=True)
+    bench.add_argument("--rates", default="10,100,500")
+    bench.add_argument("--warmup", type=int, default=30)
+    bench.add_argument("--duration", type=int, default=120)
+    bench.add_argument("--policy", type=Path, default=_DEFAULT_POLICY)
     args = parser.parse_args(argv)
     try:
         if args.command == "metrics":
@@ -36,6 +43,20 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "render-monitoring":
             from .metrics import render_pg_queries
             args.output.write_text(render_pg_queries(os.environ.get("TOHAKU_SLOT_NAME") or "tohaku_payments_cdc"))
+        elif args.command == "benchmark":
+            from .benchmark import BenchmarkConfig, run_benchmark, run_namespace
+            try:
+                rates = tuple(int(rate) for rate in args.rates.split(","))
+            except ValueError:
+                raise CdcError("CONFIG", "Rates must be comma-separated integers") from None
+            config = BenchmarkConfig(args.mode, rates, args.warmup, args.duration)
+            run_id = os.environ.get("TOHAKU_BENCH_RUN_ID", "")
+            settings = run_namespace(load_settings(os.environ), run_id)
+            result = run_benchmark(settings, config, args.output, load_policy(args.policy))
+            print(f"Benchmark evidence written to {args.output}")
+            levels = result.get("levels", [])
+            snapshot = result.get("snapshot", {"complete": True})
+            return 0 if snapshot["complete"] and all(level["complete"] for level in levels) else 4
         elif args.command == "check-config":
             load_settings(os.environ)
             load_policy(args.policy)

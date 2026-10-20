@@ -117,3 +117,81 @@ CDC-12 (`tests/integration/test_monitoring.py -m runtime`) chạy trên project
 `tohaku-cdc-test-*` có profile monitoring: target UP, 8 rule đã nạp, dashboard provision;
 dừng `connect-status-exporter` thì `CdcTargetDown` fire và `up` về 0; dừng cả profile thì
 Connect vẫn phục vụ. Case task FAILED trên nguồn thật cần handoff (BLOCKED).
+
+## Runbook vận hành
+
+1. **Bàn giao nguồn.** Bên nguồn cung cấp external Docker network (`TOHAKU_SOURCE_NETWORK`), DNS
+   (`TOHAKU_SOURCE_HOST`, không dùng `localhost` từ container), database, credential admin cho
+   bootstrap, và áp `infra/services/postgres/cdc-requirements.conf`. Tạo `.env` từ `.env.example`
+   và các secret file trong `.secrets/` (mục "File secret ngoài Git").
+2. **Khởi động core:** `docker compose up -d --build`. Khi nối nguồn, thêm
+   `-f infra/services/kafka-connect/source-network.compose.yml`.
+3. `tohaku-cdc preflight --phase prepare` (admin credential) → `tohaku-cdc bootstrap` →
+   `tohaku-cdc preflight --phase ready` (runtime credential) → `tohaku-cdc register` →
+   `tohaku-cdc wait-ready --timeout 300`. Chạy trong `cdc-tools` trên cùng network:
+   `docker compose -f docker-compose.yml -f infra/services/kafka-connect/source-network.compose.yml run --rm cdc-tools <lệnh>`.
+4. **Workload nguồn** (generator của bên nguồn) chỉ bắt đầu sau `wait-ready`.
+5. Monitoring: mục "Monitoring". Test: `scripts/test-stack.sh unit|source|recovery|wal-loss`.
+   Benchmark: mục "Benchmark".
+
+Tắt rồi bật lại (`docker compose stop`/`down` không `-v`) giữ volume Kafka, offset Connect và
+slot nguồn; connector đọc tiếp từ offset đã lưu. Không reset slot/offset để "sửa" lỗi.
+
+## Benchmark
+
+`scripts/benchmark.sh` dùng chung guard với `test-stack.sh` (handoff, project `tohaku-cdc-test-*`,
+DB `_test`) rồi chạy trong `cdc-tools`:
+
+- `snapshot`: 10.000 cặp intent/attempt commit trước khi đăng ký connector mới; báo rows, bytes,
+  thời gian, rows/s. Không tính source lag của snapshot là độ trễ streaming.
+- `stream`: 1.000 cặp, các mức 10/100/500 thay đổi/giây (`TOHAKU_BENCH_RATES`), mỗi transaction
+  10 update `amount` theo dãy xác định, warmup 30 giây + đo 120 giây, catch-up tối đa 300 giây.
+  Báo tốc độ đạt được, expected/received/missing/duplicate, p50/p95 (nearest-rank), byte/event,
+  WAL tăng, queue/heap trước-sau.
+- `recovery`: mỗi mức chạy riêng 40 giây workload, wrapper dừng `connect` 10 giây giữa chừng và
+  đo catch-up.
+
+Độ trễ = `source.ts_us` (thời điểm commit do Debezium ghi) → lúc consumer nhận, gồm cả thời gian
+consumer đọc; không dùng `created_at`/`modified_at`. Giá trị âm là lỗi đồng hồ, được đếm riêng,
+không kẹp về 0. Có thêm phép đo phụ commit-return → consumer. Workload là SQL của module
+(`tohaku_cdc.benchmark`), không import test hay simulator; dọn dữ liệu theo PK của run.
+
+Evidence thô ở `.data/cdc/benchmarks/<run_id>/` (`result.json`, `summary.md`, `timeline.jsonl`,
+`images.txt`). Report tóm tắt sẽ đặt ở `docs/research/` **sau khi đo thật**; hiện **chưa đo**
+nên chưa có report số liệu.
+
+## Giới hạn đã biết
+
+- Snapshot lại sau khi slot mất WAL chỉ dựng trạng thái hiện tại, không hồi phục lịch sử thay đổi cũ.
+- Cột JSON/BYTEA/free text bị loại theo `connectors/column-policy.yaml`; cột mới trong nguồn không tự
+  được xuất, preflight báo schema drift.
+- PostgreSQL connector chỉ có một streaming task; scale Kafka/consumer không tăng tốc phía nguồn.
+- Identity `(table, PK, LSN)` mới được ghi nhận, **chưa** dùng để dedupe; consumer phải chịu được
+  record lặp (at-least-once khi recovery).
+- Một máy, một broker, RF 1: không phải cấu hình HA production.
+
+## Trạng thái nghiệm thu
+
+Cập nhật 2026-10-20. Nguồn OLTP chưa được bàn giao nên mọi case cần nguồn là BLOCKED, không phải PASS.
+
+| Case | Nội dung | Test | Trạng thái |
+|---|---|---|---|
+| CDC-01 | Snapshot dữ liệu có sẵn | `test_snapshot.py::test_initial_snapshot_existing_rows` | BLOCKED |
+| CDC-02 | Insert/update/delete + tombstone | `test_streaming.py` | BLOCKED |
+| CDC-03 | Trùng ID khác merchant | `test_streaming.py` | BLOCKED |
+| CDC-04 | Nhiều update một transaction | `test_streaming.py` | BLOCKED |
+| CDC-05 | Rollback không phát event | `test_streaming.py` | BLOCKED |
+| CDC-06 | Restart worker | `test_recovery.py` (mode `recovery`) | BLOCKED |
+| CDC-07 | Kafka gián đoạn 60 giây | `test_recovery.py` (mode `recovery`) | BLOCKED |
+| CDC-08 | Update trong lúc snapshot | `test_snapshot.py::test_snapshot_concurrent_update` | BLOCKED |
+| CDC-09 | Canary cột bị loại | `test_privacy.py` | BLOCKED |
+| CDC-10 | Null, TOAST, update chỉ cột loại | `test_privacy.py` | BLOCKED |
+| CDC-11 | Chạy lại bootstrap/register | `test_recovery.py`, `test_registration.py`, `test_source_bootstrap.py` | BLOCKED |
+| CDC-12 | Bật/tắt monitoring | `test_monitoring.py -m runtime` + promtool | PASS phần runtime (stack cô lập); case task FAILED trên nguồn BLOCKED |
+| CDC-13 | Heartbeat khi nguồn idle | `test_streaming.py::test_idle_source_heartbeat` | BLOCKED |
+| CDC-14 | Slot mất WAL | `test_wal_loss.py` (mode `wal-loss`) | BLOCKED (cần instance nguồn riêng) |
+| Benchmark | Snapshot/stream/recovery | `scripts/benchmark.sh`, `test_benchmark_smoke.py` | Chưa đo (BLOCKED) |
+
+Đã chạy được không cần nguồn: unit test (`scripts/test-stack.sh unit`), runtime smoke Kafka/Connect,
+promtool cho alert rules, CDC-12 phần runtime. Lát CDC 2 **chưa hoàn tất** cho tới khi các case
+nguồn và benchmark có kết quả thật.
