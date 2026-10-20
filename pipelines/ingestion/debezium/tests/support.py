@@ -94,6 +94,16 @@ class TestContext:
         self.events.extend(pending)
         return self.events
 
+    def drain(self, done, timeout_s):
+        """Consume until done(events) or timeout, keeping every event that arrived."""
+        deadline = time.monotonic() + timeout_s
+        while not done(self.events) and time.monotonic() < deadline:
+            try:
+                self.events_until(lambda events: len(events) > len(self.events), min(5, deadline - time.monotonic()))
+            except CdcError as error:
+                if error.code != "TIMEOUT": raise
+        return done(self.events)
+
     def cleanup(self):
         self._writable()
         for key in self.owned:

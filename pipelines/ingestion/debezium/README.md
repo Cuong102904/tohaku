@@ -42,3 +42,34 @@ Connect dùng `appuser` UID/GID `1000:1000` (đã kiểm runtime core); kiểm l
 Integration với password có `#:=\` và Unicode cần nguồn `_test` được bàn giao;
 không dùng DB demo hay container nguồn tự đoán. Kết quả skip/BLOCKED không phải
 bằng chứng Java properties/UID đã chạy thành công.
+
+## Kiểm thử recovery và mất WAL
+
+`scripts/test-stack.sh` có các mode `unit`, `source`, `recovery`, `wal-loss`. Ba mode sau
+cần handoff nguồn `_test`, Compose project `tohaku-cdc-test-*` và các secret file; thiếu
+handoff thì exit 3 kèm `BLOCKED`, không dùng DB thay thế.
+
+`recovery` chạy từng kịch bản qua các phase `prepare` → (dừng service) `write` →
+(khởi động lại) `assert-recovered`; mỗi kịch bản có namespace run riêng:
+
+- CDC-07: dừng `kafka` 60 giây (`TOHAKU_FAULT_SECONDS`) trong lúc nguồn commit 100 update.
+- CDC-06: dừng `connect` sau khi offset nguồn đã flush, ghi 100 update rồi khởi động lại.
+- Restart snapshot: dừng `connect` khi `SnapshotRunning=1` trên fixture 50.000 cặp; snapshot
+  chạy lại phải hội tụ đủ mọi key, và phải có READ lặp để chứng minh đã ngắt giữa chừng.
+- CDC-11 (mode `source`): chạy lại bootstrap/register không tạo READ mới, không đổi slot/offset.
+
+Wrapper chỉ `stop`/`start` service `kafka`, `connect` của project test đã xác minh, không
+đụng PostgreSQL nguồn. Evidence (timeline, checkpoint offset, key/amount giả, report
+thiếu/lặp/thứ tự) ghi vào `.data/cdc/tests/<run_id>/` và được giữ lại khi test fail
+hoặc timeout. Record lặp được đếm và báo cáo, không bị loại để test pass.
+
+`wal-loss` (CDC-14) chỉ chạy khi `TOHAKU_ALLOW_WAL_FAULT=1` và handoff có
+`"wal_fault": true` cho instance nguồn riêng mà bên nguồn đã đặt WAL budget nhỏ. Test
+dừng `connect`, ghi WAL tổng hợp (`pg_logical_emit_message`, tối đa 120 giây / 256 MiB)
+tới khi slot `wal_status=lost`, khởi động lại và yêu cầu task báo FAILED, slot/prefix/
+snapshot mode không đổi, không có snapshot tự cứu. Không có instance riêng thì CDC-14 là
+BLOCKED và không tính vào PASS.
+
+Phạm vi bằng chứng: các test chứng minh không mất thay đổi đã commit khi slot còn giữ
+WAL. Khi WAL đã mất, snapshot lại chỉ dựng trạng thái hiện tại; đó **không** phải hồi
+phục lịch sử thay đổi cũ và cần operator quyết định (slot/prefix mới).

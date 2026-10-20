@@ -5,8 +5,14 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)
 module="$root/pipelines/ingestion/debezium"
 case "$mode" in
   unit) exec uv run --project "$module" pytest "$module/tests/unit" -q ;;
-  source) ;;
-  *) echo "Usage: test-stack.sh unit|source" >&2; exit 2 ;;
+  source|recovery) ;;
+  wal-loss)
+    # CDC-14 needs a dedicated source instance whose owner allows WAL exhaustion.
+    if [[ ${TOHAKU_ALLOW_WAL_FAULT:-} != 1 ]]; then
+      echo "BLOCKED: CDC-14 requires TOHAKU_ALLOW_WAL_FAULT=1 on a dedicated fault instance" >&2
+      exit 3
+    fi ;;
+  *) echo "Usage: test-stack.sh unit|source|recovery|wal-loss" >&2; exit 2 ;;
 esac
 if [[ -z ${TOHAKU_SOURCE_HANDOFF_FILE:-} || ! -f ${TOHAKU_SOURCE_HANDOFF_FILE:-} ]]; then
   echo "BLOCKED: missing source handoff; no substitute database is allowed" >&2
@@ -19,17 +25,21 @@ fi
 for name in TOHAKU_ADMIN_PASSWORD_FILE TOHAKU_SOURCE_PASSWORD_FILE TOHAKU_CONNECT_SECRET_FILE TOHAKU_SOURCE_NETWORK; do
   if [[ -z ${!name:-} ]]; then echo "BLOCKED: missing $name" >&2; exit 3; fi
 done
+fault_seconds=${TOHAKU_FAULT_SECONDS:-60}
+if [[ ! $fault_seconds =~ ^[0-9]{1,4}$ ]]; then echo "Invalid TOHAKU_FAULT_SECONDS" >&2; exit 2; fi
 # Validate endpoint identity and database namespace before invoking Docker.
-uv run --project "$module" python - "$module/tests" <<'PYCODE'
+TOHAKU_TEST_MODE=$mode uv run --project "$module" python - "$module/tests" <<'PYCODE'
 import os, sys
 sys.path.insert(0, sys.argv[1])
 from tohaku_cdc.settings import load_settings, CdcError
 from support import validate_handoff
 try:
     settings = load_settings(os.environ)
-    validate_handoff(settings, os.environ["TOHAKU_SOURCE_HANDOFF_FILE"])
+    handoff = validate_handoff(settings, os.environ["TOHAKU_SOURCE_HANDOFF_FILE"])
     if not settings.source_database.endswith("_test"):
         raise CdcError("OWNERSHIP", "Test requires a _test database")
+    if os.environ["TOHAKU_TEST_MODE"] == "wal-loss" and handoff.get("wal_fault") is not True:
+        raise CdcError("DEPENDENCY", "BLOCKED: handoff does not mark a dedicated WAL fault instance")
 except CdcError as error:
     print(error.public_message, file=sys.stderr)
     sys.exit(3 if error.code == "DEPENDENCY" else 2)
@@ -55,9 +65,10 @@ except (KeyError, ValueError, AssertionError, TypeError):
 ' 2>/dev/null; then
   echo "Test network identity verification failed" >&2; exit 2
 fi
-if ! "${compose[@]}" run --rm --build --entrypoint /app/.venv/bin/python \
-  -e "TOHAKU_CONNECT_URL=$TOHAKU_CONNECT_URL" -e TOHAKU_KAFKA_BOOTSTRAP=kafka:9092 \
-  cdc-tools -c '
+wait_connect() {
+  if ! "${compose[@]}" run --rm --build --entrypoint /app/.venv/bin/python \
+    -e "TOHAKU_CONNECT_URL=$TOHAKU_CONNECT_URL" -e TOHAKU_KAFKA_BOOTSTRAP=kafka:9092 \
+    cdc-tools -c '
 import os, time, httpx, sys
 deadline = time.monotonic() + 120
 with httpx.Client(trust_env=False) as client:
@@ -71,13 +82,59 @@ with httpx.Client(trust_env=False) as client:
         time.sleep(min(.5, max(0, deadline-time.monotonic())))
 sys.exit(3)
 ' >/dev/null 2>&1; then
-  echo "Connect readiness failed within 120 seconds" >&2; exit 3
+    echo "Connect readiness failed within 120 seconds" >&2; exit 3
+  fi
+}
+wait_connect
+pytest_run=("${compose[@]}" run --rm --entrypoint /app/.venv/bin/pytest
+  -v "$TOHAKU_SOURCE_HANDOFF_FILE:$TOHAKU_SOURCE_HANDOFF_FILE:ro"
+  -v "$TOHAKU_ADMIN_PASSWORD_FILE:$TOHAKU_ADMIN_PASSWORD_FILE:ro"
+  -e "TOHAKU_CONNECT_URL=$TOHAKU_CONNECT_URL" -e TOHAKU_KAFKA_BOOTSTRAP=kafka:9092
+  -e TOHAKU_SOURCE_HANDOFF_FILE -e TOHAKU_ADMIN_PASSWORD_FILE -e TOHAKU_ADMIN_USER
+  -e TOHAKU_SOURCE_HOST -e TOHAKU_SOURCE_PORT -e TOHAKU_SOURCE_DATABASE -e TOHAKU_SOURCE_USER
+  -e TOHAKU_SOURCE_PASSWORD_FILE -e TOHAKU_SOURCE_SSLMODE)
+if [[ $mode == source ]]; then
+  exec "${pytest_run[@]}" cdc-tools /app/tests/integration -m source -q
 fi
-exec "${compose[@]}" run --rm --entrypoint /app/.venv/bin/pytest \
-  -v "$TOHAKU_SOURCE_HANDOFF_FILE:$TOHAKU_SOURCE_HANDOFF_FILE:ro" \
-  -v "$TOHAKU_ADMIN_PASSWORD_FILE:$TOHAKU_ADMIN_PASSWORD_FILE:ro" \
-  -e "TOHAKU_CONNECT_URL=$TOHAKU_CONNECT_URL" -e TOHAKU_KAFKA_BOOTSTRAP=kafka:9092 \
-  -e TOHAKU_SOURCE_HANDOFF_FILE -e TOHAKU_ADMIN_PASSWORD_FILE -e TOHAKU_ADMIN_USER \
-  -e TOHAKU_SOURCE_HOST -e TOHAKU_SOURCE_PORT -e TOHAKU_SOURCE_DATABASE -e TOHAKU_SOURCE_USER \
-  -e TOHAKU_SOURCE_PASSWORD_FILE -e TOHAKU_SOURCE_SSLMODE \
-  cdc-tools /app/tests/integration -m source -q
+
+# Fault modes: each scenario owns a run namespace and keeps its evidence on failure.
+# Only the kafka and connect services of the verified test project are stopped.
+evidence_root="$root/.data/cdc/tests"
+base_run=r$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')
+mkdir -p "$evidence_root"
+record() { # run service action
+  mkdir -p "$evidence_root/$1"
+  printf '{"service":"%s","action":"%s","ns":%s}\n' "$2" "$3" "$(date +%s%N)" >> "$evidence_root/$1/timeline.jsonl"
+}
+fault_service() { # action run service
+  case $3 in kafka|connect) ;; *) echo "Refusing fault on $3" >&2; exit 2 ;; esac
+  [[ $1 == stop ]] && record "$2" "$3" stop
+  "${compose[@]}" "$1" "$3" >/dev/null
+  [[ $1 == start ]] && record "$2" "$3" start
+  return 0
+}
+phase() { # run test_file scenario phase
+  "${pytest_run[@]}" --user "$(id -u):$(id -g)" -v "$evidence_root:/evidence" \
+    -e TOHAKU_EVIDENCE_ROOT=/evidence -e "TOHAKU_RECOVERY_RUN_ID=$1" -e "TOHAKU_RECOVERY_PHASE=$4" \
+    cdc-tools "/app/tests/integration/$2" -k "$3" -m fault -q
+}
+# Never leave the test stack stopped when a phase fails.
+trap '"${compose[@]}" start kafka connect >/dev/null 2>&1 || true' EXIT
+outage() { # run test_file scenario service seconds
+  phase "$1" "$2" "$3" prepare
+  fault_service stop "$1" "$4"
+  local started; started=$(date +%s)
+  phase "$1" "$2" "$3" write
+  local left=$(( started + $5 - $(date +%s) ))
+  if (( left > 0 )); then sleep "$left"; fi
+  fault_service start "$1" "$4"
+  wait_connect
+  phase "$1" "$2" "$3" assert-recovered
+}
+if [[ $mode == wal-loss ]]; then
+  outage "${base_run}_l" test_wal_loss.py test_lost_slot_is_reported connect 0
+  exit 0
+fi
+outage "${base_run}_b" test_recovery.py test_broker_outage_catch_up kafka "$fault_seconds"
+outage "${base_run}_w" test_recovery.py test_worker_restart_after_offset_flush connect "$fault_seconds"
+outage "${base_run}_s" test_recovery.py test_interrupted_initial_snapshot_converges connect 0
