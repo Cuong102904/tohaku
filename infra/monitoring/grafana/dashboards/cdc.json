@@ -575,6 +575,31 @@
         "defaults": {},
         "overrides": []
       }
+    },
+    {
+      "id": 17,
+      "type": "alertlist",
+      "title": "CDC alerts",
+      "description": "Rule tohaku-cdc từ Prometheus; chưa route email/chat.",
+      "gridPos": {
+        "x": 0,
+        "y": 56,
+        "w": 24,
+        "h": 7
+      },
+      "options": {
+        "alertInstanceLabelFilter": "",
+        "groupMode": "default",
+        "maxItems": 20,
+        "sortOrder": 1,
+        "stateFilter": {
+          "firing": true,
+          "pending": true,
+          "normal": false
+        },
+        "viewMode": "list",
+        "datasource": "tohaku-prometheus"
+      }
     }
   ]
 }

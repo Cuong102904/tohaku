@@ -98,3 +98,22 @@ sample thật cho JVM heap/GC, Kafka bytes/messages in, partition size và
 `scrape_success=0` khi connector chưa tồn tại; Grafana health OK, dashboard provision đủ
 panel. Metric Debezium (`tohaku_cdc_*`), mapping `RowsScanned` và `tohaku_pg_slot_*` cần
 connector chạy trên nguồn đã bàn giao, hiện **BLOCKED**.
+
+### Alert rules
+
+`infra/monitoring/prometheus/alerts.yml` (group `tohaku-cdc`), chỉ hiển thị trong
+Prometheus/Grafana, chưa route email/chat: `CdcTargetDown` và `CdcStatusUnavailable` (60 giây),
+`CdcTaskFailed` (60 giây), `CdcSlotMissing` (chỉ khi Connect đã có connector), `CdcSlotWalLost`
+(ngay lập tức), `CdcWalBudgetHigh` (>70% trong 60 giây, cần `lsn_available=1` và budget > 0),
+`CdcQueueHigh` (>80% trong 60 giây), `CdcSourceLagHigh` (>30 giây trong 120 giây, chỉ khi
+streaming connected, không snapshot và có event). Kiểm ngưỡng offline:
+
+```bash
+docker run --rm --entrypoint promtool -v "$PWD/infra/monitoring/prometheus:/rules:ro" \
+  prom/prometheus:v3.5.0 test rules /rules/alerts.test.yml
+```
+
+CDC-12 (`tests/integration/test_monitoring.py -m runtime`) chạy trên project
+`tohaku-cdc-test-*` có profile monitoring: target UP, 8 rule đã nạp, dashboard provision;
+dừng `connect-status-exporter` thì `CdcTargetDown` fire và `up` về 0; dừng cả profile thì
+Connect vẫn phục vụ. Case task FAILED trên nguồn thật cần handoff (BLOCKED).

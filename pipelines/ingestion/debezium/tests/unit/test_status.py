@@ -154,3 +154,25 @@ def test_source_uses_whole_global_budget_not_default_operation_cap(tmp_path,monk
     result=status._source_progress(Settings("source",5432,"p_test","cdc",secret),deadline=time.monotonic()+.2)
     assert result["target"]=="0/10"
     assert observed and observed[0]!=10
+
+
+@pytest.mark.parametrize("snapshot,connected,active,confirmed", [
+    (1, 1, True, "0/10"),    # initial snapshot still running
+    (0, 0, True, "0/10"),    # streaming not connected
+    (0, 1, False, "0/10"),   # slot has no active consumer
+    (0, 1, True, None),      # confirmed LSN unknown
+])
+def test_rest_running_alone_is_not_ready(tmp_path, monkeypatch, snapshot, connected, active, confirmed):
+    from tohaku_cdc import status
+    settings = Settings("source", 5432, "p_test", "cdc", tmp_path/"secret")
+    metrics = (f'tohaku_cdc_snapshot_running{{server="tohaku.oltp"}} {snapshot}\n'
+               f'tohaku_cdc_stream_connected{{server="tohaku.oltp"}} {connected}\n'
+               'tohaku_cdc_source_lag_seconds{server="tohaku.oltp"} 0\n')
+    def handler(r):
+        if r.url.port == 9404: return httpx.Response(200, text=metrics)
+        return httpx.Response(200, json={"connector": {"state": "RUNNING"}, "tasks": [{"state": "RUNNING"}]})
+    api = ConnectClient("http://connect:8083", httpx.Client(transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr(status, "_source_progress", lambda s: {"target": "0/10", "confirmed": confirmed, "active": active})
+    result = read_status(settings, api)
+    assert result.connector_state == "RUNNING" and result.reason is not None
+    assert not (result.caught_up and result.snapshot_running is False and result.stream_connected is True)

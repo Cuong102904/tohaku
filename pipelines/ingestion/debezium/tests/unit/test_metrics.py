@@ -154,3 +154,16 @@ def test_prometheus_scrapes_every_15s_and_never_holds_credentials():
     jobs = {job["job_name"] for job in config["scrape_configs"]}
     assert {"connect", "kafka", "connect-status", "postgres"} <= jobs
     assert "password" not in (REPO / "infra/monitoring/prometheus/prometheus.yml").read_text().lower()
+
+
+def test_alert_rules_use_only_exported_metrics():
+    rules = yaml.safe_load((REPO / "infra/monitoring/prometheus/alerts.yml").read_text())["groups"][0]["rules"]
+    assert {r["alert"] for r in rules} == {"CdcTargetDown", "CdcTaskFailed", "CdcStatusUnavailable", "CdcSlotMissing",
+                                          "CdcSlotWalLost", "CdcWalBudgetHigh", "CdcQueueHigh", "CdcSourceLagHigh"}
+    used = set()
+    for rule in rules:
+        bare = re.sub(r"\b(by|on|without|ignoring)\s*\([^)]*\)", " ", rule["expr"])
+        bare = re.sub(r"\{[^}]*\}|\[[^\]]*\]", " ", bare)
+        used |= set(re.findall(r"\b[a-z_][a-z0-9_]*\b(?!\s*\()", bare)) - {"and", "or", "unless"}
+    assert used <= exported_metric_names(), used - exported_metric_names()
+    assert all("receiver" not in str(rule) for rule in rules)

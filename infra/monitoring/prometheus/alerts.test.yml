@@ -1,0 +1,230 @@
+# promtool test rules alerts.test.yml — threshold and gating tests for alerts.yml.
+rule_files:
+  - alerts.yml
+evaluation_interval: 15s
+
+tests:
+  - interval: 15s
+    input_series:
+      - series: 'up{job="connect"}'
+        values: '0x8'
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: CdcTargetDown
+        exp_alerts: []
+      - eval_time: 75s
+        alertname: CdcTargetDown
+        exp_alerts:
+          - exp_labels: {job: connect, severity: warning}
+            exp_annotations: {summary: 'Target connect không scrape được trong 60 giây'}
+
+  # A failed REST scrape publishes no state series, so no stale RUNNING keeps the task green.
+  - interval: 15s
+    input_series:
+      - series: 'tohaku_connect_status_scrape_success{job="connect-status"}'
+        values: '0x8'
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: CdcStatusUnavailable
+        exp_alerts: []
+      - eval_time: 75s
+        alertname: CdcStatusUnavailable
+        exp_alerts:
+          - exp_labels: {job: connect-status, severity: warning}
+            exp_annotations:
+              summary: 'Không đọc được trạng thái Connect REST trong 60 giây'
+              runbook: 'Kiểm tra service connect và connect-status-exporter; xem pipelines/ingestion/debezium/README.md'
+
+  - interval: 15s
+    input_series:
+      - series: 'tohaku_connect_state{connector="tohaku-payments-cdc",task="0",state="FAILED"}'
+        values: '1x8'
+      - series: 'tohaku_connect_state{connector="tohaku-payments-cdc",task="0",state="RUNNING"}'
+        values: '0x8'
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: CdcTaskFailed
+        exp_alerts: []
+      - eval_time: 75s
+        alertname: CdcTaskFailed
+        exp_alerts:
+          - exp_labels: {connector: tohaku-payments-cdc, task: '0', state: FAILED, severity: critical}
+            exp_annotations:
+              summary: 'tohaku-payments-cdc task 0 FAILED trong 60 giây'
+              runbook: 'Xem trạng thái bằng `tohaku-cdc status`; không reset slot/offset để chạy lại'
+
+  - interval: 15s
+    input_series:
+      - series: 'tohaku_pg_slot_retained_bytes{slot="s",database="d"}'
+        values: '69x8'
+      - series: 'tohaku_pg_slot_wal_budget_bytes{slot="s",database="d"}'
+        values: '100x8'
+      - series: 'tohaku_pg_slot_lsn_available{slot="s",database="d"}'
+        values: '1x8'
+    alert_rule_test:
+      - eval_time: 120s
+        alertname: CdcWalBudgetHigh
+        exp_alerts: []
+
+  - interval: 15s
+    input_series:
+      - series: 'tohaku_pg_slot_retained_bytes{slot="s",database="d"}'
+        values: '71x8'
+      - series: 'tohaku_pg_slot_wal_budget_bytes{slot="s",database="d"}'
+        values: '100x8'
+      - series: 'tohaku_pg_slot_lsn_available{slot="s",database="d"}'
+        values: '1x8'
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: CdcWalBudgetHigh
+        exp_alerts: []
+      - eval_time: 75s
+        alertname: CdcWalBudgetHigh
+        exp_alerts:
+          - exp_labels: {slot: s, database: d, severity: warning}
+            exp_annotations:
+              summary: 'Slot s giữ 71% ngân sách WAL'
+              runbook: 'Kiểm tra connector có đang tiêu thụ không; bên nguồn xem lại max_slot_wal_keep_size'
+
+  # Unknown LSN (lsn_available=0) or an unlimited budget (-1) never produces a ratio.
+  - interval: 15s
+    input_series:
+      - series: 'tohaku_pg_slot_retained_bytes{slot="s",database="d"}'
+        values: '99x8'
+      - series: 'tohaku_pg_slot_wal_budget_bytes{slot="s",database="d"}'
+        values: '-1x8'
+      - series: 'tohaku_pg_slot_lsn_available{slot="s",database="d"}'
+        values: '0x8'
+    alert_rule_test:
+      - eval_time: 120s
+        alertname: CdcWalBudgetHigh
+        exp_alerts: []
+
+  - interval: 15s
+    input_series:
+      - series: 'tohaku_cdc_queue_remaining{server="tohaku.oltp"}'
+        values: '21x8'
+      - series: 'tohaku_cdc_queue_capacity{server="tohaku.oltp"}'
+        values: '100x8'
+    alert_rule_test:
+      - eval_time: 120s
+        alertname: CdcQueueHigh
+        exp_alerts: []
+
+  - interval: 15s
+    input_series:
+      - series: 'tohaku_cdc_queue_remaining{server="tohaku.oltp"}'
+        values: '19x8'
+      - series: 'tohaku_cdc_queue_capacity{server="tohaku.oltp"}'
+        values: '100x8'
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: CdcQueueHigh
+        exp_alerts: []
+      - eval_time: 75s
+        alertname: CdcQueueHigh
+        exp_alerts:
+          - exp_labels: {server: tohaku.oltp, severity: warning}
+            exp_annotations:
+              summary: 'Hàng đợi Debezium tohaku.oltp dùng 81%'
+              runbook: 'Kiểm tra Kafka/Connect có chậm ghi không; xem panel queue và heap'
+
+  # Streaming with load: lag 31s fires only after 120s. rate() needs two samples, so the
+  # condition starts at 15s and the alert fires at 135s.
+  - interval: 15s
+    input_series:
+      - series: 'tohaku_cdc_source_lag_seconds{server="tohaku.oltp"}'
+        values: '31x16'
+      - series: 'tohaku_cdc_stream_connected{server="tohaku.oltp"}'
+        values: '1x16'
+      - series: 'tohaku_cdc_snapshot_running{server="tohaku.oltp"}'
+        values: '0x16'
+      - series: 'tohaku_cdc_events_total{server="tohaku.oltp"}'
+        values: '0+10x16'
+    alert_rule_test:
+      - eval_time: 120s
+        alertname: CdcSourceLagHigh
+        exp_alerts: []
+      - eval_time: 150s
+        alertname: CdcSourceLagHigh
+        exp_alerts:
+          - exp_labels: {server: tohaku.oltp, severity: warning}
+            exp_annotations:
+              summary: 'Source lag tohaku.oltp 31s vượt 30 giây'
+              runbook: 'Lag tính từ event nguồn/heartbeat, không từ created_at; xem event rate và queue'
+
+  # Idle source (no events) does not fire the lag alert.
+  - interval: 15s
+    input_series:
+      - series: 'tohaku_cdc_source_lag_seconds{server="tohaku.oltp"}'
+        values: '300x16'
+      - series: 'tohaku_cdc_stream_connected{server="tohaku.oltp"}'
+        values: '1x16'
+      - series: 'tohaku_cdc_snapshot_running{server="tohaku.oltp"}'
+        values: '0x16'
+      - series: 'tohaku_cdc_events_total{server="tohaku.oltp"}'
+        values: '5x16'
+    alert_rule_test:
+      - eval_time: 240s
+        alertname: CdcSourceLagHigh
+        exp_alerts: []
+
+  # Initial snapshot does not fire the lag alert.
+  - interval: 15s
+    input_series:
+      - series: 'tohaku_cdc_source_lag_seconds{server="tohaku.oltp"}'
+        values: '300x16'
+      - series: 'tohaku_cdc_stream_connected{server="tohaku.oltp"}'
+        values: '1x16'
+      - series: 'tohaku_cdc_snapshot_running{server="tohaku.oltp"}'
+        values: '1x16'
+      - series: 'tohaku_cdc_events_total{server="tohaku.oltp"}'
+        values: '0+10x16'
+    alert_rule_test:
+      - eval_time: 240s
+        alertname: CdcSourceLagHigh
+        exp_alerts: []
+
+  - interval: 15s
+    input_series:
+      - series: 'tohaku_pg_slot_lost{slot="s",database="d"}'
+        values: '0 1'
+    alert_rule_test:
+      - eval_time: 0s
+        alertname: CdcSlotWalLost
+        exp_alerts: []
+      - eval_time: 15s
+        alertname: CdcSlotWalLost
+        exp_alerts:
+          - exp_labels: {slot: s, database: d, severity: critical}
+            exp_annotations:
+              summary: 'Slot s đã mất WAL cần thiết'
+              runbook: 'Không tự snapshot lại; operator quyết định slot/prefix mới. Snapshot mới không hồi phục lịch sử cũ'
+
+  # Slot missing only alerts once the connector is configured in Connect.
+  - interval: 15s
+    input_series:
+      - series: 'tohaku_pg_slot_present{slot="s",database="d"}'
+        values: '0x8'
+    alert_rule_test:
+      - eval_time: 120s
+        alertname: CdcSlotMissing
+        exp_alerts: []
+
+  - interval: 15s
+    input_series:
+      - series: 'tohaku_pg_slot_present{slot="s",database="d"}'
+        values: '0x8'
+      - series: 'tohaku_connect_state{connector="tohaku-payments-cdc",task="connector",state="RUNNING"}'
+        values: '1x8'
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: CdcSlotMissing
+        exp_alerts: []
+      - eval_time: 75s
+        alertname: CdcSlotMissing
+        exp_alerts:
+          - exp_labels: {slot: s, database: d, severity: critical}
+            exp_annotations:
+              summary: 'Slot s không tồn tại trong khi connector đã cấu hình'
+              runbook: 'Không tạo lại slot tự động; kiểm tra bootstrap và lịch sử thao tác bên nguồn'
