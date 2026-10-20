@@ -1,0 +1,23 @@
+lowercaseOutputName: true
+rules:
+  - pattern: 'debezium.postgres<type=connector-metrics, context=snapshot, server=(.+)><>SnapshotRunning'
+    name: tohaku_cdc_snapshot_running
+    type: GAUGE
+    labels: {server: "$1", connector: "tohaku-payments-cdc"}
+  - pattern: 'debezium.postgres<type=connector-metrics, context=snapshot, server=(.+)><>SnapshotCompleted'
+    name: tohaku_cdc_snapshot_completed
+    type: GAUGE
+    labels: {server: "$1", connector: "tohaku-payments-cdc"}
+  - pattern: 'debezium.postgres<type=connector-metrics, context=snapshot, server=(.+)><>SnapshotAborted'
+    name: tohaku_cdc_snapshot_aborted
+    type: GAUGE
+    labels: {server: "$1", connector: "tohaku-payments-cdc"}
+  - pattern: 'debezium.postgres<type=connector-metrics, context=streaming, server=(.+)><>Connected'
+    name: tohaku_cdc_stream_connected
+    type: GAUGE
+    labels: {server: "$1", connector: "tohaku-payments-cdc"}
+  - pattern: 'debezium.postgres<type=connector-metrics, context=streaming, server=(.+)><>MilliSecondsBehindSource'
+    name: tohaku_cdc_source_lag_seconds
+    type: GAUGE
+    valueFactor: 0.001
+    labels: {server: "$1", connector: "tohaku-payments-cdc"}

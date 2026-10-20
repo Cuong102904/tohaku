@@ -1,0 +1,14 @@
+services:
+  connect:
+    networks: [default, source]
+    volumes:
+      - ${TOHAKU_CONNECT_SECRET_FILE:?Set path to Java properties secret}:/run/secrets/source.properties:ro
+  cdc-tools:
+    networks: [default, source]
+    env_file: .env
+    volumes:
+      - ${TOHAKU_SOURCE_PASSWORD_FILE:?Set source password path}:${TOHAKU_SOURCE_PASSWORD_FILE}:ro
+networks:
+  source:
+    external: true
+    name: ${TOHAKU_SOURCE_NETWORK:?Set handed-over source network}

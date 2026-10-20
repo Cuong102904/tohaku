@@ -1,0 +1,24 @@
+{
+  "jmx": {
+    "url": "https://github.com/prometheus/jmx_exporter/releases/download/1.4.0/jmx_prometheus_javaagent-1.4.0.jar",
+    "sha256": "db1492e95a7ee95cd5e0a969875c0d4f0ef6413148d750351a41cc71d775f59a",
+    "upstream_checksum": "db1492e95a7ee95cd5e0a969875c0d4f0ef6413148d750351a41cc71d775f59a",
+    "upstream_checksum_url": "https://github.com/prometheus/jmx_exporter/releases/download/1.4.0/jmx_prometheus_javaagent-1.4.0.jar.sha256"
+  },
+  "debezium": {
+    "url": "https://repo.maven.apache.org/maven2/io/debezium/debezium-connector-postgres/3.3.2.Final/debezium-connector-postgres-3.3.2.Final-plugin.tar.gz",
+    "sha256": "3664f6b2cb8e3f09ffad2f4e4d97749a3d4d5820efc83141c1e27956d1a0fcdd",
+    "upstream_checksum": "86121d1742950760e960a1f11e138c6178371cc8",
+    "upstream_checksum_url": "https://repo.maven.apache.org/maven2/io/debezium/debezium-connector-postgres/3.3.2.Final/debezium-connector-postgres-3.3.2.Final-plugin.tar.gz.sha1"
+  },
+  "base_images": {
+    "apache/kafka:4.1.1": "sha256:0bc1bb2478f45b6cea78864df86acdc11e8df2c5172477819a4d12942cbe5d40",
+    "python:3.12.12-slim-bookworm": "sha256:593bd06efe90efa80dc4eee3948be7c0fde4134606dd40d8dd8dbcade98e669c",
+    "ghcr.io/astral-sh/uv:0.8.22": "sha256:9874eb7afe5ca16c363fe80b294fe700e460df29a55532bbfea234a0f12eddb1"
+  },
+  "built_images": {
+    "tohaku-cdc-kafka:4.1.1": "sha256:04491906aaf3081f977f6a27ecc79e0b65b2a791a407d0b0734a1224bca175e5",
+    "tohaku-cdc-connect:4.1.1-3.3.2": "sha256:6aa56c0cc11dcccc77d7e0dde135f92e7c8ac3548d9488b10c0ea36e80e68f1e",
+    "tohaku-cdc-tools:0.1.0": "sha256:933a2cbb6f62d1f2dd9f7afb61bc985b75545c3d945d1f3b519aae47b3804e24"
+  }
+}

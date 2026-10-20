@@ -1,24 +1,44 @@
-# Local stack for tohaku. Services are added slice by slice (docs/decisions/006).
-name: tohaku-psp
-
+name: tohaku-cdc
 services:
-  oltp:
-    image: postgres:17.11
+  kafka:
+    image: tohaku-cdc-kafka:4.1.1
+    build:
+      context: .
+      dockerfile: infra/services/kafka/Dockerfile
+    env_file: infra/services/kafka/broker.env
     environment:
-      POSTGRES_USER: tohaku
-      POSTGRES_PASSWORD: tohaku
-      POSTGRES_DB: oltp
-    ports:
-      - "55432:5432"
-    volumes:
-      - oltp-data:/var/lib/postgresql/data
-      - ./.data/vendor/hyperswitch/migrations:/hyperswitch-migrations:ro
-      - ./simulator/scripts/apply_migrations.sh:/apply_migrations.sh:ro
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://127.0.0.1:${TOHAKU_KAFKA_PORT:-19092}
+    ports: ["127.0.0.1:${TOHAKU_KAFKA_PORT:-19092}:19092"]
+    volumes: ["kafka-data:/var/lib/kafka/data"]
+    mem_limit: 1g
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U tohaku -d oltp"]
-      interval: 2s
-      timeout: 3s
-      retries: 30
-
+      test: ["CMD", "env", "KAFKA_OPTS=", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "kafka:9092", "--list"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+  kafka-init:
+    image: tohaku-cdc-kafka:4.1.1
+    depends_on:
+      kafka: {condition: service_healthy}
+    entrypoint: ["/bin/bash", "/opt/kafka/init-topics.sh"]
+  connect:
+    image: tohaku-cdc-connect:4.1.1-3.3.2
+    build:
+      context: .
+      dockerfile: infra/services/kafka-connect/Dockerfile
+    depends_on:
+      kafka-init: {condition: service_completed_successfully}
+    environment:
+      KAFKA_HEAP_OPTS: -Xms1g -Xmx1g
+      KAFKA_OPTS: -javaagent:/opt/jmx/agent.jar=9404:/opt/jmx/config.yml
+    ports: ["127.0.0.1:${TOHAKU_CONNECT_PORT:-18083}:8083"]
+    mem_limit: 2g
+  cdc-tools:
+    image: tohaku-cdc-tools:0.1.0
+    profiles: [tools]
+    build:
+      context: .
+      dockerfile: infra/services/cdc-tools/Dockerfile
+    mem_limit: 512m
 volumes:
-  oltp-data:
+  kafka-data:

@@ -1,0 +1,5 @@
+lowercaseOutputName: true
+rules:
+  - pattern: 'kafka.server<type=BrokerTopicMetrics, name=MessagesInPerSec><>Count'
+    name: tohaku_kafka_messages_in_total
+    type: COUNTER

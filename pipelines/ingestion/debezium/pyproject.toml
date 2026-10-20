@@ -16,3 +16,6 @@ default-groups = ["test"]
 packages = ["src/tohaku_cdc"]
 [tool.pytest.ini_options]
 markers = ["runtime: requires Kafka", "source: requires source", "fault: requires fault source"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"connectors/column-policy.yaml" = "tohaku_cdc/column-policy.yaml"
