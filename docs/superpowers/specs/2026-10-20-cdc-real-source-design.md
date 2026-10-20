@@ -59,15 +59,6 @@ Thứ tự này là bắt buộc. Mỗi bước kiểm được và chạy lại
 6. **`.env`** điền theo `.env.example` cho nguồn này.
 7. `tohaku-cdc preflight --phase prepare` → `bootstrap` → `preflight --phase ready`. Bootstrap tạo role runtime, schema `cdc` + `cdc.heartbeat`, `REPLICA IDENTITY FULL` trên hai bảng, publication, slot. Đây là toàn bộ thay đổi schema trên nguồn; schema Hyperswitch không đổi.
 
-**Đường reset** (đề xuất của mình, người dùng cho tiếp mà không phản đối). Khi phải sinh lại dữ liệu `oltp_test`, đây là cách duy nhất được phép:
-1. Xóa connector chính.
-2. Xóa slot, publication và các topic chính (`tohaku.oltp.*`) do CDC tạo.
-3. Kiểm không còn slot nào trên `oltp_test`.
-4. TRUNCATE hai bảng của `oltp_test`.
-5. Chạy lại từ bước 7, rồi tới pha A.
-
-Đường reset phải là một lệnh/script có xác nhận, chỉ chạy trên DB tên `oltp_test` (từ chối `oltp`), và ghi vào timeline.
-
 Bước 1–6 gom thành một script hoặc runbook chạy lại được (lựa chọn của builder). Script không được tạo/xóa dữ liệu nghiệp vụ.
 
 ## 5. Đổ dữ liệu theo hai pha
