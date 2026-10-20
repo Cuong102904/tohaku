@@ -17,7 +17,7 @@
     "ghcr.io/astral-sh/uv:0.8.22": "sha256:9874eb7afe5ca16c363fe80b294fe700e460df29a55532bbfea234a0f12eddb1"
   },
   "built_images": {
-    "tohaku-cdc-kafka:4.1.1": "sha256:04491906aaf3081f977f6a27ecc79e0b65b2a791a407d0b0734a1224bca175e5",
+    "tohaku-cdc-kafka:4.1.1": "sha256:808c9d2b8a71beebd319ac1219b8be3c449ea640690db057aeeedda54c6ef609",
     "tohaku-cdc-connect:4.1.1-3.3.2": "sha256:6aa56c0cc11dcccc77d7e0dde135f92e7c8ac3548d9488b10c0ea36e80e68f1e",
     "tohaku-cdc-tools:0.1.0": "sha256:933a2cbb6f62d1f2dd9f7afb61bc985b75545c3d945d1f3b519aae47b3804e24"
   }
