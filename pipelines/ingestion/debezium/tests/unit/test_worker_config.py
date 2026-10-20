@@ -1,6 +1,6 @@
 from pathlib import Path
 
-WORKER = Path(__file__).resolve().parents[4] / "infra/services/kafka-connect/worker.properties"
+WORKER = Path(__file__).resolve().parents[5] / "infra/services/kafka-connect/worker.properties"
 
 
 def _props():
