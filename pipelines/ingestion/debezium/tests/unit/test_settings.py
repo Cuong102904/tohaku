@@ -56,3 +56,10 @@ def test_cli_check_config(env, monkeypatch, capsys):
     monkeypatch.delenv("TOHAKU_SOURCE_HOST")
     assert main(["check-config"]) == 2
     assert "p$a#ss" not in capsys.readouterr().out
+
+def test_blank_optional_settings_are_absent(env):
+    env.update({"TOHAKU_ADMIN_USER": "", "TOHAKU_ADMIN_PASSWORD_FILE": "", "TOHAKU_TEST_RUN_ID": ""})
+    settings = load_settings(env)
+    assert settings.admin_user is None
+    assert settings.admin_password_file is None
+    assert settings.test_run_id is None
