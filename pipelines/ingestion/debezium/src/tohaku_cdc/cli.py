@@ -19,6 +19,10 @@ def main(argv: list[str] | None = None) -> int:
     preflight.add_argument("--policy", type=Path, default=_DEFAULT_POLICY)
     bootstrap = commands.add_parser("bootstrap", help="Prepare CDC resources on the existing source")
     bootstrap.add_argument("--policy", type=Path, default=_DEFAULT_POLICY)
+    for command in ("render", "register", "status", "wait-ready"):
+        sub=commands.add_parser(command)
+        sub.add_argument("--policy",type=Path,default=_DEFAULT_POLICY)
+        if command=="wait-ready": sub.add_argument("--timeout",type=float,default=300)
     args = parser.parse_args(argv)
     try:
         if args.command == "check-config":
@@ -34,6 +38,24 @@ def main(argv: list[str] | None = None) -> int:
             for check in report.checks:
                 print(f"{check.code}: {'OK' if check.ok else 'FAIL'} {check.message}")
             return 0 if report.ok else 2
+        elif args.command in {"render", "register", "status", "wait-ready"}:
+            import json
+            import httpx
+            from dataclasses import asdict
+            from .connector import render_connector, register
+            from .connect_api import ConnectClient
+            from .status import read_status, wait_ready
+            settings=load_settings(os.environ,validate_password=args.command!="render")
+            if args.command=="render":
+                print(json.dumps(render_connector(settings,load_policy(args.policy)),indent=2))
+            else:
+                with httpx.Client(timeout=10) as client:
+                    api=ConnectClient(settings.connect_url,client)
+                    if args.command=="register": print(register(settings,load_policy(args.policy),api))
+                    else:
+                        status=read_status(settings,api) if args.command=="status" else wait_ready(settings,api,args.timeout)
+                        print(json.dumps(asdict(status)))
+                        if "FAILED" in status.task_states or status.connector_state=="FAILED": return 4
         return 0
     except CdcError as exc:
         print(f"{exc.code}: {exc.public_message}")

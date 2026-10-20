@@ -1,0 +1,52 @@
+from pathlib import Path
+from tohaku_cdc.settings import Settings
+from tohaku_cdc.connector import render_connector
+
+def test_connector_preserves_envelope(policy,tmp_path):
+    c=render_connector(Settings("source",5432,"payments_test","cdc",tmp_path/"secret"),policy)
+    assert c["database.password"]=="${file:/run/secrets/cdc.properties:password}"
+    assert c["snapshot.mode"]=="initial"
+    assert c["slot.drop.on.stop"]=="false"
+    assert c.get("transforms","")==""
+    assert c["value.converter.schemas.enable"]=="true"
+
+import pytest
+from tohaku_cdc.connector import register
+from tohaku_cdc.settings import CdcError, SourceReport
+
+def test_register_paths(policy,tmp_path,monkeypatch):
+    from tohaku_cdc import connector
+    s=Settings("source",5432,"payments_test","cdc",tmp_path/"secret")
+    monkeypatch.setattr(connector,"inspect_source",lambda *a,**kw:SourceReport((),170011,"0/1",True))
+    class API:
+        config=None
+        errors=[]
+        puts=0
+        def get_config(self,name): return self.config
+        def validate(self,config): return self.errors
+        def put_config(self,name,config): self.puts+=1;self.config=config
+    api=API()
+    api.errors=["invalid"]
+    with pytest.raises(CdcError): register(s,policy,api)
+    assert api.puts==0
+    api.errors=[]
+    assert register(s,policy,api)=="created"
+    assert register(s,policy,api)=="unchanged"
+    assert api.puts==1
+    api.config["slot.name"]="foreign"
+    with pytest.raises(CdcError,match="identity"): register(s,policy,api)
+    assert api.puts==1
+
+def test_secret_canary_is_never_read(policy,tmp_path):
+    secret=tmp_path/"missing-secret"
+    s=Settings("source",5432,"payments_test","cdc",secret)
+    assert "canary" not in str(render_connector(s,policy))
+
+def test_cli_render_does_not_open_password(monkeypatch,tmp_path,capsys):
+    from tohaku_cdc.cli import main
+    from tohaku_cdc import settings
+    for key,value in {"SOURCE_HOST":"source","SOURCE_DATABASE":"p_test","SOURCE_USER":"cdc","SOURCE_PASSWORD_FILE":str(tmp_path/"missing")}.items():
+        monkeypatch.setenv("TOHAKU_"+key,value)
+    monkeypatch.setattr(settings,"read_password",lambda path:pytest.fail("render opened secret"))
+    assert main(["render"])==0
+    assert "${file:/run/secrets/cdc.properties:password}" in capsys.readouterr().out

@@ -2,7 +2,7 @@ services:
   connect:
     networks: [default, source]
     volumes:
-      - ${TOHAKU_CONNECT_SECRET_FILE:?Set path to Java properties secret}:/run/secrets/source.properties:ro
+      - ${TOHAKU_CONNECT_SECRET_FILE:?Set path to Java properties secret}:/run/secrets/cdc.properties:ro
   cdc-tools:
     networks: [default, source]
     env_file: .env

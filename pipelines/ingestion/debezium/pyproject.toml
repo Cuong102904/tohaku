@@ -19,3 +19,4 @@ markers = ["runtime: requires Kafka", "source: requires source", "fault: require
 
 [tool.hatch.build.targets.wheel.force-include]
 "connectors/column-policy.yaml" = "tohaku_cdc/column-policy.yaml"
+"connectors/payments.json" = "tohaku_cdc/payments.json"

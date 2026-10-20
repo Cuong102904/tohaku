@@ -1,0 +1,43 @@
+import httpx
+import pytest
+from tohaku_cdc.connect_api import ConnectClient
+from tohaku_cdc.settings import CdcError
+
+def test_404_config():
+    api=ConnectClient("http://connect",httpx.Client(transport=httpx.MockTransport(lambda r:httpx.Response(404))))
+    assert api.get_config("x") is None
+
+def test_validation_errors_are_sanitized():
+    api=ConnectClient("http://connect",httpx.Client(transport=httpx.MockTransport(lambda r:httpx.Response(200,json={"configs":[{"value":{"errors":["secret canary"]}}]}))))
+    assert api.validate({"connector.class":"plugin"})==["Connector configuration validation failed"]
+
+def test_timeout_mutation_not_retried():
+    calls=[]
+    def handler(r):
+        calls.append(r)
+        raise httpx.ReadTimeout("secret canary")
+    api=ConnectClient("http://connect",httpx.Client(transport=httpx.MockTransport(handler)))
+    with pytest.raises(CdcError,match="unavailable"): api.put_config("x",{})
+    assert len(calls)==1
+
+
+def test_rebalance_retry_is_bounded(monkeypatch):
+    from tohaku_cdc import connect_api
+    clock=[0]
+    monkeypatch.setattr(connect_api.time,"monotonic",lambda:clock[0])
+    monkeypatch.setattr(connect_api.time,"sleep",lambda seconds:clock.__setitem__(0,clock[0]+seconds))
+    calls=[]
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(409)
+    api=ConnectClient("http://connect",httpx.Client(transport=httpx.MockTransport(handler)))
+    with pytest.raises(CdcError,match="deadline"): api.put_config("x",{})
+    assert clock[0]==30
+    assert len(calls)<=61
+
+def test_failed_status_does_not_leak_trace():
+    api=ConnectClient("http://connect",httpx.Client(transport=httpx.MockTransport(lambda r:httpx.Response(200,json={"connector":{"state":"RUNNING"},"tasks":[{"state":"FAILED","trace":"secret canary"}]}))))
+    status=api.get_status("x")
+    assert status.caught_up is None
+    assert status.reason
+    assert "canary" not in repr(status)

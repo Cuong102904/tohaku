@@ -117,3 +117,10 @@ def test_bootstrap_emits_quoted_identifiers(monkeypatch,tmp_path):
     assert 'ALTER TABLE "public"."a"";DROP TABLE x;--" REPLICA IDENTITY FULL' in conn.calls
     assert 'GRANT CONNECT ON DATABASE "db""name" TO "cdc""user"' in conn.calls
     assert any(q.startswith('CREATE PUBLICATION "pub""name" FOR TABLE ') for q in conn.calls)
+
+@pytest.mark.parametrize("phase",["prepare","ready"])
+@pytest.mark.parametrize("owned",[False,True])
+def test_active_slot_ownership_required_with_spare_senders(phase,owned):
+    state=valid();state.update(slot_active=True,active_slot_owned=owned,sender_count=1)
+    report=source.evaluate_source(state,POLICY,phase=phase)
+    assert next(c.ok for c in report.checks if c.code=="SLOT_OWNERSHIP")==owned

@@ -84,7 +84,7 @@ def read_password(path: Path) -> str:
         raise CdcError("CONFIG", "Password file must contain one nonempty line")
     return value
 
-def load_settings(env: Mapping[str, str]) -> Settings:
+def load_settings(env: Mapping[str, str], *, validate_password: bool = True) -> Settings:
     def required(name):
         value = env.get("TOHAKU_" + name, "")
         if not value.strip():
@@ -109,14 +109,16 @@ def load_settings(env: Mapping[str, str]) -> Settings:
     if not 1 <= port <= 65535:
         raise CdcError("CONFIG", "Invalid source port")
     password = Path(required("SOURCE_PASSWORD_FILE"))
-    read_password(password)
+    if validate_password:
+        read_password(password)
     optional = {}
     for name in ("source_sslmode", "connect_url", "kafka_bootstrap", "connector_name", "slot_name", "publication_name", "topic_prefix", "test_run_id", "admin_user"):
         if env.get("TOHAKU_" + name.upper(), "").strip():
             optional[name] = required(name.upper())
     if env.get("TOHAKU_ADMIN_PASSWORD_FILE", "").strip():
         optional["admin_password_file"] = Path(env["TOHAKU_ADMIN_PASSWORD_FILE"])
-        read_password(optional["admin_password_file"])
+        if validate_password:
+            read_password(optional["admin_password_file"])
     settings = Settings(host, port, required("SOURCE_DATABASE"), required("SOURCE_USER"), password, **optional)
     for value in (settings.slot_name, settings.publication_name):
         if not re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", value):

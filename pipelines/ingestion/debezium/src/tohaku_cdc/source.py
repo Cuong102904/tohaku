@@ -53,7 +53,7 @@ def evaluate_source(state: dict, policy: ColumnPolicy, *, phase: Literal["prepar
     check("PGOUTPUT","pgoutput" in [p.strip() for p in state["plugins"].split(",")],"pgoutput must be allowed")
     check("WAL_BUDGET",state["wal_budget"] not in {"-1","0"},"Slot WAL budget must be finite and positive")
     check("PRIMARY_KEY",state["keys"]==policy.keys,"Primary keys must match reviewed policy")
-    check("SLOT_OWNERSHIP",state["slot_compatible"],"Existing slot must use this database and pgoutput")
+    check("SLOT_OWNERSHIP",state["slot_compatible"] and (not state.get("slot_active",False) or state.get("active_slot_owned",False)),"Existing slot must match the source and have a verified consumer")
     check("SLOT_CAPACITY",state["slots"]>=4 and (state["slot"] or state["slot_count"]<state["slots"]),"At least four slots and free capacity required")
     check("SENDER_CAPACITY",state["senders"]>=4 and (state["sender_count"]<state["senders"] or (state["slot"] and state.get("active_slot_owned",False))),"At least four WAL senders and free capacity required")
     if phase=="prepare" and state.get("publication_exists"):
@@ -102,6 +102,7 @@ def inspect_connection(conn, settings, policy, *, phase):
         cur.execute("SELECT database, plugin, slot_type, active FROM pg_replication_slots WHERE slot_name=%s",(settings.slot_name,))
         slot=cur.fetchone();state["slot"]=bool(slot)
         state["slot_compatible"]=not slot or (slot["database"]==settings.source_database and slot["plugin"]=="pgoutput" and slot["slot_type"]=="logical")
+        state["slot_active"]=bool(slot and slot["active"])
         state["active_slot_owned"]=False
         if slot and slot["active"]:
             from .bootstrap import active_slot_owned
