@@ -137,7 +137,9 @@ if [[ $mode == benchmark ]]; then
   rates=${TOHAKU_BENCH_RATES:-10,100,500}
   lead=${TOHAKU_BENCH_OUTAGE_LEAD_S:-15}
   outage_s=${TOHAKU_BENCH_OUTAGE_S:-10}
-  if [[ ! $rates =~ ^[0-9]{1,5}(,[0-9]{1,5})*$ || ! $lead =~ ^[0-9]{1,4}$ || ! $outage_s =~ ^[0-9]{1,4}$ ]]; then
+  marker_timeout=${TOHAKU_BENCH_MARKER_TIMEOUT_S:-600}
+  if [[ ! $rates =~ ^[0-9]{1,5}(,[0-9]{1,5})*$ || ! $lead =~ ^[0-9]{1,4}$ || ! $outage_s =~ ^[0-9]{1,4}$ ||
+        ! $marker_timeout =~ ^[0-9]{1,4}$ ]]; then
     echo "Invalid benchmark rates or outage timing" >&2; exit 2
   fi
   out="$evidence_root/$base_run"
@@ -155,6 +157,16 @@ if [[ $mode == benchmark ]]; then
   for rate in "${levels[@]}"; do
     bench "c$rate" recovery --rates "$rate" --warmup 0 --duration 40 &
     pid=$!
+    # Stop Connect only inside the measured window, never during register/initial snapshot.
+    waited=0
+    until [[ -f "$out/c$rate/measuring" ]]; do
+      if (( waited >= marker_timeout )) || ! kill -0 "$pid" 2>/dev/null && [[ ! -f "$out/c$rate/measuring" ]]; then
+        wait "$pid" || true
+        echo "Recovery benchmark at $rate/s never reached its measuring window; no outage injected" >&2
+        exit 3
+      fi
+      sleep 1; waited=$((waited + 1))
+    done
     sleep "$lead"
     fault_service stop "$base_run" connect
     sleep "$outage_s"

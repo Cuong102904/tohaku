@@ -50,7 +50,7 @@ def test_monitoring_profile_scrapes_rules_and_dashboard():
     assert {health.get(job) for job in ("connect", "kafka", "connect-status")} == {"up"}
     groups = httpx.get(PROMETHEUS + "/api/v1/rules", timeout=5).json()["data"]["groups"]
     rules = {r["name"] for g in groups if g["name"] == "tohaku-cdc" for r in g["rules"]}
-    assert len(rules) == 8
+    assert len(rules) == 10
     assert httpx.get(GRAFANA + "/api/health", timeout=5).json()["database"] == "ok"
     dashboard = httpx.get(GRAFANA + "/api/dashboards/uid/tohaku-cdc", auth=grafana_auth(), timeout=5).json()
     assert dashboard["meta"]["provisioned"] is True and dashboard["dashboard"]["panels"]
@@ -84,8 +84,9 @@ def test_core_keeps_running_with_monitoring_stopped():
 @pytest.mark.source
 def test_failed_task_is_failed_in_status_and_metrics(cdc, policy):
     from tohaku_cdc.connector import render_connector
-    # An unreachable source host fails the task; status must not report READY.
-    config = render_connector(cdc.settings, policy) | {"database.hostname": "unreachable.invalid"}
+    # Connect validates connectivity on PUT, so fail at task start instead: with
+    # publication.autocreate.mode=disabled a missing publication is a fatal task error.
+    config = render_connector(cdc.settings, policy) | {"publication.name": cdc.settings.publication_name + "_absent"}
     cdc.api.put_config(cdc.settings.connector_name, config)
     deadline = time.monotonic() + 120
     status = read_status(cdc.settings, cdc.api)

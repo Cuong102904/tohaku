@@ -14,12 +14,12 @@ from tohaku_cdc.bootstrap import bootstrap_source
 from tohaku_cdc.connect_api import ConnectClient
 from tohaku_cdc.events import consumer_config
 from support import TestContext, validate_handoff, safe_source
-from recovery import read_evidence, write_evidence
+from recovery import phase_plan, read_evidence, run_failed, write_evidence
 
 PHASES = ("prepare", "write", "assert-recovered")
 
 @contextmanager
-def run_context(policy, run_id, *, fresh=True, consume=True, cleanup=True):
+def run_context(policy, run_id, *, fresh=True, consume=True, cleanup=lambda: True):
     if not os.environ.get("TOHAKU_SOURCE_HANDOFF_FILE"):
         pytest.exit("BLOCKED: missing source handoff; no substitute database is allowed", returncode=3)
     try:
@@ -36,7 +36,6 @@ def run_context(policy, run_id, *, fresh=True, consume=True, cleanup=True):
     with safe_source(settings) as db, httpx.Client(timeout=10) as client:
         context.db, context.api = db, ConnectClient(settings.connect_url, client)
         context.verify_source(handoff)
-        failed = True
         try:
             if fresh:
                 prepare_namespace(context, policy)
@@ -46,15 +45,16 @@ def run_context(policy, run_id, *, fresh=True, consume=True, cleanup=True):
             if fresh:
                 assert bootstrap_source(settings, policy).ok, "Source bootstrap preflight failed"
             yield context
-            failed = False
+        except BaseException:
+            context.cleanup()
+            raise
+        else:
+            # Later fault phases reuse the namespace; a failed test releases it immediately.
+            if cleanup():
+                context.cleanup()
         finally:
-            try:
-                # Later fault phases reuse the namespace; a failure releases it immediately.
-                if cleanup or failed:
-                    context.cleanup()
-            finally:
-                if context.consumer is not None:
-                    context.consumer.close()
+            if context.consumer is not None:
+                context.consumer.close()
 
 
 def prepare_namespace(context, policy):
@@ -89,19 +89,21 @@ def cdc(policy):
 
 
 @pytest.fixture
-def phased(policy):
+def phased(policy, request):
     """One fault phase of a scenario driven by test-stack.sh recovery|wal-loss."""
     run_id, phase = os.environ.get("TOHAKU_RECOVERY_RUN_ID"), os.environ.get("TOHAKU_RECOVERY_PHASE")
     root = os.environ.get("TOHAKU_EVIDENCE_ROOT")
     if not (run_id and root and phase in PHASES):
         pytest.fail("Fault tests run only through test-stack.sh recovery|wal-loss")
-    final = phase == "assert-recovered"
-    with run_context(policy, run_id, fresh=phase == "prepare", consume=final, cleanup=final) as context:
+    plan = phase_plan(phase)
+    failed = lambda: run_failed(request.node)
+    with run_context(policy, run_id, fresh=plan["fresh"], consume=plan["consume"],
+                     cleanup=lambda: not plan["keep_namespace"] or failed()) as context:
         context.phase, context.evidence_root = phase, Path(root)
         if phase != "prepare":
             context.owned = {tuple(key) for key in read_evidence(root, run_id, "owned")["keys"]}
         yield context
-        if phase == "prepare":
+        if phase == "prepare" and not failed():
             write_evidence(root, run_id, "owned", {"keys": sorted(context.owned)})
 
 

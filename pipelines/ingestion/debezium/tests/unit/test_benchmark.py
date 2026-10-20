@@ -103,6 +103,7 @@ def test_benchmark_wrapper_runs_modes_and_connect_outage_in_test_project(tmp_pat
     wrapper, env, log = fake_stack(tmp_path)
     benchmark = wrapper.parent / "benchmark.sh"
     benchmark.write_text((Path(__file__).parents[2] / "scripts/benchmark.sh").read_text())
+    marker_docker(tmp_path / "bin")
     env["TOHAKU_BENCH_RATES"] = "10"
     env["TOHAKU_BENCH_OUTAGE_LEAD_S"] = "0"
     env["TOHAKU_BENCH_OUTAGE_S"] = "0"
@@ -130,3 +131,117 @@ def test_cli_benchmark_refuses_without_test_run_before_connecting(tmp_path, monk
     monkeypatch.delenv("TOHAKU_BENCH_RUN_ID")
     assert cli.main(["benchmark", "--mode", "stream", "--output", str(tmp_path / "out")]) == 2
     assert "OWNERSHIP" in capsys.readouterr().out
+
+
+class FakeConn:
+    def __init__(self):
+        self.calls = []
+
+    def execute(self, query, args=None):
+        self.calls.append(str(query))
+        return self
+
+    def fetchone(self):
+        return None
+
+    def transaction(self):
+        from contextlib import nullcontext
+        return nullcontext()
+
+
+def fake_benchmark(monkeypatch, tmp_path, existing=None):
+    from contextlib import contextmanager
+    from tohaku_cdc import benchmark
+    from tohaku_cdc.settings import Settings
+    order, conn = [], FakeConn()
+
+    @contextmanager
+    def connect_source(*args, **kwargs):
+        yield conn
+
+    class Api:
+        def __init__(self, *args): pass
+        def get_config(self, name): return existing
+        def _request(self, *args, **kwargs): order.append("delete-connector")
+
+    class Collector:
+        events, bytes, error = [], 0, None
+        def __init__(self, *args): self.stop_flag = __import__("threading").Event()
+        def start(self): order.append("consume")
+        def wait_for(self, done, timeout_s): return True
+
+    class Admin:
+        def __init__(self, *args): pass
+        def create_topics(self, topics, request_timeout): return {}
+
+    monkeypatch.setattr(benchmark, "connect_source", connect_source)
+    monkeypatch.setattr(benchmark, "ConnectClient", Api)
+    monkeypatch.setattr(benchmark, "_Collector", Collector)
+    monkeypatch.setattr(benchmark, "AdminClient", Admin)
+    monkeypatch.setattr(benchmark, "bootstrap_source", lambda s, p: order.append("bootstrap") or type("R", (), {"ok": True})())
+    monkeypatch.setattr(benchmark, "register", lambda s, p, a: order.append("register"))
+    monkeypatch.setattr(benchmark, "wait_ready", lambda s, a: order.append("ready"))
+    monkeypatch.setattr(benchmark, "render_connector", lambda s, p: {})
+    monkeypatch.setattr(benchmark, "_insert_pairs", lambda c, r, n: [r + "_b0"])
+    monkeypatch.setattr(benchmark, "_paced_updates", lambda *a: order.append("workload") or (set(), {}, 1.0))
+    monkeypatch.setattr(benchmark, "_jmx_sample", lambda s, c: {})
+    monkeypatch.setattr(benchmark, "_wal_lsn", lambda c: "0/0")
+    monkeypatch.setattr(benchmark, "_wal_bytes", lambda c, b: 0)
+    settings = benchmark.run_namespace(Settings("source", 5432, "p_test", "cdc", tmp_path / "pw"), "b1")
+    return benchmark, settings, order, conn
+
+
+def test_benchmark_bootstraps_fresh_namespace_before_register(monkeypatch, tmp_path):
+    benchmark, settings, order, _ = fake_benchmark(monkeypatch, tmp_path)
+    config = BenchmarkConfig("recovery", rates=(10,), warmup_s=0, duration_s=1)
+    benchmark.run_benchmark(settings, config, tmp_path / "out", None)
+    assert order.index("bootstrap") < order.index("register") < order.index("workload")
+    assert (tmp_path / "out" / "measuring").exists()
+
+
+def test_benchmark_refuses_existing_namespace_before_bootstrap(monkeypatch, tmp_path):
+    benchmark, settings, order, _ = fake_benchmark(monkeypatch, tmp_path, existing={"name": "x"})
+    with pytest.raises(CdcError, match="namespace"):
+        benchmark.run_benchmark(settings, BenchmarkConfig("stream"), tmp_path / "out", None)
+    assert "bootstrap" not in order and "delete-connector" not in order
+
+
+def test_cleanup_continues_after_connect_failure_and_deletes_by_run(tmp_path):
+    from tohaku_cdc import benchmark
+    from tohaku_cdc.settings import Settings
+    settings = benchmark.run_namespace(Settings("source", 5432, "p_test", "cdc", tmp_path / "pw"), "b1")
+    conn = FakeConn()
+
+    class DownApi:
+        def _request(self, *args, **kwargs):
+            raise CdcError("DEPENDENCY", "Connect API unavailable")
+    with pytest.raises(CdcError, match="Connect"):
+        benchmark._cleanup(conn, DownApi(), settings)
+    deletes = [c for c in conn.calls if c.startswith("DELETE")]
+    assert len(deletes) == 2 and all("merchant_id=%s" in c and "ANY" not in c for c in deletes)
+    assert any("DROP PUBLICATION" in c for c in conn.calls)
+
+
+def marker_docker(fakebin):
+    # Fake docker that creates the measuring marker like a recovery benchmark would.
+    (fakebin / "docker").write_text("""#!/bin/sh
+printf '%s\\n' "$*" >> "$TEST_DOCKER_LOG"
+case "$*" in *"--mode recovery"*)
+  host=$(printf '%s\\n' "$@" | sed -n 's#^\\(.*\\):/evidence$#\\1#p' | head -1)
+  name=$(printf '%s\\n' "$@" | sed -n 's#^/evidence/##p' | head -1)
+  mkdir -p "$host/$name" && touch "$host/$name/measuring" ;;
+esac
+""")
+
+
+def test_benchmark_outage_waits_for_measuring_marker(tmp_path):
+    import subprocess
+    from test_recovery import fake_stack
+    wrapper, env, log = fake_stack(tmp_path)
+    benchmark = wrapper.parent / "benchmark.sh"
+    benchmark.write_text((Path(__file__).parents[2] / "scripts/benchmark.sh").read_text())
+    env.update(TOHAKU_BENCH_RATES="10", TOHAKU_BENCH_OUTAGE_LEAD_S="0", TOHAKU_BENCH_OUTAGE_S="0",
+               TOHAKU_BENCH_MARKER_TIMEOUT_S="2")
+    result = subprocess.run(["bash", str(benchmark)], env=env, capture_output=True, text=True)
+    assert result.returncode == 3 and "measuring" in result.stderr
+    assert not any(line.endswith("stop connect") for line in log.read_text().splitlines())

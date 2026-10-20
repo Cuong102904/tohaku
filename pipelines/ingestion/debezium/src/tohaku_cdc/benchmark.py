@@ -20,6 +20,7 @@ from prometheus_client.parser import text_string_to_metric_families
 from psycopg import sql
 from .connect_api import ConnectClient
 from confluent_kafka.admin import AdminClient, NewTopic
+from .bootstrap import bootstrap_source
 from .connector import output_topics, register, render_connector
 from .events import consumer_config, decode_event
 from .settings import CdcError, Settings, assert_test_target
@@ -193,21 +194,33 @@ def _paced_updates(conn, ids: list[str], merchant: str, rate: int, duration_s: f
     return expected, commits, (len(expected) / elapsed if elapsed > 0 else None)
 
 
-def _cleanup(conn, api: ConnectClient, settings: Settings, ids: list[str]):
+def _cleanup(conn, api: ConnectClient, settings: Settings):
+    """Release everything the run owns; each step runs even if an earlier one failed."""
     merchant = settings.test_run_id + "_m"
-    api._request("DELETE", "/connectors/" + settings.connector_name)
-    for start in range(0, len(ids), 500):
-        batch = ids[start:start + 500]
-        with conn.transaction():
-            conn.execute("DELETE FROM public.payment_attempt WHERE merchant_id=%s AND attempt_id = ANY(%s)", (merchant, batch))
-            conn.execute("DELETE FROM public.payment_intent WHERE merchant_id=%s AND payment_id = ANY(%s)", (merchant, batch))
-    deadline = time.monotonic() + 30
-    while conn.execute("SELECT 1 FROM pg_replication_slots WHERE slot_name=%s AND active", (settings.slot_name,)).fetchone():
-        if time.monotonic() >= deadline:
-            raise CdcError("TIMEOUT", "Benchmark slot remains active; retained for investigation")
-        time.sleep(.2)
-    conn.execute("SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name=%s", (settings.slot_name,))
-    conn.execute(sql.SQL("DROP PUBLICATION IF EXISTS {}").format(sql.Identifier(settings.publication_name)))
+    errors = []
+
+    def step(action):
+        try:
+            action()
+        except CdcError as error:
+            errors.append(error)
+
+    def wait_inactive():
+        deadline = time.monotonic() + 30
+        while conn.execute("SELECT 1 FROM pg_replication_slots WHERE slot_name=%s AND active", (settings.slot_name,)).fetchone():
+            if time.monotonic() >= deadline:
+                raise CdcError("TIMEOUT", "Benchmark slot remains active; retained for investigation")
+            time.sleep(.2)
+        conn.execute("SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name=%s", (settings.slot_name,))
+
+    step(lambda: api._request("DELETE", "/connectors/" + settings.connector_name))
+    # Delete by the run's merchant so rows of a partially failed insert are covered too.
+    step(lambda: conn.execute("DELETE FROM public.payment_attempt WHERE merchant_id=%s", (merchant,)))
+    step(lambda: conn.execute("DELETE FROM public.payment_intent WHERE merchant_id=%s", (merchant,)))
+    step(wait_inactive)
+    step(lambda: conn.execute(sql.SQL("DROP PUBLICATION IF EXISTS {}").format(sql.Identifier(settings.publication_name))))
+    if errors:
+        raise errors[0]
 
 
 def run_benchmark(settings: Settings, config: BenchmarkConfig, output: Path, policy) -> dict:
@@ -222,17 +235,24 @@ def run_benchmark(settings: Settings, config: BenchmarkConfig, output: Path, pol
                                        if k.startswith(("snapshot.", "max.", "poll.", "exactly"))}},
               "environment": {"python": platform.python_version(), "machine": platform.machine(),
                               "cpus": os.cpu_count(), "topology": "single host, one partition, RF 1"}}
-    ids = []
+    output = Path(output)
     with connect_source(settings, admin=True, autocommit=True) as conn, httpx.Client(timeout=10) as client:
         api = ConnectClient(settings.connect_url, client)
-        # Auto-create is off; the run namespace needs every connector output topic.
-        admin = AdminClient({"bootstrap.servers": settings.kafka_bootstrap})
-        new = [NewTopic(t, 1, 1, config={"cleanup.policy": "delete", "retention.ms": "604800000"})
-               for t in output_topics(settings.topic_prefix)]
-        for future in admin.create_topics(new, request_timeout=15).values():
-            future.result(20)
+        # Never adopt (or later clean up) resources this run did not create.
+        if api.get_config(settings.connector_name) is not None or conn.execute(
+                "SELECT 1 FROM pg_replication_slots WHERE slot_name=%s UNION ALL SELECT 1 FROM pg_publication WHERE pubname=%s",
+                (settings.slot_name, settings.publication_name)).fetchone():
+            raise CdcError("OWNERSHIP", "Benchmark namespace already exists")
         collector = _Collector(settings, topics)
         try:
+            # Auto-create is off; the run namespace needs every connector output topic.
+            admin = AdminClient({"bootstrap.servers": settings.kafka_bootstrap})
+            new = [NewTopic(t, 1, 1, config={"cleanup.policy": "delete", "retention.ms": "604800000"})
+                   for t in output_topics(settings.topic_prefix)]
+            for future in admin.create_topics(new, request_timeout=15).values():
+                future.result(20)
+            if not bootstrap_source(settings, policy).ok:
+                raise CdcError("CONFIG", "Source bootstrap preflight failed")
             if config.mode == "snapshot":
                 ids = _insert_pairs(conn, run_id, config.snapshot_pairs)
                 collector.start()
@@ -256,6 +276,9 @@ def run_benchmark(settings: Settings, config: BenchmarkConfig, output: Path, pol
                     base = 10_000_000 * (level + 1)
                     _paced_updates(conn, ids, run_id + "_m", rate, config.warmup_s, base)
                     before_jmx, before_lsn, events_before = _jmx_sample(settings, client), _wal_lsn(conn), len(collector.events)
+                    # Marker for the wrapper: the measured window starts now (recovery outage sync).
+                    output.mkdir(parents=True, exist_ok=True)
+                    (output / "measuring").touch()
                     expected, commits, achieved = _paced_updates(conn, ids, run_id + "_m", rate, config.duration_s, base + 5_000_000)
                     last_commit = time.monotonic()
                     done = collector.wait_for(lambda es: match_changes(es, expected)[1] >= len(expected), config.catchup_timeout_s)
@@ -272,6 +295,6 @@ def run_benchmark(settings: Settings, config: BenchmarkConfig, output: Path, pol
                         "wal_bytes": _wal_bytes(conn, before_lsn), "jmx_before": before_jmx, "jmx_after": _jmx_sample(settings, client)})
         finally:
             collector.stop_flag.set()
-            _cleanup(conn, api, settings, ids)
+            _cleanup(conn, api, settings)
     write_report(result, output)
     return result

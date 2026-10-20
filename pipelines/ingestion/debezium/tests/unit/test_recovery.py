@@ -142,3 +142,32 @@ def test_drain_keeps_events_received_before_timeout():
     context.events_until = events_until
     assert context.drain(lambda events: False, 0.05) is False
     assert [e.offset for e in context.events] == [1]
+
+
+@pytest.mark.parametrize("phase,fresh,consume,keep", [
+    ("prepare", True, True, True), ("write", False, False, True), ("assert-recovered", False, True, False)])
+def test_phase_plan_consumes_wherever_events_are_read(phase, fresh, consume, keep):
+    from recovery import phase_plan
+    assert phase_plan(phase) == {"fresh": fresh, "consume": consume, "keep_namespace": keep}
+
+
+def test_failed_phase_is_detected_from_test_report():
+    from types import SimpleNamespace
+    from recovery import run_failed
+    assert run_failed(SimpleNamespace(rep_call=SimpleNamespace(failed=True))) is True
+    assert run_failed(SimpleNamespace(rep_setup=SimpleNamespace(failed=False), rep_call=SimpleNamespace(failed=False))) is False
+    assert run_failed(SimpleNamespace()) is True  # no report means the test never completed
+
+
+def test_report_hook_is_registered_for_fixtures():
+    import conftest
+    assert hasattr(conftest, "pytest_runtest_makereport")
+
+
+def test_snapshot_reads_count_only_this_run():
+    from recovery import snapshot_reads
+    mine = lambda i, op="r": Event("t.public.payment_attempt", 0, i, {"attempt_id": f"r1_p{i}", "merchant_id": "r1_m"}, op, None, {}, {}, None, 0, False)
+    foreign = Event("t.public.payment_attempt", 0, 9, {"attempt_id": "x", "merchant_id": "other"}, "r", None, {}, {}, None, 0, False)
+    intent = Event("t.public.payment_intent", 0, 8, {"payment_id": "r1_p0", "merchant_id": "r1_m"}, "r", None, {}, {}, None, 0, False)
+    seen, reads = snapshot_reads([mine(0), mine(0), mine(1), mine(2, "c"), foreign, intent], "r1_m")
+    assert seen == {"r1_p0", "r1_p1"} and reads == 3

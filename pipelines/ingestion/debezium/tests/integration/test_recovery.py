@@ -9,7 +9,7 @@ from tohaku_cdc.bootstrap import bootstrap_source
 from tohaku_cdc.connector import register, render_connector
 from tohaku_cdc.settings import CdcError
 from tohaku_cdc.status import lsn_value, wait_ready
-from recovery import check_fault, read_evidence, read_timeline, recovery_report, write_evidence
+from recovery import check_fault, read_evidence, read_timeline, recovery_report, snapshot_reads, write_evidence
 
 # Amounts are a deterministic sequence so every committed change maps to one event.
 AMOUNTS = list(range(1001, 1101))
@@ -111,8 +111,9 @@ def test_interrupted_initial_snapshot_converges(phased, policy):
         assert stop_ns >= read_evidence(cdc.evidence_root, cdc.run_id, "scenario")["snapshot_running_ns"]
         wait_ready(cdc.settings, cdc.api)
         expected = {p for p, _ in cdc.owned}
+        merchant = cdc.run_id + "_m"
         seen, reads = set(), 0
-        # Count without retaining 100,000+ schema-bearing envelopes.
+        # Count only this run's READs, without retaining 100,000+ schema-bearing envelopes.
         deadline = time.monotonic() + 300
         while seen != expected and time.monotonic() < deadline:
             try:
@@ -121,10 +122,9 @@ def test_interrupted_initial_snapshot_converges(phased, policy):
                 if error.code != "TIMEOUT":
                     raise
                 continue
-            for event in batch:
-                if event.topic.endswith(".payment_attempt") and event.op == "r":
-                    seen.add(event.key["attempt_id"])
-                    reads += 1
+            keys, count = snapshot_reads(batch, merchant)
+            seen |= keys
+            reads += count
             cdc.events.clear()
         write_evidence(cdc.evidence_root, cdc.run_id, "report",
                        {"expected": len(expected), "seen": len(seen), "reads": reads})

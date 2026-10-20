@@ -228,3 +228,29 @@ tests:
             exp_annotations:
               summary: 'Slot s không tồn tại trong khi connector đã cấu hình'
               runbook: 'Không tạo lại slot tự động; kiểm tra bootstrap và lịch sử thao tác bên nguồn'
+
+  # Exporter reachable but source down: pg_up 0 and no slot series must not be silent.
+  - interval: 15s
+    input_series:
+      - series: 'pg_up{job="postgres"}'
+        values: '0x8'
+      - series: 'tohaku_connect_state{connector="tohaku-payments-cdc",task="connector",state="RUNNING"}'
+        values: '1x8'
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: CdcSourceUnreachable
+        exp_alerts: []
+      - eval_time: 75s
+        alertname: CdcSourceUnreachable
+        exp_alerts:
+          - exp_labels: {job: postgres, severity: critical}
+            exp_annotations:
+              summary: 'postgres-exporter không kết nối được nguồn trong 60 giây'
+              runbook: 'Kiểm tra network/DNS nguồn và role monitor; metric slot đang thiếu nên alert slot không đánh giá được'
+      - eval_time: 75s
+        alertname: CdcSlotMetricsAbsent
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: 'Không có metric slot nguồn trong khi connector đã cấu hình'
+              runbook: 'Kiểm tra postgres-exporter và query tohaku_pg_slot; thiếu metric thì không biết WAL/slot'

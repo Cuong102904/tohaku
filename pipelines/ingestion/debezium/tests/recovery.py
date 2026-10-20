@@ -58,3 +58,23 @@ def recovery_report(events, key: dict, expected_amounts: list[int], checkpoint_o
         "reads": sum(e.op == "r" for e in records),
         "received": len(records),
     }
+
+
+def phase_plan(phase: str) -> dict:
+    """What a fault phase needs: a new namespace, a Kafka consumer, and whether to keep it."""
+    return {"fresh": phase == "prepare", "consume": phase != "write", "keep_namespace": phase != "assert-recovered"}
+
+
+def run_failed(node) -> bool:
+    """Pytest resumes yield fixtures normally after a failed test; read the stored reports."""
+    reports = [getattr(node, name, None) for name in ("rep_setup", "rep_call")]
+    if reports[-1] is None:
+        return True
+    return any(report is not None and report.failed for report in reports)
+
+
+def snapshot_reads(events, merchant_id: str) -> tuple[set[str], int]:
+    """READs of this run's attempts only; other rows of the shared _test database are ignored."""
+    mine = [e for e in events if e.topic.endswith(".payment_attempt") and e.op == "r"
+            and e.key.get("merchant_id") == merchant_id]
+    return {e.key["attempt_id"] for e in mine}, len(mine)

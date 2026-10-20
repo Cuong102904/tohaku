@@ -36,6 +36,23 @@ groups:
           summary: 'Slot {{ $labels.slot }} không tồn tại trong khi connector đã cấu hình'
           runbook: 'Không tạo lại slot tự động; kiểm tra bootstrap và lịch sử thao tác bên nguồn'
 
+      # Exporter up but source unreachable: slot series vanish, so slot alerts go silent.
+      - alert: CdcSourceUnreachable
+        expr: pg_up == 0
+        for: 60s
+        labels: {severity: critical}
+        annotations:
+          summary: 'postgres-exporter không kết nối được nguồn trong 60 giây'
+          runbook: 'Kiểm tra network/DNS nguồn và role monitor; metric slot đang thiếu nên alert slot không đánh giá được'
+
+      - alert: CdcSlotMetricsAbsent
+        expr: absent(tohaku_pg_slot_present) and on() (max(tohaku_connect_state{task="connector"}) == 1)
+        for: 60s
+        labels: {severity: warning}
+        annotations:
+          summary: 'Không có metric slot nguồn trong khi connector đã cấu hình'
+          runbook: 'Kiểm tra postgres-exporter và query tohaku_pg_slot; thiếu metric thì không biết WAL/slot'
+
       - alert: CdcSlotWalLost
         expr: tohaku_pg_slot_lost == 1
         labels: {severity: critical}

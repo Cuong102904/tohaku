@@ -114,7 +114,7 @@ def exported_metric_names():
         names |= {rule["name"] for rule in yaml.safe_load((REPO / path).read_text())["rules"]}
     pg = yaml.safe_load(render_pg_queries("tohaku_payments_cdc"))["tohaku_pg_slot"]["metrics"]
     names |= {"tohaku_pg_slot_" + name for metric in pg for name, spec in metric.items() if spec["usage"] != "LABEL"}
-    return names | {"tohaku_connect_state", "tohaku_connect_status_scrape_success", "up", "pg_stat_database_numbackends"}
+    return names | {"tohaku_connect_state", "tohaku_connect_status_scrape_success", "up", "pg_up", "pg_stat_database_numbackends"}
 
 
 def test_metric_contract_is_exported():
@@ -159,7 +159,8 @@ def test_prometheus_scrapes_every_15s_and_never_holds_credentials():
 def test_alert_rules_use_only_exported_metrics():
     rules = yaml.safe_load((REPO / "infra/monitoring/prometheus/alerts.yml").read_text())["groups"][0]["rules"]
     assert {r["alert"] for r in rules} == {"CdcTargetDown", "CdcTaskFailed", "CdcStatusUnavailable", "CdcSlotMissing",
-                                          "CdcSlotWalLost", "CdcWalBudgetHigh", "CdcQueueHigh", "CdcSourceLagHigh"}
+                                          "CdcSlotWalLost", "CdcWalBudgetHigh", "CdcQueueHigh", "CdcSourceLagHigh",
+                                          "CdcSourceUnreachable", "CdcSlotMetricsAbsent"}
     used = set()
     for rule in rules:
         bare = re.sub(r"\b(by|on|without|ignoring)\s*\([^)]*\)", " ", rule["expr"])

@@ -103,7 +103,9 @@ connector chạy trên nguồn đã bàn giao, hiện **BLOCKED**.
 
 `infra/monitoring/prometheus/alerts.yml` (group `tohaku-cdc`), chỉ hiển thị trong
 Prometheus/Grafana, chưa route email/chat: `CdcTargetDown` và `CdcStatusUnavailable` (60 giây),
-`CdcTaskFailed` (60 giây), `CdcSlotMissing` (chỉ khi Connect đã có connector), `CdcSlotWalLost`
+`CdcTaskFailed` (60 giây), `CdcSlotMissing` (chỉ khi Connect đã có connector),
+`CdcSourceUnreachable` (`pg_up=0` trong 60 giây), `CdcSlotMetricsAbsent` (thiếu metric slot khi
+connector đã cấu hình), `CdcSlotWalLost`
 (ngay lập tức), `CdcWalBudgetHigh` (>70% trong 60 giây, cần `lsn_available=1` và budget > 0),
 `CdcQueueHigh` (>80% trong 60 giây), `CdcSourceLagHigh` (>30 giây trong 120 giây, chỉ khi
 streaming connected, không snapshot và có event). Kiểm ngưỡng offline:
@@ -114,7 +116,7 @@ docker run --rm --entrypoint promtool -v "$PWD/infra/monitoring/prometheus:/rule
 ```
 
 CDC-12 (`tests/integration/test_monitoring.py -m runtime`) chạy trên project
-`tohaku-cdc-test-*` có profile monitoring: target UP, 8 rule đã nạp, dashboard provision;
+`tohaku-cdc-test-*` có profile monitoring: target UP, 10 rule đã nạp, dashboard provision;
 dừng `connect-status-exporter` thì `CdcTargetDown` fire và `up` về 0; dừng cả profile thì
 Connect vẫn phục vụ. Case task FAILED trên nguồn thật cần handoff (BLOCKED).
 
@@ -149,7 +151,8 @@ DB `_test`) rồi chạy trong `cdc-tools`:
   Báo tốc độ đạt được, expected/received/missing/duplicate, p50/p95 (nearest-rank), byte/event,
   WAL tăng, queue/heap trước-sau.
 - `recovery`: mỗi mức chạy riêng 40 giây workload, wrapper dừng `connect` 10 giây giữa chừng và
-  đo catch-up.
+  đo catch-up. Wrapper chỉ dừng Connect sau khi benchmark ghi marker `measuring` (bắt đầu cửa sổ
+  đo); không thấy marker thì thoát mã 3 và không inject lỗi.
 
 Độ trễ = `source.ts_us` (thời điểm commit do Debezium ghi) → lúc consumer nhận, gồm cả thời gian
 consumer đọc; không dùng `created_at`/`modified_at`. Giá trị âm là lỗi đồng hồ, được đếm riêng,
@@ -169,6 +172,12 @@ nên chưa có report số liệu.
 - Identity `(table, PK, LSN)` mới được ghi nhận, **chưa** dùng để dedupe; consumer phải chịu được
   record lặp (at-least-once khi recovery).
 - Một máy, một broker, RF 1: không phải cấu hình HA production.
+- Connector bật `exactly.once.support=required`. Broker ngừng lâu hơn timeout transaction của producer
+  (mặc định 60 giây) có thể làm task FAILED thay vì tự bắt kịp; khi đó operator restart task qua
+  `POST /connectors/<name>/tasks/0/restart`, không reset slot/offset. CDC-07 sẽ xác nhận hành vi thật
+  trên nguồn bàn giao; nếu task FAILED, kết quả và runbook phải ghi đúng như vậy.
+- CDC-14 cần bên nguồn đặt cả `max_slot_wal_keep_size` và `max_wal_size` nhỏ (hoặc chạy CHECKPOINT):
+  slot chỉ chuyển `wal_status=lost` tại checkpoint.
 
 ## Trạng thái nghiệm thu
 
