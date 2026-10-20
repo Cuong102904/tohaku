@@ -19,9 +19,9 @@ def test_missing_metrics_never_ready(tmp_path):
 def test_wait_ready_uses_fixed_target_and_all_signals(tmp_path,monkeypatch):
     from tohaku_cdc import status
     settings=Settings("source",5432,"p_test","cdc",tmp_path/"secret")
-    monkeypatch.setattr(status,"_source_progress",lambda s:{"target":"0/10"})
+    monkeypatch.setattr(status,"_source_progress",lambda s,**kw:{"target":"0/10"})
     calls=[]
-    def read(s,api,target):
+    def read(s,api,target,**kw):
         calls.append(target)
         return ConnectorStatus("RUNNING",("RUNNING",),False,True,0,True,None)
     monkeypatch.setattr(status,"_read_status",read)
@@ -41,3 +41,63 @@ def test_live_metrics_and_slot_progress(tmp_path,monkeypatch):
     monkeypatch.setattr(status,"_source_progress",lambda s:{"target":"0/10","confirmed":"0/10","active":True})
     result=read_status(settings,api)
     assert result.reason is None and result.caught_up is True and result.source_lag_ms==200
+
+
+def test_wait_deadline_includes_initial_source_query(tmp_path,monkeypatch):
+    from tohaku_cdc import status
+    clock=[0.0]
+    monkeypatch.setattr(status.time,"monotonic",lambda:clock[0])
+    def source(settings,*,deadline=None):
+        assert deadline==1
+        clock[0]=1.01
+        return {"target":"0/10"}
+    monkeypatch.setattr(status,"_source_progress",source)
+    with pytest.raises(CdcError) as error:
+        wait_ready(Settings("source",5432,"p_test","cdc",tmp_path/"secret"),None,1)
+    assert error.value.code=="TIMEOUT"
+
+def test_wait_passes_remaining_budget_to_dependencies(tmp_path,monkeypatch):
+    from tohaku_cdc import status
+    clock=[0.0]
+    monkeypatch.setattr(status.time,"monotonic",lambda:clock[0])
+    budgets=[]
+    def source(settings,*,deadline=None):
+        budgets.append(deadline-clock[0]);clock[0]+=.2
+        return {"target":"0/10"}
+    monkeypatch.setattr(status,"_source_progress",source)
+    def handler(request):
+        budget=request.extensions["timeout"]["read"]
+        budgets.append(budget)
+        assert budget<=1-clock[0]
+        clock[0]+=.4
+        if request.url.port==9404: raise httpx.ReadTimeout("test")
+        return httpx.Response(200,json={"connector":{"state":"RUNNING"},"tasks":[{"state":"RUNNING"}]})
+    api=ConnectClient("http://connect:8083",httpx.Client(transport=httpx.MockTransport(handler)))
+    with pytest.raises(CdcError) as error:
+        wait_ready(Settings("source",5432,"p_test","cdc",tmp_path/"secret"),api,1)
+    assert error.value.code=="TIMEOUT"
+    assert budgets==pytest.approx([1,.8,.4])
+
+
+def test_source_stalled_query_closes_before_cancelling(tmp_path,monkeypatch):
+    from tohaku_cdc import status
+    import asyncio
+    import time
+    closed=[]
+    class Connection:
+        async def execute(self,*args):
+            try: await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                assert closed
+                raise
+        async def close(self): closed.append(True)
+    async def connect(**kwargs): return Connection()
+    secret=tmp_path/"secret";secret.write_text("test")
+    monkeypatch.setattr(status.psycopg.AsyncConnection,"connect",connect)
+    settings=Settings("source",5432,"p_test","cdc",secret)
+    start=time.monotonic()
+    with pytest.raises(CdcError) as error:
+        status._source_progress(settings,deadline=start+.05)
+    assert error.value.code=="TIMEOUT"
+    assert time.monotonic()-start<.5
+    assert closed

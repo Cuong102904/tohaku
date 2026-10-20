@@ -41,3 +41,8 @@ def test_failed_status_does_not_leak_trace():
     assert status.caught_up is None
     assert status.reason
     assert "canary" not in repr(status)
+
+def test_null_validation_value_is_sanitized():
+    api=ConnectClient("http://connect",httpx.Client(transport=httpx.MockTransport(lambda r:httpx.Response(200,json={"configs":[{"value":None}]}))))
+    with pytest.raises(CdcError,match="Invalid Connect validation response"):
+        api.validate({"connector.class":"plugin"})
