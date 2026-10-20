@@ -43,7 +43,7 @@ Kết quả là một báo cáo nghiệm thu, đủ để người dùng quyết
 
 - Theo `CLAUDE.md`: comment/code tiếng Anh, tài liệu tiếng Việt; commit không thêm dòng attribution AI; không dữ liệu thẻ/cá nhân thật.
 - Ràng buộc của CDC lát 2 vẫn giữ: secrets nằm trong `.secrets/` ngoài Git; không push khi chưa được yêu cầu; project Compose của stack test là `tohaku-cdc-test-*`; không truncate/drop DB; chỉ dọn tài nguyên mình sở hữu.
-- **Sau khi slot CDC đầu tiên được tạo trên `oltp_test`, không được TRUNCATE `oltp_test`** (Debezium mặc định bỏ qua TRUNCATE nên Kafka lệch im lặng). `backfill --truncate` trên DB này bị cấm từ thời điểm đó.
+- **Sau khi slot CDC đầu tiên được tạo trên `oltp_test`, không được TRUNCATE `oltp_test`** (Debezium mặc định bỏ qua TRUNCATE nên Kafka lệch im lặng). `backfill --truncate` trên DB này bị cấm từ thời điểm đó. Ngoại lệ duy nhất là đường reset ở mục 4: nó xóa slot trước rồi mới truncate.
 - Test tích hợp của simulator xóa sạch DB mà chúng trỏ tới, nên từ nay chạy với `TOHAKU_TEST_OLTP_DSN=…/sim_test`. `simulator/README.md` cập nhật theo.
 - Đổi `oltp_test` → `oltp` về sau chỉ được đòi hỏi: đổi `TOHAKU_SOURCE_DATABASE`, file handoff và tên tài nguyên CDC. Không được có giá trị `oltp_test` viết cứng trong code.
 
@@ -60,6 +60,16 @@ Thứ tự này là bắt buộc. Mỗi bước kiểm được và chạy lại
 7. `tohaku-cdc preflight --phase prepare` → `bootstrap` → `preflight --phase ready`. Bootstrap tạo role runtime, schema `cdc` + `cdc.heartbeat`, `REPLICA IDENTITY FULL` trên hai bảng, publication, slot. Đây là toàn bộ thay đổi schema trên nguồn; schema Hyperswitch không đổi.
 
 Bước 1–6 gom thành một script hoặc runbook chạy lại được (lựa chọn của builder). Script không được tạo/xóa dữ liệu nghiệp vụ.
+
+**Đường reset** (người dùng đã duyệt; chỉ cho `oltp_test` trong giai đoạn test). Khi một lần chạy hỏng và phải sinh lại dữ liệu, đây là cách duy nhất được phép:
+
+1. Xóa connector chính.
+2. Xóa slot, publication và các topic chính do CDC tạo, xác định theo tên trong `.env`.
+3. Kiểm không còn slot nào trên `oltp_test`.
+4. TRUNCATE hai bảng của `oltp_test`.
+5. Chạy lại từ bước 7, rồi tới pha A.
+
+Reset là một lệnh/script riêng: in ra những gì sẽ xóa, đòi xác nhận rõ ràng, chỉ chạy trên DB tên `oltp_test` (từ chối `oltp`), và ghi vào timeline. Không được gọi nó từ test hay từ chế độ resume.
 
 ## 5. Đổ dữ liệu theo hai pha
 
