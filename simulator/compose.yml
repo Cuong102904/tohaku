@@ -5,6 +5,11 @@ name: tohaku-psp
 services:
   oltp:
     image: postgres:17.11
+    # oltp_test is the CDC source: logical decoding on. 8 slots/senders = the main CDC slot plus
+    # the temporary slots of test suites run one after another, with room to spare. The WAL a
+    # slot may hold is capped at 1GB so a stuck connector cannot fill the disk.
+    command: ["postgres", "-c", "wal_level=logical", "-c", "max_replication_slots=8",
+              "-c", "max_wal_senders=8", "-c", "max_slot_wal_keep_size=1GB"]
     environment:
       POSTGRES_USER: tohaku
       POSTGRES_PASSWORD: tohaku

@@ -21,3 +21,21 @@ Không cấp REPLICATION, superuser hay SELECT bảng nghiệp vụ. Password đ
 (`TOHAKU_MONITOR_PASSWORD_FILE`), khác file của runtime role. postgres_exporter chỉ chạy
 query slot cố định trong `infra/monitoring/prometheus/postgres-queries.yml` cùng collector
 mặc định (có `pg_stat_database_numbackends`), không đọc bảng ứng dụng hay query text.
+
+## Nguồn local từ simulator
+
+Khi chưa có nguồn thật, CDC dùng DB `oltp_test` trong container của simulator
+(`simulator/compose.yml`, project `tohaku-psp`, network `tohaku-psp_default`). Container này bật
+`wal_level=logical`, `max_replication_slots=8`, `max_wal_senders=8`,
+`max_slot_wal_keep_size=1GB`. Chuẩn bị một lần:
+
+```bash
+docker compose -f simulator/compose.yml up -d --wait oltp
+simulator/scripts/prepare_cdc_source.sh
+```
+
+Script tạo secret ngẫu nhiên trong `.secrets/` (quyền `600`), role `tohaku_cdc_monitor`,
+`.secrets/source-handoff.json` và `.env` (nếu `.env` đã có mà khóa nguồn khác thì script in diff và
+dừng). Script không chạy `TRUNCATE`, `DROP` hay `ALTER SYSTEM`. Role runtime, publication và slot
+vẫn do `tohaku-cdc bootstrap` tạo. Sau khi slot tồn tại thì không truncate `oltp_test`; muốn làm lại
+từ đầu dùng `tohaku-cdc reset`.
