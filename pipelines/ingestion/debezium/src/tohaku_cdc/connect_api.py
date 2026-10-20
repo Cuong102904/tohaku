@@ -5,6 +5,8 @@ from urllib.parse import quote
 import httpx
 from .settings import CdcError, ConnectorStatus
 
+REBALANCE_RETRY_SECONDS=30.0
+
 def remaining_time(deadline, maximum=10):
     remaining=maximum if deadline is None else min(maximum,deadline-time.monotonic())
     if remaining<=0: raise CdcError("TIMEOUT","Connector readiness deadline exceeded")
@@ -17,7 +19,7 @@ class ConnectClient:
         self.async_transport=async_transport
 
     def _request(self, method, path, *, deadline=None, **kwargs):
-        deadline=min(deadline,time.monotonic()+30) if deadline is not None else time.monotonic()+30
+        deadline=min(deadline,time.monotonic()+REBALANCE_RETRY_SECONDS) if deadline is not None else time.monotonic()+REBALANCE_RETRY_SECONDS
         while True:
             try:
                 response=self.client.request(method,self.base_url+path,timeout=remaining_time(deadline),**kwargs)
@@ -58,17 +60,28 @@ class ConnectClient:
         if not response.is_success: raise CdcError("DEPENDENCY","Connect configuration update failed")
 
     async def _get_live(self,url,deadline):
-        # HTTPX timeouts measure phase inactivity. This outer async timeout
-        # cancels the response socket even when bytes keep trickling in.
+        # HTTPX timeouts measure phase inactivity. The outer timeout cancels
+        # trickling bodies; rebalance retries have their own shorter deadline.
+        retry_deadline=min(deadline,time.monotonic()+REBALANCE_RETRY_SECONDS)
+        rebalancing=False
         try:
             async with asyncio.timeout(remaining_time(deadline,float("inf"))):
                 async with httpx.AsyncClient(transport=self.async_transport) as client:
-                    while True:
-                        response=await client.get(url,timeout=remaining_time(deadline))
-                        if response.status_code!=409: return response
-                        await asyncio.sleep(min(.5,remaining_time(deadline)))
+                    response=await client.get(url,timeout=remaining_time(deadline))
+                    if response.status_code!=409: return response
+                    rebalancing=True
+                    budget=retry_deadline-time.monotonic()
+                    if budget<=0:
+                        raise CdcError("TIMEOUT","Connect rebalance retry deadline exceeded")
+                    async with asyncio.timeout(budget):
+                        while True:
+                            await asyncio.sleep(min(.5,remaining_time(retry_deadline)))
+                            response=await client.get(url,timeout=remaining_time(retry_deadline))
+                            if response.status_code!=409: return response
         except TimeoutError:
-            raise CdcError("TIMEOUT","Connector readiness deadline exceeded") from None
+            message=("Connect rebalance retry deadline exceeded" if rebalancing and retry_deadline<deadline
+                     else "Connector readiness deadline exceeded")
+            raise CdcError("TIMEOUT",message) from None
         except httpx.HTTPError:
             remaining_time(deadline)
             raise CdcError("DEPENDENCY","Connect live endpoint unavailable") from None

@@ -46,3 +46,20 @@ def test_null_validation_value_is_sanitized():
     api=ConnectClient("http://connect",httpx.Client(transport=httpx.MockTransport(lambda r:httpx.Response(200,json={"configs":[{"value":None}]}))))
     with pytest.raises(CdcError,match="Invalid Connect validation response"):
         api.validate({"connector.class":"plugin"})
+
+
+def test_async_status_rebalance_has_separate_retry_cap(monkeypatch):
+    from tohaku_cdc import connect_api
+    import time
+    monkeypatch.setattr(connect_api,"REBALANCE_RETRY_SECONDS",.04)
+    calls=[]
+    async def handler(request):
+        calls.append(request)
+        return httpx.Response(409)
+    api=ConnectClient("http://connect",httpx.Client(),async_transport=httpx.MockTransport(handler))
+    start=time.monotonic()
+    with pytest.raises(CdcError,match="rebalance retry deadline") as error:
+        api.get_status("x",deadline=start+300)
+    assert error.value.code=="TIMEOUT"
+    assert time.monotonic()-start<.5
+    assert calls
