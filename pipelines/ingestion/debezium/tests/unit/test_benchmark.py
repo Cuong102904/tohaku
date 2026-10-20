@@ -245,3 +245,18 @@ def test_benchmark_outage_waits_for_measuring_marker(tmp_path):
     result = subprocess.run(["bash", str(benchmark)], env=env, capture_output=True, text=True)
     assert result.returncode == 3 and "measuring" in result.stderr
     assert not any(line.endswith("stop connect") for line in log.read_text().splitlines())
+
+
+def test_collector_keeps_only_measured_fields():
+    # Schema-bearing envelopes of a 20,000-row snapshot exceed the 512m tools limit when retained.
+    from tohaku_cdc.benchmark import _slim
+    from tohaku_cdc.settings import Event
+    after = {"attempt_id": "a", "amount": 5, "merchant_id": "m", "connector_metadata": "x" * 1000}
+    event = Event("t", 0, 1, {"merchant_id": "m"}, "u", {"amount": 4}, after,
+                  {"ts_us": 7, "ts_ms": 0, "lsn": 9, "db": "x"}, {"id": "1:2"}, 11, False,
+                  {"schema": {}, "payload": {}}, {"schema": {}, "payload": {}})
+    slim = _slim(event)
+    assert slim.raw_key is None and slim.raw_value is None and slim.before is None
+    assert slim.after == {"attempt_id": "a", "amount": 5}
+    assert slim.source == {"ts_us": 7, "ts_ms": 0}
+    assert (slim.op, slim.key, slim.observed_ns) == ("u", {"merchant_id": "m"}, 11)

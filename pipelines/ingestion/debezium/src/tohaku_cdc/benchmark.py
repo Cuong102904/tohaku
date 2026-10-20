@@ -111,6 +111,13 @@ def run_namespace(settings: Settings, run_id: str) -> Settings:
                    topic_prefix="tohaku.oltp." + run_id)
 
 
+def _slim(event):
+    """Keep only what the benchmark measures; full envelopes of a snapshot exhaust the tools memory limit."""
+    after = {k: event.after[k] for k in ("attempt_id", "amount") if k in event.after} if event.after else None
+    source = {k: event.source[k] for k in ("ts_us", "ts_ms") if k in event.source}
+    return replace(event, before=None, after=after, source=source, transaction=None, raw_key=None, raw_value=None)
+
+
 class _Collector(threading.Thread):
     """Concurrent consumer keeping only decoded events and their value sizes."""
 
@@ -127,8 +134,8 @@ class _Collector(threading.Thread):
                 if message is None or message.error():
                     continue
                 self.bytes += len(message.value() or b"")
-                self.events.append(decode_event(message.topic(), message.partition(), message.offset(),
-                                                message.key(), message.value(), time.time_ns()))
+                self.events.append(_slim(decode_event(message.topic(), message.partition(), message.offset(),
+                                                      message.key(), message.value(), time.time_ns())))
         except CdcError as error:
             self.error = error
         finally:
