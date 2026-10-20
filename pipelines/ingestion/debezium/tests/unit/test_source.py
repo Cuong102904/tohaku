@@ -133,3 +133,13 @@ def test_prepare_before_bootstrap_has_no_heartbeat_table():
         columns=POLICY.tables,keys={**POLICY.keys,"cdc.heartbeat":()})
     assert evaluate_source(state,policy,phase="prepare").ok
     assert not evaluate_source(state,policy,phase="ready").ok
+
+
+def test_ready_runtime_role_cannot_read_plugin_setting_but_slot_proves_pgoutput():
+    # output_plugin_libraries is superuser-only: a NOSUPERUSER runtime role sees no value.
+    state=valid();state["plugins"]=None
+    assert evaluate_source(state,POLICY,phase="ready").ok
+    state.update(slot=False)
+    assert any(c.code=="PGOUTPUT" and not c.ok for c in evaluate_source(state,POLICY,phase="ready").checks)
+    state=valid();state.update(plugins=None,publication=False,slot=False,heartbeat=False,privileges=False,identities={})
+    assert any(c.code=="PGOUTPUT" and not c.ok for c in evaluate_source(state,POLICY,phase="prepare").checks)

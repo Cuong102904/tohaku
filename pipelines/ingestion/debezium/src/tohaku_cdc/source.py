@@ -55,7 +55,11 @@ def evaluate_source(state: dict, policy: ColumnPolicy, *, phase: Literal["prepar
     check("ENCODING",state["encoding"]=="UTF8","Database encoding must be UTF8")
     check("PRIMARY",not state["recovery"],"Source must be primary")
     check("WAL_LEVEL",state["wal_level"]=="logical","wal_level must be logical")
-    check("PGOUTPUT","pgoutput" in [p.strip() for p in state["plugins"].split(",")],"pgoutput must be allowed")
+    if state["plugins"] is None and phase=="ready":
+        # The runtime role cannot read the setting; an existing pgoutput slot proves it is allowed.
+        check("PGOUTPUT",state["slot"] and state["slot_compatible"],"pgoutput must be allowed")
+    else:
+        check("PGOUTPUT","pgoutput" in [p.strip() for p in (state["plugins"] or "").split(",")],"pgoutput must be allowed")
     check("WAL_BUDGET",state["wal_budget"] not in {"-1","0"},"Slot WAL budget must be finite and positive")
     check("PRIMARY_KEY",state["keys"]==policy.keys,"Primary keys must match reviewed policy")
     check("SLOT_OWNERSHIP",state["slot_compatible"] and (not state.get("slot_active",False) or state.get("active_slot_owned",False)),"Existing slot must match the source and have a verified consumer")
@@ -78,13 +82,14 @@ def inspect_connection(conn, settings, policy, *, phase):
         cur.execute("""SELECT current_setting('server_version_num')::int AS version,
             current_setting('server_encoding') AS encoding, pg_is_in_recovery() AS recovery,
             current_setting('wal_level') AS wal_level,
-            current_setting('output_plugin_libraries', true) AS plugins,
+            (SELECT setting FROM pg_settings WHERE name='output_plugin_libraries') AS plugins,
             current_setting('max_replication_slots')::int AS slots,
             current_setting('max_wal_senders')::int AS senders,
             current_setting('max_slot_wal_keep_size') AS wal_budget,
             (SELECT count(*) FROM pg_replication_slots) AS slot_count,
             (SELECT count(*) FROM pg_stat_replication) AS sender_count""")
-        state=dict(cur.fetchone());state["plugins"]=state["plugins"] or ""
+        # NULL when the role cannot see this superuser-only setting (the NOSUPERUSER runtime role).
+        state=dict(cur.fetchone())
         # Do not require replication functions on a standby.
         cur.execute("SELECT pg_current_wal_lsn()::text AS lsn" if not state["recovery"] else "SELECT NULL::text AS lsn")
         state.update(cur.fetchone())
