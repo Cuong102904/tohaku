@@ -55,3 +55,65 @@ def test_bootstrap_rejects_schema_before_ddl(monkeypatch,tmp_path):
 def test_quote_identifiers_are_literal():
     from psycopg import sql
     assert sql.SQL("ALTER TABLE {} REPLICA IDENTITY FULL").format(sql.Identifier("public",'a";DROP TABLE x;--')).as_string()=='ALTER TABLE "public"."a"";DROP TABLE x;--" REPLICA IDENTITY FULL'
+
+@pytest.mark.parametrize("owned,slot,expected",[(True,True,True),(False,True,False),(False,False,False)])
+def test_full_senders_only_allow_verified_existing_consumer(owned,slot,expected):
+    state=valid();state.update(sender_count=4,slot=slot,active_slot_owned=owned)
+    report=source.evaluate_source(state,POLICY,phase="prepare")
+    assert next(c.ok for c in report.checks if c.code=="SENDER_CAPACITY")==expected
+
+class PublicationCursor:
+    def __init__(self,flags,rows):self.results=iter([flags,rows]);self.current=None
+    def execute(self,*args):self.current=next(self.results)
+    def fetchone(self):return self.current
+    def fetchall(self):return self.current
+
+@pytest.mark.parametrize("change",["insert","update","delete","filter","columns","compatible"])
+def test_publication_rejects_partial_capture(change):
+    flags=dict(pubinsert=True,pubupdate=True,pubdelete=True,pubtruncate=True,puballtables=False,schema_publication=False)
+    rows=[dict(name=t,filtered=False,column_list=False) for t in set(POLICY.tables)|{"cdc.heartbeat"}]
+    if change in {"insert","update","delete"}:flags["pub"+change]=False
+    elif change=="filter":rows[0]["filtered"]=True
+    elif change=="columns":rows[0]["column_list"]=True
+    assert source.publication_state(PublicationCursor(flags,rows),"pub",POLICY)==(True,change=="compatible")
+
+@pytest.mark.parametrize("missing",["SELECT","INSERT","UPDATE"])
+def test_each_heartbeat_privilege_is_required(missing):
+    class Cursor:
+        def execute(self,query,args):
+            assert "," not in args[-1]
+            self.ok=args[-1]!=missing
+        def fetchone(self):return {"ok":self.ok}
+    assert not source.table_privileges(Cursor(),"runtime","cdc.heartbeat",("SELECT","INSERT","UPDATE"))
+
+
+def test_bootstrap_emits_quoted_identifiers(monkeypatch,tmp_path):
+    from contextlib import nullcontext
+    from psycopg import sql
+    class Result:
+        def __init__(self,row=None):self.row=row
+        def fetchone(self):return self.row
+    class Connection:
+        def __init__(self):self.calls=[]
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+        def cursor(self):return nullcontext(object())
+        def transaction(self):return nullcontext()
+        def execute(self,query,args=None):
+            rendered=query.as_string() if isinstance(query,sql.Composable) else query
+            self.calls.append(rendered)
+            if "FROM pg_roles" in rendered:return Result(dict(rolcanlogin=True,rolreplication=True,rolsuper=False))
+            return Result()
+    conn=Connection()
+    table='public.a";DROP TABLE x;--'
+    policy=ColumnPolicy({table:POLICY.tables["public.payment_intent"]},{table:("id",)})
+    settings=Settings("source",5432,'db"name','cdc"user',tmp_path/"pw",publication_name='pub"name')
+    report=source.evaluate_source(valid(),POLICY,phase="prepare")
+    monkeypatch.setattr(bootstrap,"connect_source",lambda *a,**kw:conn)
+    monkeypatch.setattr(bootstrap,"inspect_connection",lambda *a,**kw:report)
+    monkeypatch.setattr(bootstrap,"inspect_source",lambda *a,**kw:report)
+    monkeypatch.setattr(bootstrap,"publication_state",lambda *a:(False,False))
+    assert bootstrap.bootstrap_source(settings,policy).ok
+    assert 'ALTER TABLE "public"."a"";DROP TABLE x;--" REPLICA IDENTITY FULL' in conn.calls
+    assert 'GRANT CONNECT ON DATABASE "db""name" TO "cdc""user"' in conn.calls
+    assert any(q.startswith('CREATE PUBLICATION "pub""name" FOR TABLE ') for q in conn.calls)

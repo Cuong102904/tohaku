@@ -13,6 +13,33 @@ def connect_source(settings: Settings, *, admin=False, autocommit=False):
         password=read_password(settings.admin_password_file if admin else settings.source_password_file),
         sslmode=settings.source_sslmode, connect_timeout=10, row_factory=dict_row, autocommit=autocommit)
 
+def publication_state(cur, name, policy):
+    """Require explicit tables with INSERT/UPDATE/DELETE and every column and row published."""
+    cur.execute("""SELECT p.pubinsert,p.pubupdate,p.pubdelete,p.puballtables,
+        EXISTS(SELECT 1 FROM pg_publication_namespace n WHERE n.pnpubid=p.oid) AS schema_publication
+        FROM pg_publication p WHERE p.pubname=%s""",(name,))
+    flags=cur.fetchone()
+    if not flags:
+        return False,False
+    cur.execute("""SELECT n.nspname || '.' || c.relname AS name,
+        r.prqual IS NOT NULL AS filtered,r.prattrs IS NOT NULL AS column_list
+        FROM pg_publication_rel r JOIN pg_publication p ON p.oid=r.prpubid
+        JOIN pg_class c ON c.oid=r.prrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+        WHERE p.pubname=%s""",(name,))
+    rows=cur.fetchall()
+    compatible=(all(flags[k] for k in ("pubinsert","pubupdate","pubdelete"))
+                and not flags["puballtables"] and not flags["schema_publication"]
+                and {r["name"] for r in rows}==set(policy.tables)|{"cdc.heartbeat"}
+                and all(not r["filtered"] and not r["column_list"] for r in rows))
+    return True,compatible
+
+def table_privileges(cur, user, table, privileges):
+    results=[]
+    for privilege in privileges:
+        cur.execute("SELECT has_table_privilege(%s,to_regclass(%s),%s) AS ok",(user,table,privilege))
+        results.append(bool(cur.fetchone()["ok"]))
+    return all(results)
+
 def evaluate_source(state: dict, policy: ColumnPolicy, *, phase: Literal["prepare", "ready"]) -> SourceReport:
     if phase not in {"prepare", "ready"}:
         raise CdcError("CONFIG", "Invalid preflight phase")
@@ -28,7 +55,9 @@ def evaluate_source(state: dict, policy: ColumnPolicy, *, phase: Literal["prepar
     check("PRIMARY_KEY",state["keys"]==policy.keys,"Primary keys must match reviewed policy")
     check("SLOT_OWNERSHIP",state["slot_compatible"],"Existing slot must use this database and pgoutput")
     check("SLOT_CAPACITY",state["slots"]>=4 and (state["slot"] or state["slot_count"]<state["slots"]),"At least four slots and free capacity required")
-    check("SENDER_CAPACITY",state["senders"]>=4 and state["sender_count"]<state["senders"],"At least four WAL senders and free capacity required")
+    check("SENDER_CAPACITY",state["senders"]>=4 and (state["sender_count"]<state["senders"] or (state["slot"] and state.get("active_slot_owned",False))),"At least four WAL senders and free capacity required")
+    if phase=="prepare" and state.get("publication_exists"):
+        check("PUBLICATION",state["publication"],"Existing publication must capture every row, column and INSERT/UPDATE/DELETE")
     if phase=="prepare" and state.get("heartbeat_exists"):
         check("HEARTBEAT",state["heartbeat"],"Existing heartbeat must match the technical contract")
     if phase=="ready":
@@ -73,8 +102,11 @@ def inspect_connection(conn, settings, policy, *, phase):
         cur.execute("SELECT database, plugin, slot_type, active FROM pg_replication_slots WHERE slot_name=%s",(settings.slot_name,))
         slot=cur.fetchone();state["slot"]=bool(slot)
         state["slot_compatible"]=not slot or (slot["database"]==settings.source_database and slot["plugin"]=="pgoutput" and slot["slot_type"]=="logical")
-        cur.execute("SELECT schemaname || '.' || tablename AS name FROM pg_publication_tables WHERE pubname=%s",(settings.publication_name,))
-        state["publication"]={r["name"] for r in cur.fetchall()}==set(policy.tables)|{"cdc.heartbeat"}
+        state["active_slot_owned"]=False
+        if slot and slot["active"]:
+            from .bootstrap import active_slot_owned
+            state["active_slot_owned"]=active_slot_owned(settings)
+        state["publication_exists"],state["publication"]=publication_state(cur,settings.publication_name,policy)
         cur.execute("""SELECT a.attname,format_type(a.atttypid,a.atttypmod) AS type,a.attnotnull
             FROM pg_attribute a WHERE a.attrelid=to_regclass('cdc.heartbeat') AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum""")
         heartbeat_rows=cur.fetchall()
@@ -94,8 +126,7 @@ def inspect_connection(conn, settings, policy, *, phase):
                 cur.execute("SELECT has_schema_privilege(%s,%s,'USAGE') AS ok",(settings.source_user,schema))
                 privileges &= cur.fetchone()["ok"]
             for table in set(policy.tables)|{"cdc.heartbeat"}:
-                cur.execute("SELECT has_table_privilege(%s,to_regclass(%s),%s) AS ok",(settings.source_user,table,"SELECT,INSERT,UPDATE" if table=="cdc.heartbeat" else "SELECT"))
-                privileges &= bool(cur.fetchone()["ok"])
+                privileges &= table_privileges(cur,settings.source_user,table,("SELECT","INSERT","UPDATE") if table=="cdc.heartbeat" else ("SELECT",))
         state["privileges"]=privileges
         return evaluate_source(state,policy,phase=phase)
 

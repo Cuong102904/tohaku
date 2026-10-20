@@ -3,7 +3,7 @@ import httpx
 import psycopg
 from psycopg import sql
 from .settings import CdcError, read_password
-from .source import connect_source, inspect_connection, inspect_source
+from .source import connect_source, inspect_connection, inspect_source, publication_state
 
 def active_slot_owned(settings) -> bool:
     """Only the configured running connector may already own an active slot."""
@@ -33,10 +33,10 @@ def bootstrap_source(settings, policy):
             if not report.ok:
                 return report
             expected=set(policy.tables)|{"cdc.heartbeat"}
-            rows=conn.execute("SELECT schemaname || '.' || tablename AS name FROM pg_publication_tables WHERE pubname=%s",(settings.publication_name,)).fetchall()
-            exists=conn.execute("SELECT 1 FROM pg_publication WHERE pubname=%s",(settings.publication_name,)).fetchone()
-            if exists and {r["name"] for r in rows}!=expected:
-                raise CdcError("OWNERSHIP","Existing publication has a different table list")
+            with conn.cursor() as cur:
+                exists,compatible=publication_state(cur,settings.publication_name,policy)
+            if exists and not compatible:
+                raise CdcError("OWNERSHIP","Existing publication does not capture every row, column and INSERT/UPDATE/DELETE")
             slot=conn.execute("SELECT active FROM pg_replication_slots WHERE slot_name=%s",(settings.slot_name,)).fetchone()
             if slot and slot["active"] and not active_slot_owned(settings):
                 raise CdcError("OWNERSHIP","Cannot verify the active slot consumer")
