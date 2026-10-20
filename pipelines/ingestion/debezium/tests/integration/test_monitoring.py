@@ -89,11 +89,19 @@ def test_failed_task_is_failed_in_status_and_metrics(cdc, policy):
     config = render_connector(cdc.settings, policy) | {"publication.name": cdc.settings.publication_name + "_absent"}
     cdc.api.put_config(cdc.settings.connector_name, config)
     deadline = time.monotonic() + 120
-    status = read_status(cdc.settings, cdc.api)
-    while "FAILED" not in status.task_states:
+
+    def current():
+        # /status answers 404 for a moment after PUT /config; that is "no task yet", not FAILED.
+        try:
+            return read_status(cdc.settings, cdc.api)
+        except CdcError:
+            return None
+
+    status = current()
+    while status is None or "FAILED" not in status.task_states:
         assert time.monotonic() < deadline, "Task did not fail on an unreachable source"
         time.sleep(1)
-        status = read_status(cdc.settings, cdc.api)
+        status = current()
     assert status.reason is not None and status.caught_up is not True
     with pytest.raises(CdcError):
         wait_ready(cdc.settings, cdc.api, 10)
