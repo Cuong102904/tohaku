@@ -1,9 +1,10 @@
 # Thiết kế lát 2 — CDC hai bảng và monitoring tùy chọn
 
 - **Ngày:** 2026-10-19
-- **Trạng thái:** Chờ người dùng duyệt bản spec; chưa cho phép triển khai code
+- **Trạng thái:** Người dùng yêu cầu chuyển sang writing-plans ngày 2026-10-20; implementation plan vẫn cần review trước khi triển khai code
 - **Branch thiết kế:** `feat/cdc-slice-2`
 - **Cập nhật phạm vi:** Người dùng xác nhận PostgreSQL/schema và bộ sinh dữ liệu đã được người khác triển khai trên máy khác; code chưa push về repo.
+- **Môi trường test đã chốt ngày 2026-10-20:** PostgreSQL, Kafka và Connect chạy cùng một máy. Chọn PostgreSQL 17.11 làm phiên bản mục tiêu theo plan nguồn và release chính thức; đối chiếu phiên bản thực tế khi bàn giao, không tự nâng cấp nguồn đang có dữ liệu.
 - **Đọc trước:** `docs/03-data-sources.md`, `docs/04-oltp-schema-reference.md`, `docs/05-fake-data-rules.md`, decisions `006`, `007`, spec và plan simulator lát 1.
 
 ## 1. Mục tiêu và phạm vi đã thống nhất
