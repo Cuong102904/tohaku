@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 
@@ -17,6 +17,31 @@ class ListSink:
 
     def flush(self):
         self.flushed += 1
+
+
+class MarkSink:
+    """Records writes and flushes in order, to check commit boundaries."""
+
+    def __init__(self):
+        self.marks = []
+
+    def write(self, event):
+        self.marks.append(("event", event))
+
+    def flush(self):
+        self.marks.append(("flush", None))
+
+    def batches(self):
+        out, cur = [], []
+        for kind, event in self.marks:
+            if kind == "flush":
+                if cur:
+                    out.append(cur)
+                cur = []
+            else:
+                cur.append(event)
+        assert not cur, "events written after the last flush"
+        return out
 
 
 def _run(cfg, start, end, **kwargs):
@@ -41,7 +66,7 @@ def test_events_are_ordered_and_inside_the_window(one_day):
     assert times == sorted(times)
     assert vn_datetime(date(2025, 10, 14)) <= times[0]
     assert times[-1] < vn_datetime(date(2025, 10, 15))
-    assert sink.flushed == 1
+    assert sink.flushed == 24
 
 
 def test_stats_count_orders(one_day):
@@ -96,3 +121,38 @@ def test_paths_and_demo_orders(cfg):
         first = min((t, pid) for t, pid, p in seen if p == path)
         assert demo["payment_id"] == first[1]
     assert stats.to_dict()["paths"] == stats.paths
+
+
+def test_flush_only_at_hour_boundaries(cfg):
+    sink = MarkSink()
+    run_backfill(cfg, SEED, date(2025, 10, 13), date(2025, 10, 14), sink)
+    batches = sink.batches()
+    assert len(batches) == 24
+    for i, batch in enumerate(batches):
+        lo = vn_datetime(date(2025, 10, 13), i)
+        hi = lo + timedelta(hours=1)
+        assert all(lo <= e.at < hi for e in batch)
+
+
+def test_resume_equals_continuous(cfg):
+    start, mid, end = date(2025, 10, 13), date(2025, 10, 15), date(2025, 10, 17)
+    full, _ = _run(cfg, start, end)
+    first, _ = _run(cfg, start, mid)
+    second, _ = _run(cfg, start, end, write_from=vn_datetime(mid))
+    assert first.events + second.events == full.events
+
+
+def test_resume_mid_day_equals_continuous(cfg):
+    start, end = date(2025, 10, 13), date(2025, 10, 15)
+    cut = vn_datetime(date(2025, 10, 14), 9)
+    full, _ = _run(cfg, start, end)
+    second, _ = _run(cfg, start, end, write_from=cut)
+    assert [e for e in full.events if e.at < cut] + second.events == full.events
+
+
+def test_on_event_sees_skipped_events(cfg):
+    seen = []
+    sink, _ = _run(cfg, date(2025, 10, 13), date(2025, 10, 14),
+                   write_from=vn_datetime(date(2025, 10, 13), 12), on_event=seen.append)
+    full, _ = _run(cfg, date(2025, 10, 13), date(2025, 10, 14))
+    assert seen == full.events and len(sink.events) < len(seen)

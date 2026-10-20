@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime, timedelta
 from typing import Protocol
 
 from tohaku_sim.behavior.arrivals import Arrival, sample_hour
@@ -85,7 +85,14 @@ def run_backfill(
     sink: Sink,
     on_day_done: Callable[[date], None] | None = None,
     on_order: Callable[[Arrival, OrderPlan, str], None] | None = None,
+    write_from: datetime | None = None,
+    on_event: Callable[[Event], None] | None = None,
 ) -> RunStats:
+    """Every simulated hour ends with sink.flush(), so each hour is one commit.
+
+    Events before ``write_from`` are generated but not written (resume after an
+    earlier run); ``on_event`` still sees every event inside the window.
+    """
     if not (cfg.window_start <= start < end_exclusive <= cfg.window_end_exclusive):
         raise ValueError(
             f"run window {start}..{end_exclusive} must be non-empty and inside "
@@ -94,13 +101,21 @@ def run_backfill(
     world = build_world(cfg, seed)
     queue = EventQueue()
     stats = RunStats()
+
+    def emit(event: Event) -> None:
+        if on_event is not None:
+            on_event(event)
+        if write_from is None or event.at >= write_from:
+            sink.write(event)
+
     for d in days(start, end_exclusive):
         for h in range(24):
-            arrivals, expected = sample_hour(cfg, world.merchants, world.hour_factors, seed, vn_datetime(d, h))
+            hour_start = vn_datetime(d, h)
+            arrivals, expected = sample_hour(cfg, world.merchants, world.hour_factors, seed, hour_start)
             stats.expected_orders += expected
             for arrival in arrivals:
                 for event in queue.pop_until(arrival.created_at):
-                    sink.write(event)
+                    emit(event)
                 rng = rng_for(seed, Domain.ORDER, arrival.hour_index, arrival.k)
                 plan = simulate_order(cfg, world.card_world, arrival, rng)
                 path = stats.add(plan, arrival)
@@ -108,10 +123,11 @@ def run_backfill(
                     on_order(arrival, plan, path)
                 for event in plan.events:
                     queue.push(event)
+            # Later arrivals start at or after hour_end, so this keeps the event order unchanged.
+            for event in queue.pop_before(hour_start + timedelta(hours=1)):
+                emit(event)
+            sink.flush()
         if on_day_done is not None:
             on_day_done(d)
-    # Events after the window end belong to the future: they are not written (slice 2 adds resume).
-    for event in queue.pop_before(vn_datetime(end_exclusive)):
-        sink.write(event)
-    sink.flush()
+    # Events after the window end stay in the queue: a later run with write_from writes them.
     return stats
