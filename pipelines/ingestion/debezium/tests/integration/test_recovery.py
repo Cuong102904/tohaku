@@ -108,7 +108,9 @@ def test_interrupted_initial_snapshot_converges(phased, policy):
         write_evidence(cdc.evidence_root, cdc.run_id, "scenario", {"snapshot_running_ns": time.time_ns()})
     elif cdc.phase == "assert-recovered":
         stop_ns, _ = check_fault(read_timeline(cdc.evidence_root, cdc.run_id), "connect", 0)
-        assert stop_ns >= read_evidence(cdc.evidence_root, cdc.run_id, "scenario")["snapshot_running_ns"]
+        running_ns = read_evidence(cdc.evidence_root, cdc.run_id, "scenario")["snapshot_running_ns"]
+        # 100,000 rows at fetch size 100 take ~50s, so a stop within 10s of SnapshotRunning interrupts it.
+        assert 0 <= stop_ns - running_ns < 10_000_000_000, "Connect was not stopped while the snapshot ran"
         wait_ready(cdc.settings, cdc.api)
         expected = {p for p, _ in cdc.owned}
         merchant = cdc.run_id + "_m"
@@ -129,8 +131,9 @@ def test_interrupted_initial_snapshot_converges(phased, policy):
         write_evidence(cdc.evidence_root, cdc.run_id, "report",
                        {"expected": len(expected), "seen": len(seen), "reads": reads})
         assert seen == expected, f"{len(expected - seen)} snapshot rows missing after retry"
-        # A completed snapshot cannot yield extra READs; repeats prove the interruption happened.
-        assert reads > len(expected), "Snapshot finished before interruption; fixture too fast"
+        # Exactly-once: the killed task's open transaction is aborted, so read_committed consumers
+        # may see no repeated READs at all; batches committed before the stop may repeat.
+        assert reads >= len(expected)
 
 
 def wait_snapshot_running(cdc):
