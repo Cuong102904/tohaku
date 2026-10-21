@@ -8,7 +8,15 @@ def test_connector_preserves_envelope(policy,tmp_path):
     assert c["snapshot.mode"]=="initial"
     assert c["slot.drop.on.stop"]=="false"
     assert c.get("transforms","")==""
-    assert c["value.converter.schemas.enable"]=="true"
+    for side in ("key","value"):
+        assert c[side+".converter"]=="io.apicurio.registry.utils.converter.AvroConverter"
+        prefix=side+".converter.apicurio.registry."
+        assert c[prefix+"url"]=="http://registry:8080/apis/registry/v3"
+        assert {k[len(prefix):]:v for k,v in c.items() if k.startswith(prefix)}=={
+            "url":"http://registry:8080/apis/registry/v3","auto-register":"true","find-latest":"true",
+            "as-confluent":"true","headers.enabled":"false","use-id":"contentId"}
+    assert c["schema.name.adjustment.mode"]=="avro"
+    assert not any(k.endswith("schemas.enable") for k in c)
 
 import pytest
 from tohaku_cdc.connector import register

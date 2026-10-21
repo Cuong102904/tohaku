@@ -47,9 +47,10 @@ PYCODE
 # Pin service DNS independently of endpoint values in .env.
 export TOHAKU_CONNECT_URL="http://${COMPOSE_PROJECT_NAME}-connect:8083"
 export TOHAKU_KAFKA_BOOTSTRAP=kafka:9092
+export TOHAKU_REGISTRY_URL="http://registry:8080"
 compose=(docker compose --project-directory "$root" -p "$COMPOSE_PROJECT_NAME"
   -f "$root/docker-compose.yml" -f "$root/infra/services/kafka-connect/source-network.compose.yml")
-if ! "${compose[@]}" up -d --build kafka connect >/dev/null 2>&1; then
+if ! "${compose[@]}" up -d --build kafka registry-db registry connect >/dev/null 2>&1; then
   echo "Test stack startup failed; inspect the isolated test project" >&2; exit 3
 fi
 # Verify Compose owns the internal network; the source network must be external.
@@ -68,14 +69,16 @@ fi
 wait_connect() {
   if ! "${compose[@]}" run --rm --build --entrypoint /app/.venv/bin/python \
     -e "TOHAKU_CONNECT_URL=$TOHAKU_CONNECT_URL" -e TOHAKU_KAFKA_BOOTSTRAP=kafka:9092 \
-    cdc-tools -c '
+    -e TOHAKU_REGISTRY_URL cdc-tools -c '
 import os, time, httpx, sys
 deadline = time.monotonic() + 120
 with httpx.Client(trust_env=False) as client:
     while time.monotonic() < deadline:
         try:
-            response = client.get(os.environ["TOHAKU_CONNECT_URL"]+"/connectors", timeout=min(3, max(.01, deadline-time.monotonic())))
-            if response.status_code == 200 and isinstance(response.json(), list):
+            wait = min(3, max(.01, deadline-time.monotonic()))
+            response = client.get(os.environ["TOHAKU_CONNECT_URL"]+"/connectors", timeout=wait)
+            registry = client.get(os.environ["TOHAKU_REGISTRY_URL"]+"/apis/registry/v3/system/info", timeout=wait)
+            if response.status_code == 200 and isinstance(response.json(), list) and registry.status_code == 200:
                 sys.exit(0)
         except (httpx.HTTPError, ValueError):
             pass
@@ -89,13 +92,13 @@ wait_connect
 tools_run=("${compose[@]}" run --rm
   -v "$TOHAKU_SOURCE_HANDOFF_FILE:$TOHAKU_SOURCE_HANDOFF_FILE:ro"
   -v "$TOHAKU_ADMIN_PASSWORD_FILE:$TOHAKU_ADMIN_PASSWORD_FILE:ro"
-  -e "TOHAKU_CONNECT_URL=$TOHAKU_CONNECT_URL" -e TOHAKU_KAFKA_BOOTSTRAP=kafka:9092
+  -e "TOHAKU_CONNECT_URL=$TOHAKU_CONNECT_URL" -e TOHAKU_KAFKA_BOOTSTRAP=kafka:9092 -e TOHAKU_REGISTRY_URL
   -e TOHAKU_SOURCE_HANDOFF_FILE -e TOHAKU_ADMIN_PASSWORD_FILE -e TOHAKU_ADMIN_USER
   -e TOHAKU_SOURCE_HOST -e TOHAKU_SOURCE_PORT -e TOHAKU_SOURCE_DATABASE -e TOHAKU_SOURCE_USER
   -e TOHAKU_SOURCE_PASSWORD_FILE -e TOHAKU_SOURCE_SSLMODE)
 pytest_run=("${tools_run[@]}" --entrypoint /app/.venv/bin/pytest)
 if [[ $mode == source ]]; then
-  exec "${pytest_run[@]}" cdc-tools /app/tests/integration -m source -q
+  exec "${pytest_run[@]}" cdc-tools /app/tests/integration -m source -q "${@:2}"
 fi
 
 # Fault and benchmark modes: each scenario owns a run namespace and keeps its evidence

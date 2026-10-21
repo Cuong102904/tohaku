@@ -27,8 +27,11 @@ secret admin-password tohaku
 secret source-password
 secret monitor-password
 secret grafana-admin-password
+secret registry-db-password
 printf 'password=%s\n' "$(cat "$SECRETS/source-password")" > "$SECRETS/connect.properties"
 chmod 600 "$SECRETS/connect.properties"
+printf 'apicurio.datasource.password=%s\n' "$(cat "$SECRETS/registry-db-password")" > "$SECRETS/registry.properties"
+chmod 600 "$SECRETS/registry.properties"
 
 if [ "$(psql_admin oltp -Atc "show wal_level")" != "logical" ]; then
   echo "wal_level is not logical: recreate the container with simulator/compose.yml first" >&2
@@ -65,6 +68,8 @@ wanted="$(sed \
   -e "s|^TOHAKU_ADMIN_USER=.*|TOHAKU_ADMIN_USER=tohaku|" \
   -e "s|^TOHAKU_ADMIN_PASSWORD_FILE=.*|TOHAKU_ADMIN_PASSWORD_FILE=$SECRETS/admin-password|" \
   -e "s|^TOHAKU_CONNECT_SECRET_FILE=.*|TOHAKU_CONNECT_SECRET_FILE=$SECRETS/connect.properties|" \
+  -e "s|^TOHAKU_REGISTRY_DB_PASSWORD_FILE=.*|TOHAKU_REGISTRY_DB_PASSWORD_FILE=$SECRETS/registry-db-password|" \
+  -e "s|^TOHAKU_REGISTRY_SECRET_FILE=.*|TOHAKU_REGISTRY_SECRET_FILE=$SECRETS/registry.properties|" \
   -e "s|^TOHAKU_GRAFANA_PASSWORD_FILE=.*|TOHAKU_GRAFANA_PASSWORD_FILE=$SECRETS/grafana-admin-password|" \
   -e "s|^TOHAKU_MONITOR_PASSWORD_FILE=.*|TOHAKU_MONITOR_PASSWORD_FILE=$SECRETS/monitor-password|" \
   "$ROOT/.env.example")"
