@@ -10,8 +10,9 @@ dependencies = ["psycopg[binary]==3.2.10", "httpx==0.28.1", "confluent-kafka[avr
 tohaku-cdc = "tohaku_cdc.cli:main"
 [dependency-groups]
 test = ["pytest==8.4.2"]
+lint = ["ruff==0.14.0"]
 [tool.uv]
-default-groups = ["test"]
+default-groups = ["test", "lint"]
 [tool.hatch.build.targets.wheel]
 packages = ["src/tohaku_cdc"]
 [tool.pytest.ini_options]
@@ -20,3 +21,12 @@ markers = ["runtime: requires Kafka", "source: requires source", "fault: require
 [tool.hatch.build.targets.wheel.force-include]
 "connectors/column-policy.yaml" = "tohaku_cdc/column-policy.yaml"
 "connectors/payments.json" = "tohaku_cdc/payments.json"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = [".venv"]
+
+[tool.ruff.lint]
+# pycodestyle errors, pyflakes, import order, bugbear, pyupgrade
+select = ["E", "F", "I", "B", "UP"]

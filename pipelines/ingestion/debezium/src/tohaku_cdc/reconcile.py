@@ -1,4 +1,5 @@
 """Rebuild the final state of each table topic from Kafka and compare it row by row with PostgreSQL."""
+
 import calendar
 import hashlib
 import json
@@ -22,7 +23,11 @@ _TIMESTAMP = "timestamp without time zone"
 
 def normalize_pg_value(pg_type: str, value):
     """PostgreSQL value as Debezium emits it (time.precision.mode=adaptive, naive timestamps as UTC)."""
-    if value is not None and normalize_pg_type(pg_type) == _TIMESTAMP and isinstance(value, datetime):
+    if (
+        value is not None
+        and normalize_pg_type(pg_type) == _TIMESTAMP
+        and isinstance(value, datetime)
+    ):
         return calendar.timegm(value.timetuple()) * 1_000_000 + value.microsecond
     return value
 
@@ -35,8 +40,9 @@ def _json_default(value):
 
 
 def row_digest(values: list) -> bytes:
-    return hashlib.blake2b(json.dumps(values, separators=(",", ":"), default=_json_default).encode(),
-                           digest_size=16).digest()
+    return hashlib.blake2b(
+        json.dumps(values, separators=(",", ":"), default=_json_default).encode(), digest_size=16
+    ).digest()
 
 
 def included_columns(policy: ColumnPolicy, table: str) -> tuple[str, ...]:
@@ -54,7 +60,7 @@ class TopicState:
         self.duplicate_ops: Counter = Counter()
         self.duplicates = 0
         self.order_violations = 0
-        self._lsns: dict[tuple, list[int]] = {}   # change LSNs already applied per key
+        self._lsns: dict[tuple, list[int]] = {}  # change LSNs already applied per key
 
     def apply(self, event: Event) -> None:
         if event.tombstone:
@@ -81,9 +87,15 @@ def compare(kafka: dict, pg: dict) -> dict:
     missing = [k for k in pg if k not in kafka]
     extra = [k for k in kafka if k not in pg]
     mismatched = [k for k in pg if k in kafka and kafka[k] != pg[k]]
-    return {"missing": len(missing), "extra": len(extra), "mismatched": len(mismatched),
-            "samples": {name: [repr(k) for k in sorted(keys)[:SAMPLE_LIMIT]]
-                        for name, keys in (("missing", missing), ("extra", extra), ("mismatched", mismatched))}}
+    return {
+        "missing": len(missing),
+        "extra": len(extra),
+        "mismatched": len(mismatched),
+        "samples": {
+            name: [repr(k) for k in sorted(keys)[:SAMPLE_LIMIT]]
+            for name, keys in (("missing", missing), ("extra", extra), ("mismatched", mismatched))
+        },
+    }
 
 
 def evaluate(result: dict, expect: dict) -> list[str]:
@@ -105,14 +117,21 @@ def evaluate(result: dict, expect: dict) -> list[str]:
     return reasons
 
 
-def _read_topic(settings: Settings, topic: str, state: TopicState, timeout_s: float, decoder) -> None:
-    consumer = Consumer(consumer_config(settings.kafka_bootstrap, f"tohaku-reconcile-{uuid.uuid4().hex}"))
+def _read_topic(
+    settings: Settings, topic: str, state: TopicState, timeout_s: float, decoder
+) -> None:
+    consumer = Consumer(
+        consumer_config(settings.kafka_bootstrap, f"tohaku-reconcile-{uuid.uuid4().hex}")
+    )
     try:
         partitions = consumer.list_topics(topic, timeout=10).topics[topic].partitions
         if not partitions:
             raise CdcError("DEPENDENCY", "Topic not found")
         # High watermarks taken once: events written after this point belong to the next reconcile.
-        bounds = {p: consumer.get_watermark_offsets(TopicPartition(topic, p), timeout=10) for p in partitions}
+        bounds = {
+            p: consumer.get_watermark_offsets(TopicPartition(topic, p), timeout=10)
+            for p in partitions
+        }
         ends = {p: high for p, (low, high) in bounds.items() if high > low}
         assigned = [TopicPartition(topic, p, 0) for p in ends]
         if not assigned:
@@ -125,8 +144,17 @@ def _read_topic(settings: Settings, topic: str, state: TopicState, timeout_s: fl
             for message in consumer.consume(10000, 1.0):
                 if message.error():
                     raise CdcError("DEPENDENCY", "Kafka message error")
-                state.apply(decode_event(message.topic(), message.partition(), message.offset(),
-                                         message.key(), message.value(), 0, decoder))
+                state.apply(
+                    decode_event(
+                        message.topic(),
+                        message.partition(),
+                        message.offset(),
+                        message.key(),
+                        message.value(),
+                        0,
+                        decoder,
+                    )
+                )
     except KafkaException:
         raise CdcError("DEPENDENCY", "Kafka read failed") from None
     finally:
@@ -144,26 +172,34 @@ def _read_table(conn, policy: ColumnPolicy, table: str) -> dict:
         cur.itersize = 10000
         cur.execute(f'SELECT {select} FROM "{schema}"."{name}"')
         for row in cur:
-            rows[tuple(row[k] for k in keys)] = row_digest([normalize_pg_value(types[c], row[c]) for c in columns])
+            rows[tuple(row[k] for k in keys)] = row_digest(
+                [normalize_pg_value(types[c], row[c]) for c in columns]
+            )
     return rows
 
 
-def run_reconcile(settings: Settings, policy: ColumnPolicy, expect: dict, output: Path,
-                  timeout_s: float = 1800) -> dict:
+def run_reconcile(
+    settings: Settings, policy: ColumnPolicy, expect: dict, output: Path, timeout_s: float = 1800
+) -> dict:
     from .source import connect_source
 
     tables = [t for t in policy.tables if t != "cdc.heartbeat"]
     result: dict = {"tables": {}, "findings": []}
-    decoder = AvroDecoder(settings.registry_url)   # one schema cache for every topic
+    decoder = AvroDecoder(settings.registry_url)  # one schema cache for every topic
     for table in tables:
         state = TopicState(policy, table)
         _read_topic(settings, f"{settings.topic_prefix}.{table}", state, timeout_s, decoder)
         with connect_source(settings) as conn:
             pg = _read_table(conn, policy, table)
-        result["tables"][table] = {**compare(state.rows, pg), "ops": dict(state.ops),
-                                   "duplicate_ops": dict(state.duplicate_ops), "duplicates": state.duplicates,
-                                   "order_violations": state.order_violations, "kafka_rows": len(state.rows),
-                                   "pg_rows": len(pg)}
+        result["tables"][table] = {
+            **compare(state.rows, pg),
+            "ops": dict(state.ops),
+            "duplicate_ops": dict(state.duplicate_ops),
+            "duplicates": state.duplicates,
+            "order_violations": state.order_violations,
+            "kafka_rows": len(state.rows),
+            "pg_rows": len(pg),
+        }
         if state.duplicates:
             result["findings"].append(f"{table}: {state.duplicates} duplicate (key, LSN) events")
         if state.order_violations:

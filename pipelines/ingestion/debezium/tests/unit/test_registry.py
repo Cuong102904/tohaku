@@ -6,6 +6,7 @@ from tohaku_cdc.settings import CdcError
 
 class Fake:
     """Registry stand-in recording requests; modes: global and per-subject override."""
+
     def __init__(self, level="FULL_TRANSITIVE", down=False):
         self.level, self.overrides, self.calls, self.down = level, {}, [], down
 
@@ -19,12 +20,18 @@ class Fake:
         if path == "/apis/ccompat/v7/config":
             if request.method == "PUT":
                 self.level = httpx.Response(200, content=request.content).json()["compatibility"]
-            return httpx.Response(200, json={"compatibilityLevel": self.level, "compatibility": self.level})
+            return httpx.Response(
+                200, json={"compatibilityLevel": self.level, "compatibility": self.level}
+            )
         if path.startswith("/apis/ccompat/v7/config/"):
             subject = path.rsplit("/", 1)[1]
             if request.method == "PUT":
-                self.overrides[subject] = httpx.Response(200, content=request.content).json()["compatibility"]
-            return httpx.Response(200, json={"compatibilityLevel": self.overrides.get(subject, self.level)})
+                self.overrides[subject] = httpx.Response(200, content=request.content).json()[
+                    "compatibility"
+                ]
+            return httpx.Response(
+                200, json={"compatibilityLevel": self.overrides.get(subject, self.level)}
+            )
         if request.method == "DELETE" and path.endswith("/rules/COMPATIBILITY"):
             subject = path.split("/artifacts/")[1].split("/")[0]
             return httpx.Response(204) if self.overrides.pop(subject, None) else httpx.Response(404)
@@ -75,14 +82,19 @@ def test_clear_override_uses_native_api():
     fake = Fake()
     registry.set_subject_mode(client(fake), "t.Value", "NONE")
     registry.clear_subject_override(client(fake), "t.Value")
-    assert ("DELETE", "/apis/registry/v3/groups/default/artifacts/t.Value/rules/COMPATIBILITY", "") in fake.calls
+    assert (
+        "DELETE",
+        "/apis/registry/v3/groups/default/artifacts/t.Value/rules/COMPATIBILITY",
+        "",
+    ) in fake.calls
     assert not any(m == "DELETE" and "/ccompat/" in p for m, p, _ in fake.calls)
     assert registry.effective_mode(client(fake), "t.Value") == "FULL_TRANSITIVE"
-    registry.clear_subject_override(client(fake), "t.Value")   # already clear: no error
+    registry.clear_subject_override(client(fake), "t.Value")  # already clear: no error
 
 
 class Versioned(Fake):
     """Fake that also answers the native version search used for backup metadata."""
+
     def __init__(self, max_id=10, count=4, **kw):
         super().__init__(**kw)
         self.max_id, self.count = max_id, count
@@ -126,15 +138,22 @@ def test_missing_schema_ids_are_reported():
     class Ids(Fake):
         def __call__(self, request):
             if request.url.path.startswith("/apis/ccompat/v7/schemas/ids/"):
-                return httpx.Response(200 if request.url.path.endswith(("/1", "/3")) else 404, json={})
+                return httpx.Response(
+                    200 if request.url.path.endswith(("/1", "/3")) else 404, json={}
+                )
             return super().__call__(request)
+
     assert registry.missing_schema_ids(client(Ids()), {1, 2, 3, 4}) == [2, 4]
 
 
 def test_check_registry_fails_when_a_subject_override_weakens_the_mode():
     """Important: a NONE override left behind after the runbook must keep preflight red."""
     fake = Fake()
-    fake.subjects = ["tohaku.oltp.public.payment_intent-key", "tohaku.oltp.public.payment_intent.Value", "other.prefix.t-value"]
+    fake.subjects = [
+        "tohaku.oltp.public.payment_intent-key",
+        "tohaku.oltp.public.payment_intent.Value",
+        "other.prefix.t-value",
+    ]
     registry.set_subject_mode(client(fake), "tohaku.oltp.public.payment_intent.Value", "NONE")
     check = registry.check_registry(client(fake), "tohaku.oltp")
     assert not check.ok and "payment_intent.Value" in check.message

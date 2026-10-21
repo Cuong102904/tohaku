@@ -9,6 +9,7 @@ KEY = {"attempt_id": "a", "merchant_id": "m"}
 
 class FakeDecoder:
     """Maps raw bytes to already decoded dicts, like AvroDecoder.decode."""
+
     def __init__(self, key=KEY, value=None):
         self.key, self.value = key, value
 
@@ -19,9 +20,15 @@ class FakeDecoder:
 
 
 def envelope(op, **extra):
-    return {"op": op, "before": None, "after": {"amount": 9007199254740993, "created_at": 1792454400123456, "nullable": None},
-            "source": {"lsn": 17}, "transaction": {"id": "3:17", "total_order": 2, "data_collection_order": 1},
-            "ts_us": 1792454400123456, **extra}
+    return {
+        "op": op,
+        "before": None,
+        "after": {"amount": 9007199254740993, "created_at": 1792454400123456, "nullable": None},
+        "source": {"lsn": 17},
+        "transaction": {"id": "3:17", "total_order": 2, "data_collection_order": 1},
+        "ts_us": 1792454400123456,
+        **extra,
+    }
 
 
 @pytest.mark.parametrize("op", ["r", "c", "u", "d"])
@@ -59,6 +66,8 @@ def test_consumer_contract():
 
 def test_timeout_is_bounded_and_safe():
     class Consumer:
-        def poll(self, timeout): return None
+        def poll(self, timeout):
+            return None
+
     with pytest.raises(CdcError, match="0 events"):
-        collect_events(Consumer(), lambda events: False, .001, FakeDecoder())
+        collect_events(Consumer(), lambda events: False, 0.001, FakeDecoder())

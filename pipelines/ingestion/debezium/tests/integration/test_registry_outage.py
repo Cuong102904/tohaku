@@ -5,6 +5,7 @@ tests record what the pipeline does (it can stall with the task still RUNNING) a
 nothing is lost or duplicated once the registry is back. With TOHAKU_PROMETHEUS_URL set (alert check
 mode of the wrapper) the stall must also raise CdcRegistryUnavailable and CdcConnectorStalledWhileRunning.
 """
+
 import os
 import time
 import httpx
@@ -23,12 +24,18 @@ def table_messages(cdc):
 
 
 def task_state(cdc):
-    tasks = cdc.api.client.get(f"{cdc.api.base_url}/connectors/{cdc.settings.connector_name}/status").json().get("tasks", [])
+    tasks = (
+        cdc.api.client.get(f"{cdc.api.base_url}/connectors/{cdc.settings.connector_name}/status")
+        .json()
+        .get("tasks", [])
+    )
     return tasks[0]["state"] if tasks else "NONE"
 
 
 def firing(alertname):
-    alerts = httpx.get(os.environ["TOHAKU_PROMETHEUS_URL"] + "/api/v1/alerts", timeout=5).json()["data"]["alerts"]
+    alerts = httpx.get(os.environ["TOHAKU_PROMETHEUS_URL"] + "/api/v1/alerts", timeout=5).json()[
+        "data"
+    ]["alerts"]
     return any(a["labels"]["alertname"] == alertname and a["state"] == "firing" for a in alerts)
 
 
@@ -42,8 +49,10 @@ def wait_task(cdc, wanted, timeout):
 
 
 def restart_task(cdc):
-    cdc.api.client.post(f"{cdc.api.base_url}/connectors/{cdc.settings.connector_name}/restart",
-                        params={"includeTasks": "true", "onlyFailed": "false"})
+    cdc.api.client.post(
+        f"{cdc.api.base_url}/connectors/{cdc.settings.connector_name}/restart",
+        params={"includeTasks": "true", "onlyFailed": "false"},
+    )
 
 
 def observe_outage(cdc, name):
@@ -62,8 +71,13 @@ def observe_outage(cdc, name):
     for amount in range(2001, 2011):
         cdc.update_attempt(key["attempt_id"], key["merchant_id"], amount=amount)
     time.sleep(30)
-    observed = {"scenario": name, "messages_warm_cache": warm, "messages_cold_cache": table_messages(cdc) - mark,
-                "task_before_restart": state_before_restart, "task_after_restart": task_state(cdc)}
+    observed = {
+        "scenario": name,
+        "messages_warm_cache": warm,
+        "messages_cold_cache": table_messages(cdc) - mark,
+        "task_before_restart": state_before_restart,
+        "task_after_restart": task_state(cdc),
+    }
     write_evidence(cdc.evidence_root, cdc.run_id, "outage", observed)
     if os.environ.get("TOHAKU_PROMETHEUS_URL") and name == "hang":
         deadline = time.monotonic() + 390
@@ -84,8 +98,15 @@ def assert_alive_after_recovery(cdc):
         restart_task(cdc)
         assert wait_task(cdc, "RUNNING", 90), "Task did not return to RUNNING after a restart"
     cdc.update_attempt(key["attempt_id"], key["merchant_id"], amount=5000)
-    events = cdc.events_until(lambda es: any(e.key == key and e.op == "u" and e.after["amount"] == 5000 for e in es), 180)
-    write_evidence(cdc.evidence_root, cdc.run_id, "recovery", {"recovered_by_itself": by_itself, "events": len(events)})
+    events = cdc.events_until(
+        lambda es: any(e.key == key and e.op == "u" and e.after["amount"] == 5000 for e in es), 180
+    )
+    write_evidence(
+        cdc.evidence_root,
+        cdc.run_id,
+        "recovery",
+        {"recovered_by_itself": by_itself, "events": len(events)},
+    )
 
 
 def run(cdc, policy, name):

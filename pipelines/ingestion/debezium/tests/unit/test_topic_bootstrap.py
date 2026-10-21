@@ -1,11 +1,14 @@
 """Exercise bootstrap against CLI output fixtures without changing Kafka topics."""
+
 from pathlib import Path
 import subprocess
 
 import pytest
 
 
-@pytest.mark.parametrize("partitions,replicas,accepted", [(1, 1, True), (10, 1, False), (11, 1, False), (1, 10, False)])
+@pytest.mark.parametrize(
+    "partitions,replicas,accepted", [(1, 1, True), (10, 1, False), (11, 1, False), (1, 10, False)]
+)
 def test_bootstrap_requires_exact_topology(tmp_path, monkeypatch, partitions, replicas, accepted):
     topics = tmp_path / "topics.sh"
     topics.write_text("""#!/bin/bash

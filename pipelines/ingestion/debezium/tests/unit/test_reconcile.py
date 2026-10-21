@@ -2,7 +2,12 @@ from datetime import datetime
 from pathlib import Path
 
 from tohaku_cdc.reconcile import (
-    TopicState, compare, evaluate, included_columns, normalize_pg_value, row_digest,
+    TopicState,
+    compare,
+    evaluate,
+    included_columns,
+    normalize_pg_value,
+    row_digest,
 )
 from tohaku_cdc.settings import Event
 
@@ -21,8 +26,19 @@ def _after(policy, **overrides):
 
 def ev(op, after, lsn, *, before=None, tombstone=False):
     key = {"attempt_id": "pay_1_1", "merchant_id": "m_01"}
-    return Event("tohaku.oltp." + TABLE, 0, 0, key, None if tombstone else op, before,
-                 None if tombstone else after, {} if tombstone else {"lsn": lsn}, None, 0, tombstone)
+    return Event(
+        "tohaku.oltp." + TABLE,
+        0,
+        0,
+        key,
+        None if tombstone else op,
+        before,
+        None if tombstone else after,
+        {} if tombstone else {"lsn": lsn},
+        None,
+        0,
+        tombstone,
+    )
 
 
 def vals(policy, after):
@@ -33,7 +49,9 @@ KEY = ("pay_1_1", "m_01")
 
 
 def test_timestamp_normalized_to_micros():
-    assert normalize_pg_value("TIMESTAMP", datetime(2026, 10, 20, 0, 0, 0, 123456)) == 1792454400123456
+    assert (
+        normalize_pg_value("TIMESTAMP", datetime(2026, 10, 20, 0, 0, 0, 123456)) == 1792454400123456
+    )
     assert normalize_pg_value("VARCHAR(64)", "x") == "x"
     assert normalize_pg_value("BIGINT", None) is None
     assert normalize_pg_value('"AttemptStatus"', "charged") == "charged"
@@ -47,7 +65,10 @@ def test_included_columns_follow_policy_order(policy):
 
 def test_same_row_same_digest_from_kafka_and_pg(policy):
     after = _after(policy)
-    pg_row = {c: (datetime(2026, 10, 20, 0, 0, 0, 123456) if v == 1792454400123456 else v) for c, v in after.items()}
+    pg_row = {
+        c: (datetime(2026, 10, 20, 0, 0, 0, 123456) if v == 1792454400123456 else v)
+        for c, v in after.items()
+    }
     types = {r.name: r.pg_type for r in policy.tables[TABLE]}
     pg_values = [normalize_pg_value(types[c], pg_row[c]) for c in included_columns(policy, TABLE)]
     s = TopicState(policy, TABLE)
@@ -98,12 +119,25 @@ def test_compare_counts_missing_extra_mismatched():
     pg = {("a",): b"1", ("b",): b"3", ("c",): b"4"}
     result = compare(kafka, pg)
     assert (result["missing"], result["extra"], result["mismatched"]) == (1, 1, 1)
-    assert result["samples"] == {"missing": ["('c',)"], "extra": ["('x',)"], "mismatched": ["('b',)"]}
+    assert result["samples"] == {
+        "missing": ["('c',)"],
+        "extra": ["('x',)"],
+        "mismatched": ["('b',)"],
+    }
 
 
 def test_evaluate_fails_on_content_and_counts_only():
-    ok = {"tables": {TABLE: {"missing": 0, "extra": 0, "mismatched": 0,
-                             "ops": {"r": 5, "c": 2, "u": 3}, "duplicates": 2}}}
+    ok = {
+        "tables": {
+            TABLE: {
+                "missing": 0,
+                "extra": 0,
+                "mismatched": 0,
+                "ops": {"r": 5, "c": 2, "u": 3},
+                "duplicates": 2,
+            }
+        }
+    }
     assert evaluate(ok, {"reads": {TABLE: 5}, "changes": {TABLE: {"c": 2, "u": 3}}}) == []
     assert evaluate(ok, {"reads": {TABLE: 6}, "changes": None}) != []
     assert evaluate(ok, {"reads": None, "changes": {TABLE: {"c": 2, "u": 4}}}) != []
@@ -112,18 +146,33 @@ def test_evaluate_fails_on_content_and_counts_only():
 
 
 def test_evaluate_subtracts_duplicates_from_change_counts():
-    result = {"tables": {TABLE: {"missing": 0, "extra": 0, "mismatched": 0, "ops": {"c": 2, "u": 5},
-                                 "duplicates": 2, "duplicate_ops": {"u": 2}}}}
+    result = {
+        "tables": {
+            TABLE: {
+                "missing": 0,
+                "extra": 0,
+                "mismatched": 0,
+                "ops": {"c": 2, "u": 5},
+                "duplicates": 2,
+                "duplicate_ops": {"u": 2},
+            }
+        }
+    }
     assert evaluate(result, {"reads": None, "changes": {TABLE: {"c": 2, "u": 3}}}) == []
 
 
 def test_decimal_and_timestamp_digest_match():
     from decimal import Decimal
+
     # Avro hands back Decimal and ints; Postgres hands back Decimal and datetime.
     kafka = row_digest([Decimal("12.50"), 1792454400123456, '{"a": 1}'])
-    pg = row_digest([normalize_pg_value("NUMERIC(10,2)", Decimal("12.50")),
-                     normalize_pg_value("TIMESTAMP", datetime(2026, 10, 20, 0, 0, 0, 123456)),
-                     normalize_pg_value("JSONB", '{"a": 1}')])
+    pg = row_digest(
+        [
+            normalize_pg_value("NUMERIC(10,2)", Decimal("12.50")),
+            normalize_pg_value("TIMESTAMP", datetime(2026, 10, 20, 0, 0, 0, 123456)),
+            normalize_pg_value("JSONB", '{"a": 1}'),
+        ]
+    )
     assert kafka == pg
 
 
@@ -133,32 +182,68 @@ def test_read_topic_decodes_with_the_given_decoder(monkeypatch, policy):
     from tohaku_cdc.settings import Settings
 
     class Message:
-        def __init__(self, offset): self._o = offset
-        def error(self): return None
-        def topic(self): return "t"
-        def partition(self): return 0
-        def offset(self): return self._o
-        def key(self): return b"k"
-        def value(self): return b"v"
+        def __init__(self, offset):
+            self._o = offset
+
+        def error(self):
+            return None
+
+        def topic(self):
+            return "t"
+
+        def partition(self):
+            return 0
+
+        def offset(self):
+            return self._o
+
+        def key(self):
+            return b"k"
+
+        def value(self):
+            return b"v"
 
     class FakeConsumer:
-        def __init__(self, *a, **k): self.pos = 0
-        def list_topics(self, topic, timeout): return SimpleNamespace(topics={topic: SimpleNamespace(partitions={0: None})})
-        def get_watermark_offsets(self, tp, timeout): return (0, 1)
-        def assign(self, tps): self.tps = tps
+        def __init__(self, *a, **k):
+            self.pos = 0
+
+        def list_topics(self, topic, timeout):
+            return SimpleNamespace(topics={topic: SimpleNamespace(partitions={0: None})})
+
+        def get_watermark_offsets(self, tp, timeout):
+            return (0, 1)
+
+        def assign(self, tps):
+            self.tps = tps
+
         def position(self, tps):
-            for tp in tps: tp.offset = self.pos
+            for tp in tps:
+                tp.offset = self.pos
             return tps
-        def consume(self, n, t): self.pos = 1; return [Message(0)]
-        def close(self): pass
+
+        def consume(self, n, t):
+            self.pos = 1
+            return [Message(0)]
+
+        def close(self):
+            pass
 
     seen = []
 
     class Decoder:
         def decode(self, topic, data, *, is_key):
             seen.append(is_key)
-            return {"attempt_id": "a", "merchant_id": "m"} if is_key else {
-                "op": "c", "before": None, "after": _after(policy), "source": {"lsn": 5}, "transaction": None}
+            return (
+                {"attempt_id": "a", "merchant_id": "m"}
+                if is_key
+                else {
+                    "op": "c",
+                    "before": None,
+                    "after": _after(policy),
+                    "source": {"lsn": 5},
+                    "transaction": None,
+                }
+            )
 
     monkeypatch.setattr(reconcile, "Consumer", FakeConsumer)
     state = TopicState(policy, TABLE)

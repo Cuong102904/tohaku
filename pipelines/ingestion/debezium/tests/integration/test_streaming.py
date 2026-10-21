@@ -1,7 +1,9 @@
 """Acceptance assertions use committed records from the real Kafka consumer."""
+
 import time
 import pytest
 from tohaku_cdc.status import lsn_value
+
 pytestmark = pytest.mark.source
 
 
@@ -11,14 +13,14 @@ def attempt_events(events, key):
 
 def test_insert_update_delete_and_tombstone(streaming):
     cdc = streaming
-    p, m = cdc.run_id+"_p", cdc.run_id+"_m"
-    key = {"attempt_id":p, "merchant_id":m}
-    cdc.insert_pair(p,m)
-    cdc.update_attempt(p,m,status="authorized")
-    cdc.delete_pair(p,m)
-    events = cdc.events_until(lambda es:any(e.tombstone for e in attempt_events(es,key)))
-    records = attempt_events(events,key)
-    assert [e.op for e in records] == ["c","u","d",None]
+    p, m = cdc.run_id + "_p", cdc.run_id + "_m"
+    key = {"attempt_id": p, "merchant_id": m}
+    cdc.insert_pair(p, m)
+    cdc.update_attempt(p, m, status="authorized")
+    cdc.delete_pair(p, m)
+    events = cdc.events_until(lambda es: any(e.tombstone for e in attempt_events(es, key)))
+    records = attempt_events(events, key)
+    assert [e.op for e in records] == ["c", "u", "d", None]
     assert records[0].before is None and records[0].after["status"] == "started"
     assert records[1].before["status"] == "started" and records[1].after["status"] == "authorized"
     assert records[2].before["status"] == "authorized" and records[2].after is None
@@ -26,25 +28,38 @@ def test_insert_update_delete_and_tombstone(streaming):
 
 
 def test_same_id_different_merchants(streaming):
-    cdc=streaming
-    p=cdc.run_id+"_p"
-    merchants={cdc.run_id+"_m1",cdc.run_id+"_m2"}
-    for m in merchants: cdc.insert_pair(p,m)
-    events=cdc.events_until(lambda es:{e.key.get("merchant_id") for e in es if e.topic.endswith(".payment_attempt") and e.key.get("attempt_id")==p}==merchants)
-    assert len({tuple(sorted(e.key.items())) for e in events if e.topic.endswith(".payment_attempt")})==2
+    cdc = streaming
+    p = cdc.run_id + "_p"
+    merchants = {cdc.run_id + "_m1", cdc.run_id + "_m2"}
+    for m in merchants:
+        cdc.insert_pair(p, m)
+    events = cdc.events_until(
+        lambda es: {
+            e.key.get("merchant_id")
+            for e in es
+            if e.topic.endswith(".payment_attempt") and e.key.get("attempt_id") == p
+        }
+        == merchants
+    )
+    assert (
+        len({tuple(sorted(e.key.items())) for e in events if e.topic.endswith(".payment_attempt")})
+        == 2
+    )
 
 
 def test_multiple_updates_one_transaction(streaming):
-    cdc=streaming
-    p,m=cdc.run_id+"_p",cdc.run_id+"_m"
-    cdc.insert_pair(p,m)
+    cdc = streaming
+    p, m = cdc.run_id + "_p", cdc.run_id + "_m"
+    cdc.insert_pair(p, m)
     with cdc.db.transaction():
-        cdc.update_attempt(p,m,status="authorized")
-        cdc.update_attempt(p,m,status="charged")
-    key={"attempt_id":p,"merchant_id":m}
-    events=cdc.events_until(lambda es:len([e for e in attempt_events(es,key) if e.op=="u"])>=2)
-    updates=[e for e in attempt_events(events,key) if e.op=="u"]
-    assert [e.after["status"] for e in updates]==["authorized","charged"]
+        cdc.update_attempt(p, m, status="authorized")
+        cdc.update_attempt(p, m, status="charged")
+    key = {"attempt_id": p, "merchant_id": m}
+    events = cdc.events_until(
+        lambda es: len([e for e in attempt_events(es, key) if e.op == "u"]) >= 2
+    )
+    updates = [e for e in attempt_events(events, key) if e.op == "u"]
+    assert [e.after["status"] for e in updates] == ["authorized", "charged"]
     assert updates[0].offset < updates[1].offset
     assert updates[0].source["lsn"] <= updates[1].source["lsn"]
     # Debezium 3.3 ids are "<txid>:<lsn>" and the LSN part differs per event of one transaction.
@@ -53,32 +68,55 @@ def test_multiple_updates_one_transaction(streaming):
 
 
 def test_rollback_is_not_emitted(streaming):
-    cdc=streaming
-    p,m=cdc.run_id+"_rollback",cdc.run_id+"_m"
-    class Rollback(Exception): pass
+    cdc = streaming
+    p, m = cdc.run_id + "_rollback", cdc.run_id + "_m"
+
+    class Rollback(Exception):
+        pass
+
     with pytest.raises(Rollback):
         with cdc.db.transaction():
-            cdc.insert_pair(p,m)
+            cdc.insert_pair(p, m)
             raise Rollback()
-    marker=cdc.run_id+"_marker"
-    cdc.insert_pair(marker,m)
-    events=cdc.events_until(lambda es:any(e.topic.endswith(".payment_attempt") and e.key.get("attempt_id")==marker for e in es))
-    assert all(e.key.get("attempt_id")!=p and e.key.get("payment_id")!=p for e in events)
+    marker = cdc.run_id + "_marker"
+    cdc.insert_pair(marker, m)
+    events = cdc.events_until(
+        lambda es: any(
+            e.topic.endswith(".payment_attempt") and e.key.get("attempt_id") == marker for e in es
+        )
+    )
+    assert all(e.key.get("attempt_id") != p and e.key.get("payment_id") != p for e in events)
 
 
 def test_idle_source_heartbeat(streaming):
-    cdc=streaming
+    cdc = streaming
+
     def progress():
-        return cdc.db.execute("SELECT confirmed_flush_lsn::text AS lsn FROM pg_replication_slots WHERE slot_name=%s",(cdc.settings.slot_name,)).fetchone()["lsn"]
-    before=progress()
-    stamp=cdc.db.execute("SELECT updated_at FROM cdc.heartbeat WHERE id=1").fetchone()
-    deadline=time.monotonic()+60
-    while time.monotonic()<deadline:
-        later=cdc.db.execute("SELECT updated_at FROM cdc.heartbeat WHERE id=1").fetchone()
-        if later and (stamp is None or later["updated_at"]>stamp["updated_at"]) and progress() and lsn_value(progress())>lsn_value(before): break
-        time.sleep(.1)
-    else: pytest.fail("Heartbeat marker and confirmed LSN did not advance")
-    p,m=cdc.run_id+"_marker",cdc.run_id+"_m"
-    cdc.insert_pair(p,m)
-    events=cdc.events_until(lambda es:any(e.key.get("attempt_id")==p for e in es))
-    assert all(e.source.get("table") in {"payment_intent","payment_attempt"} for e in events if not e.tombstone)
+        return cdc.db.execute(
+            "SELECT confirmed_flush_lsn::text AS lsn FROM pg_replication_slots WHERE slot_name=%s",
+            (cdc.settings.slot_name,),
+        ).fetchone()["lsn"]
+
+    before = progress()
+    stamp = cdc.db.execute("SELECT updated_at FROM cdc.heartbeat WHERE id=1").fetchone()
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        later = cdc.db.execute("SELECT updated_at FROM cdc.heartbeat WHERE id=1").fetchone()
+        if (
+            later
+            and (stamp is None or later["updated_at"] > stamp["updated_at"])
+            and progress()
+            and lsn_value(progress()) > lsn_value(before)
+        ):
+            break
+        time.sleep(0.1)
+    else:
+        pytest.fail("Heartbeat marker and confirmed LSN did not advance")
+    p, m = cdc.run_id + "_marker", cdc.run_id + "_m"
+    cdc.insert_pair(p, m)
+    events = cdc.events_until(lambda es: any(e.key.get("attempt_id") == p for e in es))
+    assert all(
+        e.source.get("table") in {"payment_intent", "payment_attempt"}
+        for e in events
+        if not e.tombstone
+    )

@@ -1,4 +1,5 @@
 """Guarded reset of the simulator source oltp_test: the only path that may TRUNCATE it (spec §4)."""
+
 import time
 
 from .connector import output_topics
@@ -15,7 +16,10 @@ def assert_reset_target(settings: Settings, confirm: str, slots: list[str]) -> N
         raise CdcError("OWNERSHIP", "Confirmation does not match the source database")
     foreign = [s for s in slots if s != settings.slot_name]
     if foreign:
-        raise CdcError("OWNERSHIP", f"Source has {len(foreign)} replication slot(s) not owned by this connector")
+        raise CdcError(
+            "OWNERSHIP",
+            f"Source has {len(foreign)} replication slot(s) not owned by this connector",
+        )
 
 
 def _delete_topics(settings: Settings, topics: list[str]) -> None:
@@ -32,10 +36,15 @@ def _delete_topics(settings: Settings, topics: list[str]) -> None:
 
 
 def _slots(conn) -> list[str]:
-    return [r["slot_name"] for r in conn.execute("SELECT slot_name FROM pg_replication_slots").fetchall()]
+    return [
+        r["slot_name"]
+        for r in conn.execute("SELECT slot_name FROM pg_replication_slots").fetchall()
+    ]
 
 
-def reset_source(settings: Settings, policy, api, confirm: str, *, connect=None, delete_topics=None) -> list[str]:
+def reset_source(
+    settings: Settings, policy, api, confirm: str, *, connect=None, delete_topics=None
+) -> list[str]:
     """Connector, offsets, slot, publication, topics, then TRUNCATE; refuses before touching anything."""
     from .source import connect_source
 
@@ -44,9 +53,12 @@ def reset_source(settings: Settings, policy, api, confirm: str, *, connect=None,
     steps = []
     with connect(settings, admin=True, autocommit=True) as conn:
         assert_reset_target(settings, confirm, _slots(conn))
-        print(f"reset plan for {settings.source_database}: connector {settings.connector_name} (stop, offsets, "
-              f"delete), slot {settings.slot_name}, publication {settings.publication_name}, "
-              f"topics {', '.join(topics)}, TRUNCATE public.payment_intent, public.payment_attempt", flush=True)
+        print(
+            f"reset plan for {settings.source_database}: connector {settings.connector_name} (stop, offsets, "
+            f"delete), slot {settings.slot_name}, publication {settings.publication_name}, "
+            f"topics {', '.join(topics)}, TRUNCATE public.payment_intent, public.payment_attempt",
+            flush=True,
+        )
         api.stop_connector(settings.connector_name)
         api.reset_offsets(settings.connector_name)
         api.delete_connector(settings.connector_name)
@@ -54,8 +66,11 @@ def reset_source(settings: Settings, policy, api, confirm: str, *, connect=None,
         deadline = time.monotonic() + SLOT_DROP_TIMEOUT_S
         while settings.slot_name in _slots(conn):
             # The slot stays active until the deleted task's replication connection closes.
-            conn.execute("SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots "
-                         "WHERE slot_name=%s AND NOT active", (settings.slot_name,))
+            conn.execute(
+                "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots "
+                "WHERE slot_name=%s AND NOT active",
+                (settings.slot_name,),
+            )
             if settings.slot_name in _slots(conn):
                 if time.monotonic() > deadline:
                     raise CdcError("TIMEOUT", "Replication slot is still active")

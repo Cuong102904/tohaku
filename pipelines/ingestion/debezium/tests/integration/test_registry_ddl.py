@@ -3,6 +3,7 @@
 Each case owns one table, publication, slot, connector and topic prefix (all named after the run);
 the connector is a throwaway one, so the cases never touch the payments connector.
 """
+
 import json
 import time
 import httpx
@@ -14,12 +15,24 @@ from tohaku_cdc.connector import render_connector
 
 pytestmark = pytest.mark.source
 
-BASE = "id text PRIMARY KEY, keep text NOT NULL, opt text, nn text NOT NULL DEFAULT 'd', num smallint"
+BASE = (
+    "id text PRIMARY KEY, keep text NOT NULL, opt text, nn text NOT NULL DEFAULT 'd', num smallint"
+)
 # (case id, DDL with {t} for the table, column touched by the first data change, passes the registry?)
 CASES = [
     ("add_nullable", "ALTER TABLE {t} ADD COLUMN extra text", "opt", True),
-    ("add_notnull_default_literal", "ALTER TABLE {t} ADD COLUMN flag boolean NOT NULL DEFAULT false", "opt", True),
-    ("add_notnull_default_now", "ALTER TABLE {t} ADD COLUMN ts timestamptz NOT NULL DEFAULT now()", "opt", True),
+    (
+        "add_notnull_default_literal",
+        "ALTER TABLE {t} ADD COLUMN flag boolean NOT NULL DEFAULT false",
+        "opt",
+        True,
+    ),
+    (
+        "add_notnull_default_now",
+        "ALTER TABLE {t} ADD COLUMN ts timestamptz NOT NULL DEFAULT now()",
+        "opt",
+        True,
+    ),
     ("drop_nullable", "ALTER TABLE {t} DROP COLUMN opt", "keep", True),
     ("drop_notnull_with_default", "ALTER TABLE {t} DROP COLUMN nn", "opt", True),
     ("drop_notnull_no_default", "ALTER TABLE {t} DROP COLUMN keep", "opt", False),
@@ -57,21 +70,55 @@ class DdlCase:
         self.sql(f"CREATE PUBLICATION {self.slot} FOR TABLE public.{self.table}")
         self.sql(f"INSERT INTO public.{self.table} (id, keep, opt, num) VALUES ('r1', 'k', 'o', 1)")
         admin = AdminClient({"bootstrap.servers": s.kafka_bootstrap})
-        for future in admin.create_topics([NewTopic(self.topic, 1, 1, config={"retention.ms": "604800000"})]).values():
+        for future in admin.create_topics(
+            [NewTopic(self.topic, 1, 1, config={"retention.ms": "604800000"})]
+        ).values():
             future.result(20)
         config = render_connector(s, self.policy)
-        keep = {k: v for k, v in config.items() if "converter" in k or k in (
-            "connector.class", "tasks.max", "plugin.name", "snapshot.mode", "slot.drop.on.stop", "publication.autocreate.mode",
-            "skip.messages.without.change", "tombstones.on.delete", "time.precision.mode", "decimal.handling.mode",
-            "exactly.once.support", "transaction.boundary", "schema.name.adjustment.mode", "database.password",
-            "database.hostname", "database.port", "database.dbname", "database.user", "database.sslmode", "poll.interval.ms")}
-        keep.update({"slot.name": self.slot, "publication.name": self.slot, "topic.prefix": self.prefix,
-                     "table.include.list": f"public\\.{self.table}", "provide.transaction.metadata": "false"})
+        keep = {
+            k: v
+            for k, v in config.items()
+            if "converter" in k
+            or k
+            in (
+                "connector.class",
+                "tasks.max",
+                "plugin.name",
+                "snapshot.mode",
+                "slot.drop.on.stop",
+                "publication.autocreate.mode",
+                "skip.messages.without.change",
+                "tombstones.on.delete",
+                "time.precision.mode",
+                "decimal.handling.mode",
+                "exactly.once.support",
+                "transaction.boundary",
+                "schema.name.adjustment.mode",
+                "database.password",
+                "database.hostname",
+                "database.port",
+                "database.dbname",
+                "database.user",
+                "database.sslmode",
+                "poll.interval.ms",
+            )
+        }
+        keep.update(
+            {
+                "slot.name": self.slot,
+                "publication.name": self.slot,
+                "topic.prefix": self.prefix,
+                "table.include.list": f"public\\.{self.table}",
+                "provide.transaction.metadata": "false",
+            }
+        )
         assert not self.cdc.api.validate({**keep, "name": self.name})
         self.cdc.api.put_config(self.name, keep)
 
     def status(self):
-        return self.cdc.api.client.get(f"{self.cdc.api.base_url}/connectors/{self.name}/status").json()
+        return self.cdc.api.client.get(
+            f"{self.cdc.api.base_url}/connectors/{self.name}/status"
+        ).json()
 
     def task_state(self):
         tasks = self.status().get("tasks", [])
@@ -86,7 +133,9 @@ class DdlCase:
         return False
 
     def messages(self):
-        return [v for _, _, v in read_raw_messages(self.cdc.settings.kafka_bootstrap, [self.topic], 60)]
+        return [
+            v for _, _, v in read_raw_messages(self.cdc.settings.kafka_bootstrap, [self.topic], 60)
+        ]
 
     def wait_messages(self, count, timeout=60):
         deadline = time.monotonic() + timeout
@@ -97,26 +146,41 @@ class DdlCase:
         return False
 
     def versions(self):
-        response = httpx.get(f"{self.cdc.settings.ccompat_url}/subjects/{self.topic}.Value/versions", timeout=10)
+        response = httpx.get(
+            f"{self.cdc.settings.ccompat_url}/subjects/{self.topic}.Value/versions", timeout=10
+        )
         return len(response.json()) if response.status_code == 200 else 0
 
     def row_field(self, name):
-        response = httpx.get(f"{self.cdc.settings.ccompat_url}/subjects/{self.topic}.Value/versions/latest", timeout=10)
-        return next((f for f in json.loads(response.json()["schema"])["fields"] if f["name"] == name), None)
+        response = httpx.get(
+            f"{self.cdc.settings.ccompat_url}/subjects/{self.topic}.Value/versions/latest",
+            timeout=10,
+        )
+        return next(
+            (f for f in json.loads(response.json()["schema"])["fields"] if f["name"] == name), None
+        )
 
     def cleanup(self):
         s = self.cdc.settings
         self.cdc.api._request("DELETE", "/connectors/" + self.name)
         deadline = time.monotonic() + 30
-        while time.monotonic() < deadline and self.cdc.db.execute(
-                "SELECT active FROM pg_replication_slots WHERE slot_name=%s AND active", (self.slot,)).fetchone():
-            time.sleep(.5)
-        if self.cdc.db.execute("SELECT 1 FROM pg_replication_slots WHERE slot_name=%s", (self.slot,)).fetchone():
+        while (
+            time.monotonic() < deadline
+            and self.cdc.db.execute(
+                "SELECT active FROM pg_replication_slots WHERE slot_name=%s AND active",
+                (self.slot,),
+            ).fetchone()
+        ):
+            time.sleep(0.5)
+        if self.cdc.db.execute(
+            "SELECT 1 FROM pg_replication_slots WHERE slot_name=%s", (self.slot,)
+        ).fetchone():
             self.cdc.db.execute("SELECT pg_drop_replication_slot(%s)", (self.slot,))
         self.sql(f"DROP PUBLICATION IF EXISTS {self.slot}")
         if self.created:
             self.sql(f"DROP TABLE IF EXISTS public.{self.table}")
             self.sql(f"DROP TYPE IF EXISTS public.{self.table}_e")
+
     # Registry subjects stay on purpose: the topic keeps its messages (7 days), and a schema must never
     # be deleted while messages that use it exist.
 
@@ -134,7 +198,9 @@ def ddl_case(cdc, policy, request):
 def test_ddl_matrix(ddl_case, name, ddl, touch, passes):
     case = ddl_case
     case.create()
-    assert case.wait_task("RUNNING") and case.wait_messages(1), "Initial snapshot did not reach Kafka"
+    assert case.wait_task("RUNNING") and case.wait_messages(1), (
+        "Initial snapshot did not reach Kafka"
+    )
     versions, count = case.versions(), len(case.messages())
     case.sql(ddl.format(t=f"public.{case.table}"))
     # Debezium sees the DDL only at the first data change after it; UPDATE ... SET x = x emits nothing.
@@ -160,15 +226,19 @@ def test_runbook_restores_pipeline_after_a_blocked_ddl(ddl_case):
     case.create()
     assert case.wait_task("RUNNING") and case.wait_messages(1)
     count = len(case.messages())
-    case.sql(f"ALTER TABLE public.{case.table} DROP COLUMN keep")      # NOT NULL without default: blocked
+    case.sql(
+        f"ALTER TABLE public.{case.table} DROP COLUMN keep"
+    )  # NOT NULL without default: blocked
     case.sql(f"UPDATE public.{case.table} SET opt = opt || 'x' WHERE id = 'r1'")
     assert case.wait_task("FAILED")
     subjects = [case.topic + ".Value", case.topic + "-value"]
     with registry.make_client(case.cdc.settings) as client:
         for subject in subjects:
             registry.set_subject_mode(client, subject, "NONE")
-        response = case.cdc.api.client.post(f"{case.cdc.api.base_url}/connectors/{case.name}/restart",
-                                            params={"includeTasks": "true", "onlyFailed": "false"})
+        response = case.cdc.api.client.post(
+            f"{case.cdc.api.base_url}/connectors/{case.name}/restart",
+            params={"includeTasks": "true", "onlyFailed": "false"},
+        )
         assert response.status_code in (200, 202, 204)
         assert case.wait_task("RUNNING"), "Task did not recover after NONE + restart"
         assert case.wait_messages(count + 1), "The change did not reach Kafka after the runbook"

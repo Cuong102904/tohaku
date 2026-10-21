@@ -7,8 +7,15 @@ import pytest
 from tohaku_cdc.reset import assert_reset_target, reset_source
 from tohaku_cdc.settings import CdcError, Settings
 
-S = Settings("oltp", 5432, "oltp_test", "tohaku_cdc", Path("/nonexistent"),
-             admin_user="tohaku", admin_password_file=Path("/nonexistent"))
+S = Settings(
+    "oltp",
+    5432,
+    "oltp_test",
+    "tohaku_cdc",
+    Path("/nonexistent"),
+    admin_user="tohaku",
+    admin_password_file=Path("/nonexistent"),
+)
 CAMPAIGN = Path(__file__).resolve().parents[2] / "scripts/campaign.sh"
 
 
@@ -41,7 +48,9 @@ class FakeConn:
         rows = [{"slot_name": s} for s in self.slots] if "pg_replication_slots" in query else []
         if "pg_drop_replication_slot" in query:
             self.slots = []
-        return type("R", (), {"fetchall": lambda _: rows, "fetchone": lambda _: rows[0] if rows else None})()
+        return type(
+            "R", (), {"fetchall": lambda _: rows, "fetchone": lambda _: rows[0] if rows else None}
+        )()
 
     def __enter__(self):
         return self
@@ -66,25 +75,45 @@ class FakeApi:
 
 def test_reset_runs_steps_in_order(capsys):
     conn, api, deleted = FakeConn(["tohaku_payments_cdc"]), FakeApi(), []
-    steps = reset_source(S, None, api, "oltp_test", connect=lambda *a, **k: conn, delete_topics=deleted.extend)
+    steps = reset_source(
+        S, None, api, "oltp_test", connect=lambda *a, **k: conn, delete_topics=deleted.extend
+    )
     assert [c[0] for c in api.calls] == ["stop", "offsets", "delete"]
-    assert deleted == ["tohaku.oltp.public.payment_intent", "tohaku.oltp.public.payment_attempt",
-                       "tohaku.oltp.cdc.heartbeat", "tohaku.oltp.transaction", "__debezium-heartbeat.tohaku.oltp"]
+    assert deleted == [
+        "tohaku.oltp.public.payment_intent",
+        "tohaku.oltp.public.payment_attempt",
+        "tohaku.oltp.cdc.heartbeat",
+        "tohaku.oltp.transaction",
+        "__debezium-heartbeat.tohaku.oltp",
+    ]
     joined = "\n".join(conn.sql)
-    assert joined.index("pg_drop_replication_slot") < joined.index("DROP PUBLICATION") < joined.index("TRUNCATE")
+    assert (
+        joined.index("pg_drop_replication_slot")
+        < joined.index("DROP PUBLICATION")
+        < joined.index("TRUNCATE")
+    )
     assert steps[-1].startswith("truncate")
 
 
 def test_reset_touches_nothing_when_a_foreign_slot_exists():
     conn, api, deleted = FakeConn(["tohaku_payments_cdc", "other"]), FakeApi(), []
     with pytest.raises(CdcError):
-        reset_source(S, None, api, "oltp_test", connect=lambda *a, **k: conn, delete_topics=deleted.extend)
+        reset_source(
+            S, None, api, "oltp_test", connect=lambda *a, **k: conn, delete_topics=deleted.extend
+        )
     assert api.calls == [] and deleted == []
     assert not any("DROP" in q or "TRUNCATE" in q or "pg_drop" in q for q in conn.sql)
 
 
-@pytest.mark.parametrize("args", [["segment", "2025-12-01", "rm-rf"], ["segment", "not-a-date", "none"],
-                                  ["explode"], ["reconcile", "x;y", "2025-11-01", "2025-11-08"]])
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["segment", "2025-12-01", "rm-rf"],
+        ["segment", "not-a-date", "none"],
+        ["explode"],
+        ["reconcile", "x;y", "2025-11-01", "2025-11-08"],
+    ],
+)
 def test_campaign_rejects_bad_arguments(args):
     r = subprocess.run([str(CAMPAIGN), *args], capture_output=True, env={"PATH": "/usr/bin:/bin"})
     assert r.returncode == 2, r.stderr

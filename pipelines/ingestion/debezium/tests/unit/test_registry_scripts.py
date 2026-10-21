@@ -1,4 +1,5 @@
 """registry-backup.sh and registry-restore.sh with stubbed docker/uv: ordering, URL source and project guards."""
+
 import os
 import stat
 import subprocess
@@ -27,13 +28,20 @@ while [[ $# -gt 0 ]]; do [[ $1 == --output ]] && echo '{"max_id": 1}' > "$2"; sh
 """)
     for f in bin_dir.iterdir():
         f.chmod(f.stat().st_mode | stat.S_IEXEC)
-    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "STUB_LOG": str(log),
-           "TOHAKU_BACKUP_DIR": str(tmp_path / "backups"), "TOHAKU_REGISTRY_URL": "http://wrong-registry:1"}
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "STUB_LOG": str(log),
+        "TOHAKU_BACKUP_DIR": str(tmp_path / "backups"),
+        "TOHAKU_REGISTRY_URL": "http://wrong-registry:1",
+    }
     return env, log, tmp_path
 
 
 def run(script, env, *args):
-    return subprocess.run(["bash", str(SCRIPTS / script), *args], env=env, capture_output=True, text=True)
+    return subprocess.run(
+        ["bash", str(SCRIPTS / script), *args], env=env, capture_output=True, text=True
+    )
 
 
 def test_backup_records_metadata_before_the_dump_from_the_dumped_project(stubs):
@@ -59,6 +67,19 @@ def test_restore_main_override_accepts_only_the_main_project(stubs):
     dump = tmp / "d.sql"
     dump.write_text("-- dump")
     assert run("registry-restore.sh", env, str(dump), "tohaku-cdc").returncode == 2
-    assert run("registry-restore.sh", {**env, "TOHAKU_RESTORE_MAIN": "1"}, str(dump), "some-other-project").returncode == 2
-    assert run("registry-restore.sh", {**env, "TOHAKU_RESTORE_MAIN": "1"}, str(dump), "tohaku-cdc").returncode == 0
+    assert (
+        run(
+            "registry-restore.sh",
+            {**env, "TOHAKU_RESTORE_MAIN": "1"},
+            str(dump),
+            "some-other-project",
+        ).returncode
+        == 2
+    )
+    assert (
+        run(
+            "registry-restore.sh", {**env, "TOHAKU_RESTORE_MAIN": "1"}, str(dump), "tohaku-cdc"
+        ).returncode
+        == 0
+    )
     assert run("registry-restore.sh", env, str(dump), "tohaku-cdc-test-x").returncode == 0

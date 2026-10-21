@@ -1,4 +1,5 @@
 """Source independent runtime acceptance."""
+
 import subprocess
 from pathlib import Path
 import time
@@ -13,7 +14,11 @@ pytestmark = pytest.mark.runtime
 
 def test_runtime_has_postgres_plugin():
     plugins = httpx.get("http://127.0.0.1:18083/connector-plugins", timeout=5).json()
-    assert any(p["class"] == "io.debezium.connector.postgresql.PostgresConnector" and p["version"] == "3.3.2.Final" for p in plugins)
+    assert any(
+        p["class"] == "io.debezium.connector.postgresql.PostgresConnector"
+        and p["version"] == "3.3.2.Final"
+        for p in plugins
+    )
     assert httpx.get("http://127.0.0.1:18083/", timeout=5).json()["version"] == "4.1.1"
 
 
@@ -21,7 +26,13 @@ def test_runtime_topic_contract():
     admin = AdminClient({"bootstrap.servers": "127.0.0.1:19092"})
     metadata = admin.list_topics(timeout=10)
     internal = ["tohaku-connect-" + name for name in ("configs", "offsets", "status")]
-    output = ["tohaku.oltp.public.payment_intent", "tohaku.oltp.public.payment_attempt", "tohaku.oltp.cdc.heartbeat", "tohaku.oltp.transaction", "__debezium-heartbeat.tohaku.oltp"]
+    output = [
+        "tohaku.oltp.public.payment_intent",
+        "tohaku.oltp.public.payment_attempt",
+        "tohaku.oltp.cdc.heartbeat",
+        "tohaku.oltp.transaction",
+        "__debezium-heartbeat.tohaku.oltp",
+    ]
     for name in internal + output:
         topic = metadata.topics[name]
         assert not topic.error
@@ -44,8 +55,20 @@ def test_broker_restart_preserves_acknowledged_record():
         producer.produce(topic, value=b"persisted", on_delivery=lambda err, msg: errors.append(err))
         assert producer.flush(10) == 0
         assert errors == [None]
-        subprocess.run(["docker", "compose", "restart", "kafka"], check=True, timeout=60, cwd=Path(__file__).resolve().parents[5])
-        consumer = Consumer({"bootstrap.servers": "127.0.0.1:19092", "group.id": topic, "auto.offset.reset": "earliest", "isolation.level": "read_committed"})
+        subprocess.run(
+            ["docker", "compose", "restart", "kafka"],
+            check=True,
+            timeout=60,
+            cwd=Path(__file__).resolve().parents[5],
+        )
+        consumer = Consumer(
+            {
+                "bootstrap.servers": "127.0.0.1:19092",
+                "group.id": topic,
+                "auto.offset.reset": "earliest",
+                "isolation.level": "read_committed",
+            }
+        )
         try:
             consumer.subscribe([topic])
             deadline = time.monotonic() + 60
