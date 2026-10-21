@@ -40,6 +40,10 @@ def main(argv: list[str] | None = None) -> int:
     reconcile.add_argument("--policy", type=Path, default=_DEFAULT_POLICY)
     reset = commands.add_parser("reset", help="Drop connector, offsets, slot, publication, topics and TRUNCATE oltp_test")
     reset.add_argument("--confirm", required=True, help="the source database name, typed by the operator")
+    meta = commands.add_parser("registry-meta", help="Write id/version metadata next to a registry backup")
+    meta.add_argument("--output", type=Path, required=True)
+    fresh = commands.add_parser("registry-freshness", help="Fail when the registry has schemas newer than the backup")
+    fresh.add_argument("--meta", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "metrics":
@@ -49,6 +53,19 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "render-monitoring":
             from .metrics import render_pg_queries
             args.output.write_text(render_pg_queries(os.environ.get("TOHAKU_SLOT_NAME") or "tohaku_payments_cdc"))
+        elif args.command in {"registry-meta", "registry-freshness"}:
+            # Needs only the registry URL, never source credentials.
+            import httpx
+            from .registry import backup_is_stale, write_backup_meta
+            url = os.environ.get("TOHAKU_REGISTRY_URL") or "http://registry:8080"
+            with httpx.Client(base_url=url, timeout=10) as client:
+                if args.command == "registry-meta":
+                    print(f"Registry metadata written: {write_backup_meta(client, args.output)}")
+                elif backup_is_stale(client, args.meta):
+                    print("STALE: the registry has schema versions newer than the backup")
+                    return 2
+                else:
+                    print("FRESH: the backup holds every registered schema version")
         elif args.command == "benchmark":
             from .benchmark import BenchmarkConfig, run_benchmark, run_namespace
             try:

@@ -26,7 +26,7 @@ class TestContext:
 
     def __init__(self, settings, run_id):
         self.settings, self.run_id = settings, run_id
-        self.db = self.api = self.consumer = None
+        self.db = self.api = self.consumer = self.decoder = None
         self.owned = set()
         self.events = []
         self.verified = False
@@ -86,7 +86,7 @@ class TestContext:
 
     def events_until(self, predicate, timeout_s=120):
         try:
-            pending = collect_events(self.consumer, lambda batch: predicate(self.events + batch), timeout_s)
+            pending = collect_events(self.consumer, lambda batch: predicate(self.events + batch), timeout_s, self.decoder)
         except CdcError as error:
             if error.code != "TIMEOUT": raise
             keys = sorted(self.owned)[:5]

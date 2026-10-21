@@ -50,3 +50,19 @@ def test_subject_override_roundtrip_uses_native_delete(cdc):
         assert registry.effective_mode(client, subject) == "FULL_TRANSITIVE"
         client.delete("/apis/ccompat/v7/subjects/" + subject)
         client.delete("/apis/ccompat/v7/subjects/" + subject, params={"permanent": "true"})
+
+
+def test_stale_backup_is_detected_after_a_new_schema_version(cdc, tmp_path):
+    from tohaku_cdc import registry
+    meta = tmp_path / "dump.sql.meta.json"
+    subject = cdc.run_id + ".fresh.Value"
+    with registry.make_client(cdc.settings) as client:
+        registry.write_backup_meta(client, meta)
+        assert not registry.backup_is_stale(client, meta)
+        httpx.post(os.environ["TOHAKU_REGISTRY_URL"] + "/apis/ccompat/v7/subjects/" + subject + "/versions",
+                   json={"schema": '{"type":"record","name":"F","fields":[{"name":"a","type":"string"}]}'}, timeout=10).raise_for_status()
+        try:
+            assert registry.backup_is_stale(client, meta)
+        finally:
+            client.delete("/apis/ccompat/v7/subjects/" + subject)
+            client.delete("/apis/ccompat/v7/subjects/" + subject, params={"permanent": "true"})

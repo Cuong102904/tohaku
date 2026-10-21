@@ -66,3 +66,10 @@ def test_registry_unreachable_is_dependency_error():
     with pytest.raises(CdcError) as error:
         decoder(error=ConnectionError("refused http://registry:8080")).decode("t", wire(7, {"attempt_id": "a"}), is_key=True)
     assert error.value.code == "DEPENDENCY" and "registry:8080" not in error.value.public_message
+
+
+def test_wire_schema_id_reads_the_five_byte_header():
+    from tohaku_cdc.avro import wire_schema_id
+    assert wire_schema_id(b"\0\0\0\x01\x2cpayload") == 300
+    assert wire_schema_id(None) is None and wire_schema_id(b"") is None
+    assert wire_schema_id(b"\x01\0\0\0\x07x") is None and wire_schema_id(b"\0\0\0") is None

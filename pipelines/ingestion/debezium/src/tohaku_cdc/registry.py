@@ -2,6 +2,9 @@
 
 All functions take an ``httpx.Client`` whose ``base_url`` is the registry root (``make_client``).
 """
+import json
+from datetime import datetime, timezone
+from pathlib import Path
 from urllib.parse import quote
 import httpx
 from .settings import CdcError, CheckResult, Settings
@@ -69,3 +72,49 @@ def check_registry(client: httpx.Client) -> CheckResult:
     if mode != REQUIRED_MODE:
         return CheckResult("REGISTRY", False, f"Compatibility mode is {mode}, expected {REQUIRED_MODE}")
     return CheckResult("REGISTRY", True, f"Compatibility mode {REQUIRED_MODE}")
+
+
+def registry_stats(client: httpx.Client) -> tuple[int, int]:
+    """(newest globalId, number of schema versions); globalId grows with every new version."""
+    response = _request(client, "GET", _NATIVE + "/search/versions",
+                        params={"limit": 1, "orderby": "globalId", "order": "desc"})
+    try:
+        response.raise_for_status()
+        body = response.json()
+        return (int(body["versions"][0]["globalId"]) if body["versions"] else 0, int(body["count"]))
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError):
+        raise CdcError("DEPENDENCY", "Schema registry returned an unexpected answer") from None
+
+
+def write_backup_meta(client: httpx.Client, path: Path) -> dict:
+    max_id, versions = registry_stats(client)
+    meta = {"max_id": max_id, "versions": versions,
+            "taken_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    path.write_text(json.dumps(meta))
+    return meta
+
+
+def read_backup_meta(path: Path) -> dict:
+    try:
+        meta = json.loads(Path(path).read_text())
+        int(meta["max_id"])
+        return meta
+    except (OSError, ValueError, KeyError, TypeError):
+        raise CdcError("CONFIG", "Cannot read registry backup metadata") from None
+
+
+def backup_is_stale(client: httpx.Client, meta_path: Path) -> bool:
+    """True when the registry holds a version newer than the backup: restoring it would lose schemas."""
+    return registry_stats(client)[0] > int(read_backup_meta(meta_path)["max_id"])
+
+
+def missing_schema_ids(client: httpx.Client, ids) -> list[int]:
+    """Wire-format ids (contentId) that the registry cannot serve."""
+    missing = []
+    for schema_id in sorted(ids):
+        status = _request(client, "GET", f"{_CCOMPAT}/schemas/ids/{int(schema_id)}").status_code
+        if status == 404:
+            missing.append(schema_id)
+        elif status != 200:
+            raise CdcError("DEPENDENCY", "Schema registry returned an unexpected answer")
+    return missing

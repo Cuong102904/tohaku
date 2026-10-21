@@ -11,6 +11,7 @@ from confluent_kafka.admin import AdminClient, NewTopic
 from tohaku_cdc.settings import CdcError, load_settings
 from tohaku_cdc.source import connect_source
 from tohaku_cdc.bootstrap import bootstrap_source
+from tohaku_cdc.avro import AvroDecoder
 from tohaku_cdc.registry import make_client
 from tohaku_cdc.connect_api import ConnectClient
 from tohaku_cdc.events import consumer_config
@@ -36,6 +37,7 @@ def run_context(policy, run_id, *, fresh=True, consume=True, cleanup=lambda: Tru
     topics = [settings.topic_prefix + ".public." + table for table in ("payment_intent", "payment_attempt")]
     with safe_source(settings) as db, httpx.Client(timeout=10) as client:
         context.db, context.api = db, ConnectClient(settings.connect_url, client)
+        context.decoder = AvroDecoder(settings.registry_url)
         context.verify_source(handoff)
         try:
             if fresh:

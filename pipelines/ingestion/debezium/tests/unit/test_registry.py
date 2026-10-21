@@ -77,3 +77,53 @@ def test_clear_override_uses_native_api():
     assert not any(m == "DELETE" and "/ccompat/" in p for m, p, _ in fake.calls)
     assert registry.effective_mode(client(fake), "t.Value") == "FULL_TRANSITIVE"
     registry.clear_subject_override(client(fake), "t.Value")   # already clear: no error
+
+
+class Versioned(Fake):
+    """Fake that also answers the native version search used for backup metadata."""
+    def __init__(self, max_id=10, count=4, **kw):
+        super().__init__(**kw)
+        self.max_id, self.count = max_id, count
+
+    def __call__(self, request):
+        if request.url.path == "/apis/registry/v3/search/versions":
+            versions = [{"globalId": self.max_id, "contentId": self.max_id}] if self.count else []
+            return httpx.Response(200, json={"count": self.count, "versions": versions})
+        return super().__call__(request)
+
+
+def test_registry_stats_reads_newest_global_id_and_count():
+    assert registry.registry_stats(client(Versioned(max_id=12, count=5))) == (12, 5)
+    assert registry.registry_stats(client(Versioned(count=0))) == (0, 0)
+
+
+def test_backup_meta_roundtrip(tmp_path):
+    meta = tmp_path / "dump.sql.meta.json"
+    registry.write_backup_meta(client(Versioned(max_id=10, count=4)), meta)
+    data = registry.read_backup_meta(meta)
+    assert data["max_id"] == 10 and data["versions"] == 4 and data["taken_at"]
+
+
+def test_stale_backup_detected(tmp_path):
+    meta = tmp_path / "dump.sql.meta.json"
+    registry.write_backup_meta(client(Versioned(max_id=10)), meta)
+    assert not registry.backup_is_stale(client(Versioned(max_id=10)), meta)
+    assert registry.backup_is_stale(client(Versioned(max_id=12)), meta)
+
+
+def test_unreadable_backup_meta_is_config_error(tmp_path):
+    (tmp_path / "bad.json").write_text("{")
+    with pytest.raises(CdcError) as error:
+        registry.read_backup_meta(tmp_path / "bad.json")
+    assert error.value.code == "CONFIG"
+    with pytest.raises(CdcError):
+        registry.read_backup_meta(tmp_path / "missing.json")
+
+
+def test_missing_schema_ids_are_reported():
+    class Ids(Fake):
+        def __call__(self, request):
+            if request.url.path.startswith("/apis/ccompat/v7/schemas/ids/"):
+                return httpx.Response(200 if request.url.path.endswith(("/1", "/3")) else 404, json={})
+            return super().__call__(request)
+    assert registry.missing_schema_ids(client(Ids()), {1, 2, 3, 4}) == [2, 4]

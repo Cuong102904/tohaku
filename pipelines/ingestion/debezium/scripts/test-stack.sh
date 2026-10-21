@@ -5,14 +5,14 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)
 module="$root/pipelines/ingestion/debezium"
 case "$mode" in
   unit) exec uv run --project "$module" pytest "$module/tests/unit" -q ;;
-  source|recovery|benchmark) ;;
+  source|recovery|benchmark|registry) ;;
   wal-loss)
     # CDC-14 needs a dedicated source instance whose owner allows WAL exhaustion.
     if [[ ${TOHAKU_ALLOW_WAL_FAULT:-} != 1 ]]; then
       echo "BLOCKED: CDC-14 requires TOHAKU_ALLOW_WAL_FAULT=1 on a dedicated fault instance" >&2
       exit 3
     fi ;;
-  *) echo "Usage: test-stack.sh unit|source|recovery|wal-loss|benchmark" >&2; exit 2 ;;
+  *) echo "Usage: test-stack.sh unit|source|recovery|registry|wal-loss|benchmark" >&2; exit 2 ;;
 esac
 if [[ -z ${TOHAKU_SOURCE_HANDOFF_FILE:-} || ! -f ${TOHAKU_SOURCE_HANDOFF_FILE:-} ]]; then
   echo "BLOCKED: missing source handoff; no substitute database is allowed" >&2
@@ -112,7 +112,7 @@ record() { # run service action
   printf '{"service":"%s","action":"%s","ns":%s}\n' "$2" "$3" "$(date +%s%N)" >> "$evidence_root/$1/timeline.jsonl"
 }
 fault_service() { # action run service
-  case $3 in kafka|connect) ;; *) echo "Refusing fault on $3" >&2; exit 2 ;; esac
+  case $3 in kafka|connect|registry) ;; *) echo "Refusing fault on $3" >&2; exit 2 ;; esac
   [[ $1 == stop ]] && record "$2" "$3" stop
   "${compose[@]}" "$1" "$3" >/dev/null
   [[ $1 == start ]] && record "$2" "$3" start
@@ -124,7 +124,7 @@ phase() { # run test_file scenario phase
     cdc-tools "/app/tests/integration/$2" -k "$3" -m fault -q
 }
 # Never leave the test stack stopped when a phase fails.
-trap '"${compose[@]}" start kafka connect >/dev/null 2>&1 || true' EXIT
+trap '"${compose[@]}" start kafka registry-db registry connect >/dev/null 2>&1 || true' EXIT
 outage() { # run test_file scenario service seconds
   phase "$1" "$2" "$3" prepare
   fault_service stop "$1" "$4"
@@ -176,6 +176,22 @@ if [[ $mode == benchmark ]]; then
     fault_service start "$base_run" connect
     wait "$pid"
   done
+  exit 0
+fi
+if [[ $mode == registry ]]; then
+  # AV-04: the registry is restarted. AV-05: its database is rebuilt from a dump, with the ids intact.
+  outage "${base_run}_g" test_registry_durability.py test_schemas_survive_registry_restart registry 5
+  run="${base_run}_u"
+  phase "$run" test_registry_durability.py test_schemas_survive_backup_and_restore prepare
+  dump=$(TOHAKU_REGISTRY_URL="http://127.0.0.1:${TOHAKU_REGISTRY_PORT:?Set TOHAKU_REGISTRY_PORT}" \
+    bash "$module/scripts/registry-backup.sh" "$COMPOSE_PROJECT_NAME")
+  record "$run" registry stop
+  "${compose[@]}" rm -sf registry registry-db >/dev/null
+  docker volume rm "${COMPOSE_PROJECT_NAME}_registry-db-data" >/dev/null   # owned test volume: project name verified above
+  bash "$module/scripts/registry-restore.sh" "$dump" "$COMPOSE_PROJECT_NAME"
+  record "$run" registry start
+  wait_connect
+  phase "$run" test_registry_durability.py test_schemas_survive_backup_and_restore assert-recovered
   exit 0
 fi
 if [[ $mode == wal-loss ]]; then
