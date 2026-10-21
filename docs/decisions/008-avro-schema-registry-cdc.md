@@ -8,24 +8,27 @@
 
 Lát 2 chọn JSON kèm schema trong từng message để người mới dễ đọc, và ghi rõ "chưa thêm Schema Registry". Lựa chọn đó chưa được khảo sát kỹ. Khi chạy CDC trên nguồn simulator, mỗi message nặng khoảng 17KB vì lặp lại toàn bộ schema, và một tháng dữ liệu không vừa ổ đĩa.
 
-Iceberg Kafka Connect sink (decision `006`) nhận record dạng struct hoặc map qua converter của Kafka Connect và không đòi schema nhúng trong message. `DebeziumTransform` của sink mong đợi record có kiểu và hiện còn ở mức thử nghiệm. Avro kèm registry cho record có kiểu mà message không phải mang schema.
+Iceberg Kafka Connect sink (decision `006`) nhận record dạng struct hoặc map qua converter của Kafka Connect và không đòi schema nhúng trong message. `DebeziumTransform` của sink mong đợi record có kiểu và hiện còn ở mức thử nghiệm. Avro kèm registry cho record có kiểu mà message không phải mang schema. Quyết định này không phụ thuộc vào việc sink hoặc `DebeziumTransform` dùng được hay không: Avro vẫn đáng chọn nhờ message nhỏ và kiểu dữ liệu chặt, không dựa vào một tính năng còn thử nghiệm.
 
 Spike bỏ đi ngày 2026-10-21 (Debezium 3.3.2, Apicurio 3.3.3, Kafka 4.1.1, schema Hyperswitch v1 đầy đủ, 6.446 đơn từ simulator) cho kết quả:
 
 - Debezium ghi Avro được cả snapshot lẫn streaming; Python đọc lại đúng kiểu qua API tương thích Confluent.
 - Giá trị trung bình 659 B (`payment_intent`) và 1.208 B (`payment_attempt`), so với khoảng 17KB: nhỏ hơn 14–26 lần.
-- Thêm cột nullable được đăng ký thành version mới. Đổi kiểu cột bị registry từ chối, task chuyển FAILED, không ghi gì sai vào Kafka.
-- Chế độ tương thích mặc định của registry là `NONE` (không chặn gì).
+- Chế độ tương thích mặc định của registry là `NONE` (không chặn gì). Mọi kết quả chặn/qua dưới đây chỉ đúng **sau khi đặt `FULL_TRANSITIVE` bằng tay**.
+- Dưới `FULL_TRANSITIVE`: thêm cột nullable được đăng ký thành version mới; đổi kiểu cột bị từ chối, task chuyển FAILED, không ghi gì sai vào Kafka.
+- Vòng thử thứ hai (10 ca DDL kiểu migration Hyperswitch, chi tiết ở spec mục 5): thêm cột `NOT NULL DEFAULT` literal qua được vì Debezium đưa default vào schema; `DROP`/`RENAME` cột NOT NULL không default và `SET NOT NULL` bị chặn; `RENAME` cột nullable qua được dù là thay đổi phá vỡ về ngữ nghĩa. Kiểm tra của registry chỉ ở mức cú pháp schema.
+- Registry treo trong lúc streaming làm pipeline **đứng** (trạng thái task vẫn `RUNNING`), và tự chạy tiếp khi registry quay lại, không mất dữ liệu.
 
 ## Quyết định
 
 1. Debezium ghi key và value bằng **Avro** qua `io.apicurio.registry.utils.converter.AvroConverter`, định dạng message kiểu Confluent (byte 0, 4 byte id, dữ liệu). Schema nằm trong registry, không nằm trong message.
 2. Registry là **Apicurio Registry**, ghim phiên bản, giấy phép Apache 2.0. Các công cụ Python đọc qua endpoint tương thích Confluent của nó.
 3. Registry **lưu schema trong một PostgreSQL riêng** trong Compose của CDC. Không đặt trong database nguồn, không đặt trong Kafka, không dùng kho trong bộ nhớ.
-4. Chế độ tương thích là **`FULL_TRANSITIVE`**, do bootstrap đặt và preflight kiểm tra. Registry ở chế độ khác thì không được đăng ký connector.
-5. Backup registry là điều kiện bắt buộc: dữ liệu Avro trong Kafka chỉ đọc được khi registry còn đúng các id. Khôi phục phải giữ nguyên id.
+4. Chế độ tương thích là **`FULL_TRANSITIVE`** đặt toàn cục, do bootstrap đặt và preflight kiểm tra. Registry ở chế độ khác thì không được đăng ký connector. Ngoại lệ theo subject chỉ là biện pháp tạm có quy trình và có ghi nhận (spec mục 5).
+5. Backup registry là điều kiện bắt buộc: dữ liệu Avro trong Kafka chỉ đọc được khi registry còn đúng các id. Khôi phục phải giữ nguyên id. Backup chạy định kỳ, ngay trước mỗi migration của nguồn và sau mỗi version schema mới, kèm kiểm tra độ mới (spec mục 5): bản backup cũ hơn version schema hiện hành thì khôi phục xong không đọc được message mới nhất.
 6. Registry thuộc hạ tầng CDC. Không dùng chung Postgres với nguồn. Việc gộp Postgres của registry với Postgres của catalog Lakekeeper để dành cho lát lakehouse.
-7. Chuyển đổi sang Avro làm trên nguồn thử nghiệm bằng cách dựng lại topic từ trạng thái sạch (đường `reset` đã có). Quy trình chuyển đổi cho môi trường có dữ liệu thật cần quyết định riêng.
+7. `apicurio.registry.auto-register=true` là lựa chọn của **POC**, vì Debezium tự sinh schema từ bảng nguồn. Môi trường thật phải quyết định riêng (đăng ký schema qua quy trình có kiểm soát, giới hạn quyền ghi vào registry), và không được kế thừa giá trị này như mặc định.
+8. Chuyển đổi sang Avro làm trên nguồn thử nghiệm bằng cách dựng lại topic từ trạng thái sạch (đường `reset` đã có). Quy trình chuyển đổi cho môi trường có dữ liệu thật cần quyết định riêng.
 
 ## Các lựa chọn đã cân nhắc
 
@@ -49,6 +52,8 @@ Nơi lưu schema của registry:
 ## Hệ quả
 
 - Thêm hai container (registry và database của nó) và một bài toán backup mới.
+- Registry nằm trên đường dữ liệu: registry treo thì pipeline đứng mà không báo `FAILED`. Cần cảnh báo riêng.
+- DDL ở nguồn trở thành việc phải phối hợp: DDL bị chặn làm task `FAILED`, WAL dồn trong slot và bị giới hạn bởi `max_slot_wal_keep_size`; quá giới hạn thì phải snapshot lại. Quy trình xử lý ở spec mục 5.
 - Image Connect thêm gói converter khoảng 64MB (khoảng 105 jar).
 - Module Python CDC thêm thư viện schema registry và Avro; test đọc schema từ registry thay vì từ message.
 - Message nhỏ đi nhiều lần, nên chiến dịch kiểm thử một tháng dữ liệu có thể vừa ổ đĩa (cần đo, không phải cam kết).

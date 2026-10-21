@@ -3,7 +3,7 @@
 - **Ngày:** 2026-10-21
 - **Quyết định nền:** `docs/decisions/008-avro-schema-registry-cdc.md`
 - **Thay thế một phần:** mục converter của `2026-10-19-cdc-slice-2-design.md`
-- **Nguồn thử nghiệm:** `oltp_test` của simulator. Không chạm `origin`; chỉ `customer`.
+- **Nguồn thử nghiệm:** `oltp_test` của simulator.
 
 ## 1. Mục đích
 
@@ -38,7 +38,7 @@ PostgreSQL nguồn ─WAL→ Kafka Connect worker ─ Debezium connector
         reconcile / benchmark / test (Python) ── tra schema theo id ──► registry (API tương thích Confluent)
 ```
 
-Registry không nằm trên đường dữ liệu. Converter và client giữ cache `schema ↔ id`, nên registry chỉ bị gọi khi gặp schema mới hoặc id chưa biết.
+Registry **nằm trên đường dữ liệu** của connector với cấu hình này. Spike: registry bị treo (`docker pause`, request không trả lời) thì một thay đổi ở nguồn không tới được Kafka trong 25 giây, trạng thái task vẫn `RUNNING`, và task khởi động lại lúc đó cũng không tiến triển; khi registry quay lại cả hai thay đổi đến nơi, không mất dữ liệu. Chưa biết vì sao đứng (cache hết hạn hay không có cache) và chưa thử kiểu từ chối kết nối (registry tắt hẳn). Client Python tra schema theo id và giữ cache, nên phía đọc chỉ cần registry khi gặp id chưa biết.
 
 ## 3. Thành phần và cấu hình
 
@@ -54,6 +54,10 @@ Registry không nằm trên đường dữ liệu. Converter và client giữ ca
 | Thuộc tính converter (key và value, đều cần) | `apicurio.registry.url`, `apicurio.registry.auto-register=true`, `apicurio.registry.find-latest=true`, `apicurio.registry.as-confluent=true`, `apicurio.registry.headers.enabled=false`, `apicurio.registry.use-id=contentId` |
 | Thuộc tính connector | `schema.name.adjustment.mode=avro`; bỏ `key.converter.schemas.enable` và `value.converter.schemas.enable` |
 | Chế độ tương thích | `FULL_TRANSITIVE` qua `PUT /apis/ccompat/v7/config` (`{"compatibility":"FULL_TRANSITIVE"}`) |
+
+**Subject và phạm vi chế độ tương thích.** Quan sát trong spike, mỗi topic bảng sinh ba nhóm subject: `<topic>-key`, `<topic>-value` (envelope Debezium, chỉ tham chiếu tới các bản ghi con) và `<topic>.Value` (schema của dòng dữ liệu, nơi cột thật sự nằm); hai bản ghi dùng chung `io.debezium.connector.postgresql.Source` và `event.block` có subject riêng. Chế độ `FULL_TRANSITIVE` đặt **toàn cục** nên áp cho tất cả các subject trên, kể cả hai subject dùng chung. Tooling không được giả định mọi subject có dạng `<topic>-key`/`<topic>-value`. Ngoại lệ theo subject chỉ làm theo runbook ở mục 5.
+
+`apicurio.registry.auto-register=true` là lựa chọn của POC (decision 008, mục 7), không phải mặc định cho môi trường thật.
 
 Cấu hình converter đặt **trên connector** (`connectors/payments.json`), không đặt làm mặc định của worker. Worker giữ JSON cho các topic nội bộ của Connect (config, offset, status); Kafka Connect dùng JSON cho các topic đó bất kể cấu hình.
 
@@ -74,12 +78,40 @@ Cấu hình converter đặt **trên connector** (`connectors/payments.json`), k
 
 ## 5. Vận hành và an toàn
 
-- **Backup:** một lệnh/script `pg_dump` của `registry-db` ra `.data/cdc/registry-backup/` (gitignored). **Khôi phục** vào registry mới phải giữ nguyên id: sau khi khôi phục, các message Avro đã có trong Kafka đọc lại được và bản đối soát cho cùng kết quả. Đây là yêu cầu cứng vì dựng lại registry từ đầu làm đổi id và biến message cũ thành vô nghĩa.
-- **Registry ngừng:** hành vi mong đợi (cần xác nhận bằng test): dữ liệu đang chạy với schema đã cache vẫn đi tiếp; chỉ phần cần schema mới (khởi động lại converter, consumer mới, DDL mới) bị chặn. Không được mất hay nhân đôi dữ liệu khi registry quay lại.
-- **Đổi schema ở nguồn:** thêm cột nullable qua; đổi kiểu cột bị registry từ chối, task `FAILED`, không ghi gì sai. Cảnh báo connector failed hiện có phải bắt được tình huống này.
+- **Backup:** script `pg_dump` của `registry-db` ra `.data/cdc/registry-backup/` (gitignored). Lịch: hằng ngày; ngay trước mỗi migration của nguồn; sau mỗi lần có version schema mới. Mỗi bản backup ghi kèm id lớn nhất và số version của registry lúc dump. **Kiểm tra độ mới:** cảnh báo khi registry có id lớn hơn id lớn nhất trong bản backup mới nhất, vì khôi phục từ bản cũ hơn schema hiện hành làm message mới nhất không đọc được. **Khôi phục** vào registry mới phải giữ nguyên id (yêu cầu cứng: dựng lại từ đầu làm đổi id và biến message cũ thành vô nghĩa). Cơ chế export/import của Apicurio có giữ id hay không chưa kiểm; `pg_dump` là đường mặc định.
+- **Registry ngừng:** xem mục 2 (đứng, không `FAILED`). Phải có cảnh báo bắt được registry không trả lời **và** độ trễ connector tăng khi trạng thái task vẫn `RUNNING`. Quay lại: tự chạy tiếp, không mất hay nhân đôi dữ liệu (đã thấy với kiểu treo).
+- **Nâng cấp Debezium hoặc Apicurio:** phong bì event (`Source`, `event.block`) có thể thêm trường ở phiên bản mới; `FULL_TRANSITIVE` sẽ từ chối nếu trường mới không có default, và connector `FAILED` ngay khi nâng cấp. Trước khi nâng cấp ở môi trường nào có dữ liệu: chạy phiên bản mới trên stack test với registry đã khôi phục từ môi trường đó và xác nhận schema mới tương thích với mọi version đã đăng ký; chạy lại AV-01..03.
 - **Giám sát:** thêm kiểm tra registry sống (và registry-db) vào Prometheus; cảnh báo khi registry không trả lời. Chi tiết metric do builder chọn theo thứ Apicurio phơi ra. Không đổi ngưỡng cảnh báo hiện có nếu không ghi finding.
 - **Dọn dẹp test:** project Compose `tohaku-cdc-test-*`, DB tên kết thúc `_test`, chỉ xóa tài nguyên do mình tạo, như các quy tắc đang có. Không `TRUNCATE` `oltp_test` ngoài lệnh `reset`.
 - **Chuyển đổi:** không có migration dữ liệu. Với nguồn thử nghiệm: dựng lại stack/topic từ trạng thái sạch (đường `reset` hiện có hoặc volume Kafka mới), đăng ký connector Avro, snapshot lại. JSON và Avro không được lẫn trong cùng một topic.
+
+### DDL ở nguồn và runbook khi bị registry chặn
+
+Kết quả thử trong spike (Debezium 3.3.2, Apicurio 3.3.3, `FULL_TRANSITIVE`; mỗi ca một bảng và một connector; kích hoạt bằng UPDATE đổi dữ liệu đầu tiên sau DDL. Bảng thử: `id text PK`, `keep text NOT NULL` không default, `opt text`, `nn text NOT NULL DEFAULT 'd'`). Chưa thử cột enum, `jsonb`, `numeric`.
+
+| DDL | Kết quả | Ghi chú |
+|---|---|---|
+| `ADD COLUMN` nullable | Qua | default null |
+| `ADD COLUMN … NOT NULL DEFAULT <literal>` (text, boolean) | Qua | Debezium đưa default vào schema |
+| `ADD COLUMN … NOT NULL DEFAULT now()` | Qua | default trong schema là `0` (epoch), không phải default thật: reader cũ đọc ra 1970-01-01 |
+| `DROP COLUMN` nullable | Qua | |
+| `DROP COLUMN` NOT NULL **có** default | Qua | |
+| `DROP COLUMN` NOT NULL **không** default | **Chặn** | task `FAILED` |
+| `RENAME COLUMN` nullable | Qua | registry thấy "bớt một cột, thêm một cột": downstream mất dữ liệu cột cũ mà không báo |
+| `RENAME COLUMN` NOT NULL không default | **Chặn** | |
+| Đổi kiểu cột | **Chặn** | |
+| `SET NOT NULL` trên cột nullable | **Chặn** | |
+
+Hai hệ quả: kiểm tra của registry chỉ ở mức cú pháp schema nên **vừa chặn nhầm vừa bỏ sót** (rename nullable qua mà vẫn phá downstream); và Debezium chỉ phát hiện DDL ở DML đầu tiên sau đó (UPDATE không đổi giá trị không phát event), nên pipeline có thể dừng muộn hơn lúc migration chạy.
+
+**Runbook khi DDL bị chặn** (task `FAILED`, lỗi `RuleViolation`):
+
+1. **Đồng hồ.** Slot giữ WAL từ điểm lỗi, giới hạn bởi `max_slot_wal_keep_size` do chủ nguồn đặt (simulator: 1GB). Thời gian còn lại ≈ ngân sách WAL còn lại ÷ tốc độ WAL; tốc độ này đo ở đoạn B1 của chiến dịch (plan `cdc-real-source`). Vượt ngân sách thì slot mất WAL và phải snapshot lại (ca CDC-14/CR-05).
+2. **Chọn cách xử lý**, theo thứ tự ưu tiên:
+   - Nguồn điều chỉnh DDL cho tương thích (ví dụ chuyển cột sang nullable hoặc thêm default trước, gỡ cột sau: hai bước). Ưu tiên nhất; migration phải được báo trước và thử trên stack test.
+   - Chấp nhận thay đổi phá vỡ có chủ đích: đặt `NONE` tạm cho **cả hai** subject (`<topic>.Value` và `<topic>-value`) bằng `PUT /apis/ccompat/v7/config/<subject>`, khởi động lại connector (đã thử: task `RUNNING`, version mới được đăng ký), rồi **gỡ ngoại lệ bằng API gốc** `DELETE /apis/registry/v3/groups/default/artifacts/<subject>/rules/COMPATIBILITY`. **Cái bẫy:** `DELETE /apis/ccompat/v7/config/<subject>` trả 200 nhưng không gỡ gì, subject ở lại `NONE`. Luôn xác nhận bằng `GET …/config/<subject>?defaultToGlobal=true`. Bước này phá hợp đồng với downstream: cần chủ downstream đồng ý và ghi finding.
+   - Dựng topic mới (đổi tiền tố) và snapshot lại, cho thay đổi lớn. Chưa thử; cần quyết định riêng.
+3. **Sau khi xử lý:** task `RUNNING`, độ trễ về bình thường, chế độ hiệu lực của mọi subject là `FULL_TRANSITIVE`, đã ghi finding.
 
 ## 6. Kiểm thử và nghiệm thu
 
@@ -91,13 +123,14 @@ Mỗi dòng cần một test (unit hoặc integration), thấy đỏ trước kh
 | AV-02 | Snapshot và streaming ghi Avro; mọi topic bảng và `transaction` đọc lại được; số dòng và số op khớp nguồn |
 | AV-03 | `reconcile` trên Avro cho 0 missing, 0 extra, 0 mismatched với cùng dữ liệu simulator như trước |
 | AV-04 | Registry khởi động lại: schema còn, message cũ đọc được |
-| AV-05 | Sao lưu rồi khôi phục vào registry mới: id giữ nguyên, đối soát vẫn đúng |
-| AV-06 | Thêm cột nullable: connector chạy tiếp, version mới xuất hiện |
-| AV-07 | Đổi kiểu cột: registry từ chối, task `FAILED`, không message sai trong topic, cảnh báo bắt được |
+| AV-05 | Sao lưu rồi khôi phục vào registry mới: id giữ nguyên; **mọi id schema xuất hiện trong mọi topic CDC đều có trong registry đã khôi phục** (quét toàn bộ topic, không chỉ nhóm message của test); đối soát vẫn đúng. Kiểm tra độ mới bắt được bản backup cũ hơn version schema hiện hành |
+| AV-06 | Từng dòng của bảng DDL (mục 5) cho đúng kết quả đã ghi (Qua/Chặn); với ca Qua: connector chạy tiếp, version mới xuất hiện |
+| AV-07 | Với mỗi ca bị chặn: task `FAILED`, không message sai trong topic, cảnh báo bắt được; runbook mục 5 đưa pipeline về `RUNNING` và gỡ ngoại lệ (chế độ hiệu lực của cả hai subject là `FULL_TRANSITIVE`, kiểm bằng API gốc, không chỉ bằng API Confluent) |
 | AV-08 | Preflight đỏ khi chế độ tương thích khác `FULL_TRANSITIVE` hoặc registry không trả lời |
-| AV-09 | Registry ngừng trong lúc streaming: hành vi như mục 5, không mất/nhân đôi dữ liệu khi quay lại |
+| AV-09 | Registry treo và registry tắt hẳn trong lúc streaming, kể cả khi task khởi động lại lúc đó: ghi nhận hành vi (với kiểu treo đã thấy pipeline đứng, task vẫn `RUNNING`); có cảnh báo; khi quay lại tự chạy tiếp, không mất hay nhân đôi dữ liệu |
 | AV-10 | Test quyền riêng tư: cột PII vắng mặt trong schema đã đăng ký và trong message |
 | AV-11 | Message sai định dạng (không byte 0, id lạ, Avro hỏng) cho lỗi công khai, không lộ nội dung; tombstone vẫn đúng |
+| AV-13 | Nâng cấp phiên bản Debezium trên stack test với registry khôi phục từ môi trường nguồn: schema envelope mới được kiểm tương thích với mọi version đã đăng ký trước khi nâng cấp thật |
 | AV-12 | Toàn bộ suite CDC hiện có (unit, source, recovery, benchmark) chạy xanh trên Avro; ghi lại kích thước message trung bình theo bảng |
 
 ## 7. Phạm vi file (dự kiến)
@@ -115,9 +148,11 @@ Sửa: `infra/services/kafka-connect/Dockerfile`; `docker-compose.yml`; `pipelin
 
 ## 9. Rủi ro và điều chưa kiểm
 
-- **Chưa kiểm:** Iceberg sink đọc Avro (kể cả `DebeziumTransform`, đang thử nghiệm); registry khởi động lại hoặc ngừng; Apicurio trên Postgres; tombstone với key Avro; exactly-once khi Connect khởi động lại; `confluent-kafka==2.11.1` với extras.
+- **Chưa kiểm:** Iceberg sink đọc Avro (kể cả `DebeziumTransform`, đang thử nghiệm); registry khởi động lại, hoặc ngừng kiểu từ chối kết nối (mới thử kiểu treo); Apicurio trên Postgres; cột kiểu enum/`jsonb`/`numeric` trong ma trận DDL; tombstone với key Avro; exactly-once khi Connect khởi động lại; `confluent-kafka==2.11.1` với extras.
 - **Tài liệu Debezium về Avro có chỗ không nhất quán** (đường dẫn `v2`/`v3`, giá trị `use-id`, tên thuộc tính điều chỉnh tên). Cấu hình ở mục 3 là thứ đã chạy được trong spike với đúng phiên bản ghim, nhưng đổi phiên bản Debezium hoặc Apicurio phải chạy lại AV-01..AV-03.
-- **Phụ thuộc mới ở đường nóng:** converter gọi registry khi gặp schema mới; registry ngừng lúc DDL mới sẽ chặn connector. Chấp nhận, vì registry không nằm trên đường dữ liệu cho schema đã cache.
+- **Phụ thuộc mới ở đường nóng:** registry treo làm pipeline đứng mà không báo `FAILED` (đã thấy trong spike); WAL dồn trong slot trong lúc đó. Cần cảnh báo riêng (mục 5) và nằm trong danh sách rủi ro của chủ nguồn.
+- **DDL phá hợp đồng nhưng vẫn qua** (rename cột nullable) hoặc **bị chặn dù hợp lệ** (drop cột NOT NULL không default): chặn của registry không thay được việc phối hợp migration với chủ nguồn.
+- **Default trong schema có thể sai** với default dạng biểu thức (`now()` thành `0`).
 - **Mất registry mà không có backup = mất khả năng đọc toàn bộ Kafka.** Rủi ro lớn nhất; xử lý bằng AV-05.
 
 ## 10. Ảnh hưởng tới plan `2026-10-20-cdc-real-source`
