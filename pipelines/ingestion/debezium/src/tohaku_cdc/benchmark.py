@@ -22,6 +22,7 @@ from .connect_api import ConnectClient
 from confluent_kafka.admin import AdminClient, NewTopic
 from .bootstrap import bootstrap_source
 from .connector import output_topics, register, render_connector
+from .avro import AvroDecoder
 from .events import consumer_config, decode_event
 from .settings import CdcError, Settings, assert_test_target
 from .source import connect_source
@@ -121,8 +122,9 @@ def _slim(event):
 class _Collector(threading.Thread):
     """Concurrent consumer keeping only decoded events and their value sizes."""
 
-    def __init__(self, settings: Settings, topics: list[str]):
+    def __init__(self, settings: Settings, topics: list[str], decoder):
         super().__init__(daemon=True)
+        self.decoder = decoder
         self.consumer = Consumer(consumer_config(settings.kafka_bootstrap, "cdc-bench-" + settings.test_run_id))
         self.consumer.subscribe(topics)
         self.events, self.bytes, self.stop_flag, self.error = [], 0, threading.Event(), None
@@ -135,7 +137,7 @@ class _Collector(threading.Thread):
                     continue
                 self.bytes += len(message.value() or b"")
                 self.events.append(_slim(decode_event(message.topic(), message.partition(), message.offset(),
-                                                      message.key(), message.value(), time.time_ns())))
+                                                      message.key(), message.value(), time.time_ns(), self.decoder)))
         except CdcError as error:
             self.error = error
         finally:
@@ -250,7 +252,7 @@ def run_benchmark(settings: Settings, config: BenchmarkConfig, output: Path, pol
                 "SELECT 1 FROM pg_replication_slots WHERE slot_name=%s UNION ALL SELECT 1 FROM pg_publication WHERE pubname=%s",
                 (settings.slot_name, settings.publication_name)).fetchone():
             raise CdcError("OWNERSHIP", "Benchmark namespace already exists")
-        collector = _Collector(settings, topics)
+        collector = _Collector(settings, topics, AvroDecoder(settings.registry_url))
         try:
             # Auto-create is off; the run namespace needs every connector output topic.
             admin = AdminClient({"bootstrap.servers": settings.kafka_bootstrap})

@@ -248,13 +248,13 @@ def test_benchmark_outage_waits_for_measuring_marker(tmp_path):
 
 
 def test_collector_keeps_only_measured_fields():
-    # Schema-bearing envelopes of a 20,000-row snapshot exceed the 512m tools limit when retained.
+    # Full decoded envelopes of a 20,000-row snapshot exceed the 512m tools limit when retained.
     from tohaku_cdc.benchmark import _slim
     from tohaku_cdc.settings import Event
     after = {"attempt_id": "a", "amount": 5, "merchant_id": "m", "connector_metadata": "x" * 1000}
     event = Event("t", 0, 1, {"merchant_id": "m"}, "u", {"amount": 4}, after,
                   {"ts_us": 7, "ts_ms": 0, "lsn": 9, "db": "x"}, {"id": "1:2"}, 11, False,
-                  {"schema": {}, "payload": {}}, {"schema": {}, "payload": {}})
+                  {"attempt_id": "a"}, {"op": "u", "after": after})
     slim = _slim(event)
     assert slim.raw_key is None and slim.raw_value is None and slim.before is None
     assert slim.after == {"attempt_id": "a", "amount": 5}

@@ -1,4 +1,5 @@
 from datetime import datetime
+from pathlib import Path
 
 from tohaku_cdc.reconcile import (
     TopicState, compare, evaluate, included_columns, normalize_pg_value, row_digest,
@@ -114,3 +115,52 @@ def test_evaluate_subtracts_duplicates_from_change_counts():
     result = {"tables": {TABLE: {"missing": 0, "extra": 0, "mismatched": 0, "ops": {"c": 2, "u": 5},
                                  "duplicates": 2, "duplicate_ops": {"u": 2}}}}
     assert evaluate(result, {"reads": None, "changes": {TABLE: {"c": 2, "u": 3}}}) == []
+
+
+def test_decimal_and_timestamp_digest_match():
+    from decimal import Decimal
+    # Avro hands back Decimal and ints; Postgres hands back Decimal and datetime.
+    kafka = row_digest([Decimal("12.50"), 1792454400123456, '{"a": 1}'])
+    pg = row_digest([normalize_pg_value("NUMERIC(10,2)", Decimal("12.50")),
+                     normalize_pg_value("TIMESTAMP", datetime(2026, 10, 20, 0, 0, 0, 123456)),
+                     normalize_pg_value("JSONB", '{"a": 1}')])
+    assert kafka == pg
+
+
+def test_read_topic_decodes_with_the_given_decoder(monkeypatch, policy):
+    from types import SimpleNamespace
+    from tohaku_cdc import reconcile
+    from tohaku_cdc.settings import Settings
+
+    class Message:
+        def __init__(self, offset): self._o = offset
+        def error(self): return None
+        def topic(self): return "t"
+        def partition(self): return 0
+        def offset(self): return self._o
+        def key(self): return b"k"
+        def value(self): return b"v"
+
+    class FakeConsumer:
+        def __init__(self, *a, **k): self.pos = 0
+        def list_topics(self, topic, timeout): return SimpleNamespace(topics={topic: SimpleNamespace(partitions={0: None})})
+        def get_watermark_offsets(self, tp, timeout): return (0, 1)
+        def assign(self, tps): self.tps = tps
+        def position(self, tps):
+            for tp in tps: tp.offset = self.pos
+            return tps
+        def consume(self, n, t): self.pos = 1; return [Message(0)]
+        def close(self): pass
+
+    seen = []
+
+    class Decoder:
+        def decode(self, topic, data, *, is_key):
+            seen.append(is_key)
+            return {"attempt_id": "a", "merchant_id": "m"} if is_key else {
+                "op": "c", "before": None, "after": _after(policy), "source": {"lsn": 5}, "transaction": None}
+
+    monkeypatch.setattr(reconcile, "Consumer", FakeConsumer)
+    state = TopicState(policy, TABLE)
+    reconcile._read_topic(Settings("s", 5432, "d_test", "u", Path("/x")), "t", state, 5, Decoder())
+    assert seen == [True, False] and state.ops["c"] == 1

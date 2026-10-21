@@ -6,10 +6,12 @@ import time
 import uuid
 from collections import Counter
 from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 
 from confluent_kafka import Consumer, KafkaException, TopicPartition
 
+from .avro import AvroDecoder
 from .events import consumer_config, decode_event
 from .policy import ColumnPolicy, normalize_pg_type
 from .settings import CdcError, Event, Settings
@@ -25,8 +27,16 @@ def normalize_pg_value(pg_type: str, value):
     return value
 
 
+def _json_default(value):
+    # Avro and PostgreSQL both return Decimal for NUMERIC, with possibly different scales.
+    if isinstance(value, Decimal):
+        return format(value.normalize(), "f")
+    raise TypeError("Unsupported value type in row digest")
+
+
 def row_digest(values: list) -> bytes:
-    return hashlib.blake2b(json.dumps(values, separators=(",", ":")).encode(), digest_size=16).digest()
+    return hashlib.blake2b(json.dumps(values, separators=(",", ":"), default=_json_default).encode(),
+                           digest_size=16).digest()
 
 
 def included_columns(policy: ColumnPolicy, table: str) -> tuple[str, ...]:
@@ -95,7 +105,7 @@ def evaluate(result: dict, expect: dict) -> list[str]:
     return reasons
 
 
-def _read_topic(settings: Settings, topic: str, state: TopicState, timeout_s: float) -> None:
+def _read_topic(settings: Settings, topic: str, state: TopicState, timeout_s: float, decoder) -> None:
     consumer = Consumer(consumer_config(settings.kafka_bootstrap, f"tohaku-reconcile-{uuid.uuid4().hex}"))
     try:
         partitions = consumer.list_topics(topic, timeout=10).topics[topic].partitions
@@ -116,7 +126,7 @@ def _read_topic(settings: Settings, topic: str, state: TopicState, timeout_s: fl
                 if message.error():
                     raise CdcError("DEPENDENCY", "Kafka message error")
                 state.apply(decode_event(message.topic(), message.partition(), message.offset(),
-                                         message.key(), message.value(), 0))
+                                         message.key(), message.value(), 0, decoder))
     except KafkaException:
         raise CdcError("DEPENDENCY", "Kafka read failed") from None
     finally:
@@ -144,9 +154,10 @@ def run_reconcile(settings: Settings, policy: ColumnPolicy, expect: dict, output
 
     tables = [t for t in policy.tables if t != "cdc.heartbeat"]
     result: dict = {"tables": {}, "findings": []}
+    decoder = AvroDecoder(settings.registry_url)   # one schema cache for every topic
     for table in tables:
         state = TopicState(policy, table)
-        _read_topic(settings, f"{settings.topic_prefix}.{table}", state, timeout_s)
+        _read_topic(settings, f"{settings.topic_prefix}.{table}", state, timeout_s, decoder)
         with connect_source(settings) as conn:
             pg = _read_table(conn, policy, table)
         result["tables"][table] = {**compare(state.rows, pg), "ops": dict(state.ops),

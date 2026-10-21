@@ -77,7 +77,7 @@ import test_privacy as module
 def test_leak():
     sentinel='PRIVATE_'+'CANARY_719'
     event=SimpleNamespace(raw_key={},raw_value={'data': 'SYNTHETIC_CANARY_'+sentinel})
-    context=SimpleNamespace(run_id=sentinel,insert_pair=lambda *a:None,update_attempt=lambda *a,**k:None,events_until=lambda p:[event])
+    context=SimpleNamespace(run_id=sentinel,insert_pair=lambda *a:None,update_attempt=lambda *a,**k:None,events_until=lambda p:[event],decoder=None)
     module.test_excluded_canaries(context,None,SimpleNamespace(text=''))
 """ % str(privacy))
     result=subprocess.run([sys.executable,"-m","pytest",str(test),"-q"],capture_output=True,text=True)
