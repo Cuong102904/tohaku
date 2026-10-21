@@ -117,11 +117,8 @@ class DdlCase:
         if self.created:
             self.sql(f"DROP TABLE IF EXISTS public.{self.table}")
             self.sql(f"DROP TYPE IF EXISTS public.{self.table}_e")
-        with registry.make_client(s) as client:
-            subjects = client.get("/apis/ccompat/v7/subjects").json()
-            for subject in sorted((x for x in subjects if x.startswith(self.prefix + ".")), key=lambda x: x.endswith(".Value")):
-                for permanent in ("false", "true"):
-                    client.delete("/apis/ccompat/v7/subjects/" + subject, params={"permanent": permanent})
+    # Registry subjects stay on purpose: the topic keeps its messages (7 days), and a schema must never
+    # be deleted while messages that use it exist.
 
 
 @pytest.fixture

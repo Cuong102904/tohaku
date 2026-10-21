@@ -93,7 +93,7 @@ tools_run=("${compose[@]}" run --rm
   -v "$TOHAKU_SOURCE_HANDOFF_FILE:$TOHAKU_SOURCE_HANDOFF_FILE:ro"
   -v "$TOHAKU_ADMIN_PASSWORD_FILE:$TOHAKU_ADMIN_PASSWORD_FILE:ro"
   -e "TOHAKU_CONNECT_URL=$TOHAKU_CONNECT_URL" -e TOHAKU_KAFKA_BOOTSTRAP=kafka:9092 -e TOHAKU_REGISTRY_URL
-  -e TOHAKU_SOURCE_HANDOFF_FILE -e TOHAKU_ADMIN_PASSWORD_FILE -e TOHAKU_ADMIN_USER
+  -e TOHAKU_PROMETHEUS_URL -e TOHAKU_SOURCE_HANDOFF_FILE -e TOHAKU_ADMIN_PASSWORD_FILE -e TOHAKU_ADMIN_USER
   -e TOHAKU_SOURCE_HOST -e TOHAKU_SOURCE_PORT -e TOHAKU_SOURCE_DATABASE -e TOHAKU_SOURCE_USER
   -e TOHAKU_SOURCE_PASSWORD_FILE -e TOHAKU_SOURCE_SSLMODE)
 pytest_run=("${tools_run[@]}" --entrypoint /app/.venv/bin/pytest)
@@ -113,9 +113,9 @@ record() { # run service action
 }
 fault_service() { # action run service
   case $3 in kafka|connect|registry) ;; *) echo "Refusing fault on $3" >&2; exit 2 ;; esac
-  [[ $1 == stop ]] && record "$2" "$3" stop
+  [[ $1 == stop || $1 == pause ]] && record "$2" "$3" stop
   "${compose[@]}" "$1" "$3" >/dev/null
-  [[ $1 == start ]] && record "$2" "$3" start
+  [[ $1 == start || $1 == unpause ]] && record "$2" "$3" start
   return 0
 }
 phase() { # run test_file scenario phase
@@ -124,15 +124,15 @@ phase() { # run test_file scenario phase
     cdc-tools "/app/tests/integration/$2" -k "$3" -m fault -q
 }
 # Never leave the test stack stopped when a phase fails.
-trap '"${compose[@]}" start kafka registry-db registry connect >/dev/null 2>&1 || true' EXIT
-outage() { # run test_file scenario service seconds
+trap '"${compose[@]}" unpause registry >/dev/null 2>&1 || true; "${compose[@]}" start kafka registry-db registry connect >/dev/null 2>&1 || true' EXIT
+outage() { # run test_file scenario service seconds [down-action up-action]
   phase "$1" "$2" "$3" prepare
-  fault_service stop "$1" "$4"
+  fault_service "${6:-stop}" "$1" "$4"
   local started; started=$(date +%s)
   phase "$1" "$2" "$3" write
   local left=$(( started + $5 - $(date +%s) ))
   if (( left > 0 )); then sleep "$left"; fi
-  fault_service start "$1" "$4"
+  fault_service "${7:-start}" "$1" "$4"
   wait_connect
   phase "$1" "$2" "$3" assert-recovered
 }
@@ -180,8 +180,11 @@ if [[ $mode == benchmark ]]; then
 fi
 if [[ $mode == registry ]]; then
   # AV-04: the registry is restarted. AV-05: its database is rebuilt from a dump, with the ids intact.
-  outage "${base_run}_g" test_registry_durability.py test_schemas_survive_registry_restart registry 5
+  scenarios=" ${TOHAKU_REGISTRY_SCENARIOS:-restart restore hang stop} "
+  want() { [[ $scenarios == *" $1 "* ]]; }
+  want restart && outage "${base_run}_g" test_registry_durability.py test_schemas_survive_registry_restart registry 5
   run="${base_run}_u"
+  if want restore; then
   phase "$run" test_registry_durability.py test_schemas_survive_backup_and_restore prepare
   dump=$(TOHAKU_REGISTRY_URL="http://127.0.0.1:${TOHAKU_REGISTRY_PORT:?Set TOHAKU_REGISTRY_PORT}" \
     bash "$module/scripts/registry-backup.sh" "$COMPOSE_PROJECT_NAME")
@@ -192,6 +195,19 @@ if [[ $mode == registry ]]; then
   record "$run" registry start
   wait_connect
   phase "$run" test_registry_durability.py test_schemas_survive_backup_and_restore assert-recovered
+  fi
+  # AV-09: hang (requests never answer) and refusal (service stopped). TOHAKU_REGISTRY_ALERT_CHECK=1
+  # also starts Prometheus and holds the hang for 7 minutes so both stall alerts can fire.
+  hold=${TOHAKU_REGISTRY_HOLD_S:-45}
+  hang_hold=$hold
+  if [[ ${TOHAKU_REGISTRY_ALERT_CHECK:-} == 1 ]]; then
+    "${compose[@]}" --profile monitoring up -d --build connect-status-exporter prometheus >/dev/null
+    export TOHAKU_PROMETHEUS_URL=http://prometheus:9090
+    hang_hold=420
+  fi
+  want hang && outage "${base_run}_h" test_registry_outage.py test_registry_hang_stalls_then_recovers registry "$hang_hold" pause unpause
+  want stop && outage "${base_run}_c" test_registry_outage.py test_registry_stop_refuses_then_recovers registry "$hold" stop start
+  echo "registry scenarios done" >&2
   exit 0
 fi
 if [[ $mode == wal-loss ]]; then
