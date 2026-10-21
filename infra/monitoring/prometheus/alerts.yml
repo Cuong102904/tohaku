@@ -92,3 +92,26 @@ groups:
         annotations:
           summary: 'Source lag {{ $labels.server }} {{ $value }}s vượt 30 giây'
           runbook: 'Lag tính từ event nguồn/heartbeat, không từ created_at; xem event rate và queue'
+
+      # Registry is on the connector's data path (decision 008): down or hanging means no new schema.
+      - alert: CdcRegistryUnavailable
+        expr: tohaku_registry_up == 0
+        for: 60s
+        labels: {severity: critical}
+        annotations:
+          summary: 'Schema registry không trả lời trong 60 giây'
+          runbook: 'Kiểm tra service registry và registry-db; connector có thể đứng mà vẫn RUNNING, xem README mục registry'
+
+      # A hung registry stalls the task without FAILED, so lag gauges stop updating too. Heartbeat
+      # events keep a healthy connector's counter moving even on an idle source.
+      - alert: CdcConnectorStalledWhileRunning
+        expr: |
+          rate(tohaku_cdc_events_total[2m]) == 0
+            and on(server) tohaku_cdc_stream_connected == 1
+            and on(server) tohaku_cdc_snapshot_running == 0
+            and on() (max(tohaku_connect_state{task="0",state="RUNNING"}) == 1)
+        for: 60s
+        labels: {severity: critical}
+        annotations:
+          summary: 'Connector {{ $labels.connector }} RUNNING nhưng không có event nào trong 2 phút'
+          runbook: 'Heartbeat luôn tạo event; nếu counter đứng thì kiểm tra registry (treo?) và Kafka'

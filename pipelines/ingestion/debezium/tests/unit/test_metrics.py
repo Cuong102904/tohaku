@@ -168,3 +168,29 @@ def test_alert_rules_use_only_exported_metrics():
         used |= set(re.findall(r"\b[a-z_][a-z0-9_]*\b(?!\s*\()", bare)) - {"and", "or", "unless"}
     assert used <= exported_metric_names(), used - exported_metric_names()
     assert all("receiver" not in str(rule) for rule in rules)
+
+
+def test_registry_probe_reports_up_only_on_a_healthy_answer():
+    from tohaku_cdc.metrics import probe_registry
+    ok = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, json={})))
+    bad = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(503)))
+    def hang(request):
+        raise httpx.ReadTimeout("registry hangs http://registry:8080")
+    hung = httpx.Client(transport=httpx.MockTransport(hang))
+    assert probe_registry("http://registry:8080", ok) is True
+    assert probe_registry("http://registry:8080", bad) is False
+    assert probe_registry("http://registry:8080", hung) is False
+
+
+def test_registry_metric_is_published_when_configured_even_if_connect_is_unreadable():
+    body = {"connector": {"state": "RUNNING"}, "tasks": [{"id": 0, "state": "RUNNING"}]}
+    up = collect_status(SETTINGS, client_for(lambda r: httpx.Response(200, json=body)), registry_up=True)
+    assert "tohaku_registry_up 1" in up
+    down = collect_status(SETTINGS, client_for(lambda r: httpx.Response(404)), registry_up=False)
+    assert "tohaku_registry_up 0" in down and "tohaku_connect_status_scrape_success 0" in down
+    assert "tohaku_registry_up" not in collect_status(SETTINGS, client_for(lambda r: httpx.Response(200, json=body)))
+
+
+def test_status_settings_read_the_registry_url():
+    settings = load_status_settings({"TOHAKU_REGISTRY_URL": "http://registry:8080"})
+    assert settings.registry_url == "http://registry:8080"

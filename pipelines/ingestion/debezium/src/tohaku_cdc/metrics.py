@@ -64,17 +64,33 @@ def render_status_metrics(status: ConnectorStatus | None, scrape_ok: bool, *,
     return "\n".join(lines) + "\n"
 
 
-def collect_status(settings: StatusSettings, api: ConnectClient) -> str:
+def probe_registry(registry_url: str, client: httpx.Client) -> bool:
+    """1 only when the registry answers its system info; a hung or refusing registry is down."""
+    try:
+        return client.get(registry_url.rstrip("/") + "/apis/registry/v3/system/info", timeout=3).status_code == 200
+    except httpx.HTTPError:
+        return False
+
+
+def _registry_lines(registry_up: bool | None) -> str:
+    if registry_up is None:
+        return ""
+    return ("# HELP tohaku_registry_up 1 when the schema registry answered in this scrape\n"
+            "# TYPE tohaku_registry_up gauge\n" + f"tohaku_registry_up {int(registry_up)}\n")
+
+
+def collect_status(settings: StatusSettings, api: ConnectClient, registry_up: bool | None = None) -> str:
     try:
         status = api.get_status(settings.connector_name, deadline=time.monotonic() + HTTP_TIMEOUT_S)
     except CdcError:
-        return render_status_metrics(None, False, connector_name=settings.connector_name)
-    return render_status_metrics(status, True, connector_name=settings.connector_name)
+        return render_status_metrics(None, False, connector_name=settings.connector_name) + _registry_lines(registry_up)
+    return render_status_metrics(status, True, connector_name=settings.connector_name) + _registry_lines(registry_up)
 
 
 def load_status_settings(env: Mapping[str, str]) -> StatusSettings:
     return StatusSettings(env.get("TOHAKU_CONNECT_URL") or "http://connect:8083",
-                          _label(env.get("TOHAKU_CONNECTOR_NAME") or "tohaku-payments-cdc"))
+                          _label(env.get("TOHAKU_CONNECTOR_NAME") or "tohaku-payments-cdc"),
+                          env.get("TOHAKU_REGISTRY_URL") or None)
 
 
 def serve_status(settings: StatusSettings, port: int = 9405) -> None:
@@ -84,7 +100,8 @@ def serve_status(settings: StatusSettings, port: int = 9405) -> None:
                 self.send_error(404)
                 return
             with httpx.Client(timeout=HTTP_TIMEOUT_S, trust_env=False) as client:
-                body = collect_status(settings, ConnectClient(settings.connect_url, client)).encode()
+                registry_up = probe_registry(settings.registry_url, client) if settings.registry_url else None
+                body = collect_status(settings, ConnectClient(settings.connect_url, client), registry_up).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; version=0.0.4")
             self.send_header("Content-Length", str(len(body)))

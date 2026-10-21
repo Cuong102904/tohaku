@@ -254,3 +254,59 @@ tests:
             exp_annotations:
               summary: 'Không có metric slot nguồn trong khi connector đã cấu hình'
               runbook: 'Kiểm tra postgres-exporter và query tohaku_pg_slot; thiếu metric thì không biết WAL/slot'
+
+  # Schema registry not answering (down, refusing or hanging): Avro topics cannot take new schemas.
+  - interval: 15s
+    input_series:
+      - series: 'tohaku_registry_up{job="connect-status"}'
+        values: '0x8'
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: CdcRegistryUnavailable
+        exp_alerts: []
+      - eval_time: 75s
+        alertname: CdcRegistryUnavailable
+        exp_alerts:
+          - exp_labels: {job: connect-status, severity: critical}
+            exp_annotations:
+              summary: 'Schema registry không trả lời trong 60 giây'
+              runbook: 'Kiểm tra service registry và registry-db; connector có thể đứng mà vẫn RUNNING, xem README mục registry'
+
+  # A hung registry stalls the task without FAILED. Heartbeat events keep a healthy connector's
+  # event counter moving even on an idle source, so a flat counter while RUNNING is a stall.
+  - interval: 15s
+    input_series:
+      - series: 'tohaku_cdc_events_total{server="tohaku.oltp",connector="tohaku-payments-cdc"}'
+        values: '5x24'
+      - series: 'tohaku_cdc_stream_connected{server="tohaku.oltp",connector="tohaku-payments-cdc"}'
+        values: '1x24'
+      - series: 'tohaku_cdc_snapshot_running{server="tohaku.oltp",connector="tohaku-payments-cdc"}'
+        values: '0x24'
+      - series: 'tohaku_connect_state{connector="tohaku-payments-cdc",task="0",state="RUNNING"}'
+        values: '1x24'
+    alert_rule_test:
+      - eval_time: 60s
+        alertname: CdcConnectorStalledWhileRunning
+        exp_alerts: []
+      - eval_time: 270s
+        alertname: CdcConnectorStalledWhileRunning
+        exp_alerts:
+          - exp_labels: {server: tohaku.oltp, connector: tohaku-payments-cdc, severity: critical}
+            exp_annotations:
+              summary: 'Connector tohaku-payments-cdc RUNNING nhưng không có event nào trong 2 phút'
+              runbook: 'Heartbeat luôn tạo event; nếu counter đứng thì kiểm tra registry (treo?) và Kafka'
+
+  - interval: 15s
+    input_series:
+      - series: 'tohaku_cdc_events_total{server="tohaku.oltp",connector="tohaku-payments-cdc"}'
+        values: '0+1x24'
+      - series: 'tohaku_cdc_stream_connected{server="tohaku.oltp",connector="tohaku-payments-cdc"}'
+        values: '1x24'
+      - series: 'tohaku_cdc_snapshot_running{server="tohaku.oltp",connector="tohaku-payments-cdc"}'
+        values: '0x24'
+      - series: 'tohaku_connect_state{connector="tohaku-payments-cdc",task="0",state="RUNNING"}'
+        values: '1x24'
+    alert_rule_test:
+      - eval_time: 270s
+        alertname: CdcConnectorStalledWhileRunning
+        exp_alerts: []

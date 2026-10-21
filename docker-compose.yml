@@ -84,6 +84,7 @@ services:
     # Connect REST only; no source credential is mounted here.
     environment:
       TOHAKU_CONNECT_URL: http://connect:8083
+      TOHAKU_REGISTRY_URL: http://registry:8080
       TOHAKU_CONNECTOR_NAME: ${TOHAKU_CONNECTOR_NAME:-tohaku-payments-cdc}
     mem_limit: 256m
   prometheus:

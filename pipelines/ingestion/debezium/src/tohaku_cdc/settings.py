@@ -61,6 +61,7 @@ class ConnectorStatus:
 class StatusSettings:
     connect_url: str
     connector_name: str
+    registry_url: str | None = None
 
 @dataclass(frozen=True)
 class Event:

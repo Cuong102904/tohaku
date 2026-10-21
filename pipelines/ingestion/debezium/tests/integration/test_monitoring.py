@@ -50,7 +50,7 @@ def test_monitoring_profile_scrapes_rules_and_dashboard():
     assert {health.get(job) for job in ("connect", "kafka", "connect-status")} == {"up"}
     groups = httpx.get(PROMETHEUS + "/api/v1/rules", timeout=5).json()["data"]["groups"]
     rules = {r["name"] for g in groups if g["name"] == "tohaku-cdc" for r in g["rules"]}
-    assert len(rules) == 10
+    assert len(rules) == 12 and {"CdcRegistryUnavailable", "CdcConnectorStalledWhileRunning"} <= rules
     assert httpx.get(GRAFANA + "/api/health", timeout=5).json()["database"] == "ok"
     dashboard = httpx.get(GRAFANA + "/api/dashboards/uid/tohaku-cdc", auth=grafana_auth(), timeout=5).json()
     assert dashboard["meta"]["provisioned"] is True and dashboard["dashboard"]["panels"]
@@ -108,3 +108,28 @@ def test_failed_task_is_failed_in_status_and_metrics(cdc, policy):
     metrics = collect_status(StatusSettings(cdc.settings.connect_url, cdc.settings.connector_name), cdc.api)
     assert 'state="FAILED"} 1' in metrics and "tohaku_connect_status_scrape_success 1" in metrics
     assert metrics != render_status_metrics(None, False, connector_name=cdc.settings.connector_name)
+
+
+@pytest.mark.runtime
+def test_registry_pause_turns_metric_and_alert_red():
+    """A hanging registry (not just a stopped one) must show as down and fire CdcRegistryUnavailable."""
+    def registry_up():
+        result = httpx.get(PROMETHEUS + "/api/v1/query", params={"query": "tohaku_registry_up"}, timeout=5).json()["data"]["result"]
+        return result[0]["value"][1] if result else None
+    deadline = time.monotonic() + 60
+    while registry_up() != "1":
+        assert time.monotonic() < deadline, "tohaku_registry_up never reached 1"
+        time.sleep(5)
+    compose("pause", "registry")
+    try:
+        deadline = time.monotonic() + 180
+        while not firing("CdcRegistryUnavailable"):
+            assert time.monotonic() < deadline, "CdcRegistryUnavailable did not fire within 180s"
+            time.sleep(5)
+        assert registry_up() == "0"
+    finally:
+        compose("unpause", "registry")
+    deadline = time.monotonic() + 90
+    while registry_up() != "1":
+        assert time.monotonic() < deadline, "tohaku_registry_up did not recover"
+        time.sleep(5)
