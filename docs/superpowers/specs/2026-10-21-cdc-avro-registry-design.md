@@ -1,6 +1,7 @@
 # Thiết kế: CDC dùng Avro và Schema Registry
 
 - **Ngày:** 2026-10-21
+- **Trạng thái:** đã cài đặt và chạy xanh trên stack test (2026-10-21); bằng chứng ở mục Findings của decision 008 và `.data/cdc/`.
 - **Quyết định nền:** `docs/decisions/008-avro-schema-registry-cdc.md`
 - **Thay thế một phần:** mục converter của `2026-10-19-cdc-slice-2-design.md`
 - **Nguồn thử nghiệm:** `oltp_test` của simulator.
@@ -38,7 +39,7 @@ PostgreSQL nguồn ─WAL→ Kafka Connect worker ─ Debezium connector
         reconcile / benchmark / test (Python) ── tra schema theo id ──► registry (API tương thích Confluent)
 ```
 
-Registry **nằm trên đường dữ liệu** của connector với cấu hình này. Spike: registry bị treo (`docker pause`, request không trả lời) thì một thay đổi ở nguồn không tới được Kafka trong 25 giây, trạng thái task vẫn `RUNNING`, và task khởi động lại lúc đó cũng không tiến triển; khi registry quay lại cả hai thay đổi đến nơi, không mất dữ liệu. Chưa biết vì sao đứng (cache hết hạn hay không có cache) và chưa thử kiểu từ chối kết nối (registry tắt hẳn). Client Python tra schema theo id và giữ cache, nên phía đọc chỉ cần registry khi gặp id chưa biết.
+Registry **nằm trên đường dữ liệu** của connector với cấu hình này. Đã đo trên stack test (AV-09): registry **treo** (`docker pause`) thì task vẫn `RUNNING`; các thay đổi dùng schema đã nằm trong cache của converter vẫn tới Kafka (100/100), nhưng sau khi task khởi động lại (cache nguội) thay đổi mới đứng im cho tới khi registry quay lại, rồi tự chạy tiếp, không mất, không trùng, đúng thứ tự. Registry **tắt hẳn** (từ chối kết nối) thì task chuyển `FAILED`, và cần restart task sau khi registry quay lại. Hai cảnh báo bắt được kiểu treo: `CdcRegistryUnavailable` và `CdcConnectorStalledWhileRunning` (đã thấy bắn thật sau 7 phút treo). Client Python tra schema theo id và giữ cache, nên phía đọc chỉ cần registry khi gặp id chưa biết.
 
 ## 3. Thành phần và cấu hình
 
@@ -130,8 +131,8 @@ Mỗi dòng cần một test (unit hoặc integration), thấy đỏ trước kh
 | AV-09 | Registry treo và registry tắt hẳn trong lúc streaming, kể cả khi task khởi động lại lúc đó: ghi nhận hành vi (với kiểu treo đã thấy pipeline đứng, task vẫn `RUNNING`); có cảnh báo; khi quay lại tự chạy tiếp, không mất hay nhân đôi dữ liệu |
 | AV-10 | Test quyền riêng tư: cột PII vắng mặt trong schema đã đăng ký và trong message |
 | AV-11 | Message sai định dạng (không byte 0, id lạ, Avro hỏng) cho lỗi công khai, không lộ nội dung; tombstone vẫn đúng |
-| AV-13 | Nâng cấp phiên bản Debezium trên stack test với registry khôi phục từ môi trường nguồn: schema envelope mới được kiểm tương thích với mọi version đã đăng ký trước khi nâng cấp thật |
 | AV-12 | Toàn bộ suite CDC hiện có (unit, source, recovery, benchmark) chạy xanh trên Avro; ghi lại kích thước message trung bình theo bảng |
+| AV-13 | Nâng cấp phiên bản Debezium trên stack test với registry khôi phục từ môi trường nguồn: schema envelope mới được kiểm tương thích với mọi version đã đăng ký trước khi nâng cấp thật |
 
 ## 7. Phạm vi file (dự kiến)
 
@@ -148,7 +149,8 @@ Sửa: `infra/services/kafka-connect/Dockerfile`; `docker-compose.yml`; `pipelin
 
 ## 9. Rủi ro và điều chưa kiểm
 
-- **Chưa kiểm:** Iceberg sink đọc Avro (kể cả `DebeziumTransform`, đang thử nghiệm); registry khởi động lại, hoặc ngừng kiểu từ chối kết nối (mới thử kiểu treo); Apicurio trên Postgres; cột kiểu enum/`jsonb`/`numeric` trong ma trận DDL; tombstone với key Avro; exactly-once khi Connect khởi động lại; `confluent-kafka==2.11.1` với extras.
+- **Chưa kiểm:** Iceberg sink đọc Avro (kể cả `DebeziumTransform`, đang thử nghiệm); export/import gốc của Apicurio có giữ id hay không (đường dùng là `pg_dump`, đã kiểm id giữ nguyên); kích thước message trên dữ liệu simulator đầy đủ (số trong tài liệu đo trên fixture test và trên một lượt spike).
+- **Đã kiểm khi cài đặt:** Apicurio lưu trên Postgres, sống sót qua khởi động lại và khôi phục từ backup; registry tắt hẳn; cột enum/`jsonb`/`numeric` trong ma trận DDL; tombstone với key Avro; Connect khởi động lại và broker ngừng (suite `recovery` xanh); `confluent-kafka==2.11.1` với extras phân giải được.
 - **Tài liệu Debezium về Avro có chỗ không nhất quán** (đường dẫn `v2`/`v3`, giá trị `use-id`, tên thuộc tính điều chỉnh tên). Cấu hình ở mục 3 là thứ đã chạy được trong spike với đúng phiên bản ghim, nhưng đổi phiên bản Debezium hoặc Apicurio phải chạy lại AV-01..AV-03.
 - **Phụ thuộc mới ở đường nóng:** registry treo làm pipeline đứng mà không báo `FAILED` (đã thấy trong spike); WAL dồn trong slot trong lúc đó. Cần cảnh báo riêng (mục 5) và nằm trong danh sách rủi ro của chủ nguồn.
 - **DDL phá hợp đồng nhưng vẫn qua** (rename cột nullable) hoặc **bị chặn dù hợp lệ** (drop cột NOT NULL không default): chặn của registry không thay được việc phối hợp migration với chủ nguồn.

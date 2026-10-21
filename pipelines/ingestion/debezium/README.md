@@ -159,6 +159,15 @@ event), nên task có thể `FAILED` muộn hơn lúc migration chạy.
 3. Sau khi xử lý: task `RUNNING`, độ trễ về bình thường, mode hiệu lực của mọi subject là
    `FULL_TRANSITIVE`, đã ghi finding.
 
+### Registry: cổng, kích thước message
+
+- Registry (Apicurio, có UI web) publish trên `127.0.0.1`: bản chính **18081**, stack test **28081** (`TOHAKU_REGISTRY_PORT`);
+  `TOHAKU_REGISTRY_URL` là URL trong network Compose (mặc định `http://registry:8080`). Registry chạy bằng uid chủ file secret
+  (`TOHAKU_SECRET_UID`, mặc định 1000).
+- Kích thước message Avro: 278 B (`payment_intent`) và 362 B (`payment_attempt`) trên fixture test; 659 B và 1.208 B trên
+  đơn simulator (spike), so với khoảng 17 KB của JSON kèm schema. Một tháng dữ liệu simulator ước khoảng 1 GB (chưa đo trên
+  chiến dịch thật; đo bằng một tuần trước).
+
 ### Backup, registry ngừng và nâng cấp
 
 - **Backup:** `scripts/registry-backup.sh <project>` (pg_dump `registry-db` + file `.meta.json` ghi id lớn nhất

@@ -2,6 +2,8 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+> **Cập nhật 2026-10-21:** CDC đã chuyển sang Avro với Schema Registry (decision 008, plan `2026-10-21-cdc-avro-registry.md`). Task 7–8 chạy **sau** lát đó, trên định dạng Avro: số liệu kích thước và dung lượng ổ đĩa lấy theo `.data/cdc/avro-slice/size-report.md`; một tuần dữ liệu đo trước rồi mới quyết định một tháng. Task 1–6 giữ nguyên.
+
 **Goal:** Gắn CDC lát 2 vào `oltp_test` do simulator sinh, chứng minh bằng đối soát rằng CDC đúng qua snapshot, stream và các kịch bản crash, rồi viết báo cáo nghiệm thu.
 
 **Architecture:** Simulator được thêm chế độ resume, commit theo ranh giới giờ mô phỏng, nên dữ liệu có thể đổ thành nhiều đoạn và luôn bằng một lần chạy liền. `tohaku_cdc` được thêm lệnh `reconcile`: dựng trạng thái cuối từ Kafka và so từng dòng với Postgres. Lệnh `reset` có chốt an toàn. Script `campaign.sh` điều phối các pha, gây lỗi bằng Docker và ghi timeline. Phần chạy thật (Task 6–8) dùng chính các công cụ đó.

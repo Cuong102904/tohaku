@@ -1,6 +1,6 @@
 # 008 — CDC dùng Avro và Schema Registry thay cho JSON nhúng schema
 
-- **Trạng thái:** Đã chốt trong trao đổi thiết kế ngày 2026-10-21
+- **Trạng thái:** Đã chấp nhận và đã cài đặt (2026-10-21)
 - **Ngày:** 2026-10-21
 - **Thay thế một phần:** mục converter ("JSON converter, bật schema `schemas.enable=true`, chưa thêm Schema Registry") trong spec `docs/superpowers/specs/2026-10-19-cdc-slice-2-design.md` và các dòng tương ứng trong plan `docs/superpowers/plans/2026-10-20-cdc-slice-2.md`. Quyết định `006` và các quyết định khác giữ nguyên.
 
@@ -65,3 +65,14 @@ Nơi lưu schema của registry:
 - [Debezium: Avro serialization](https://debezium.io/documentation/reference/stable/configuration/avro.html)
 - [Apache Iceberg: Kafka Connect](https://iceberg.apache.org/docs/latest/kafka-connect/)
 - [Apicurio Registry](https://github.com/Apicurio/apicurio-registry)
+
+## Findings khi cài đặt (2026-10-21)
+
+- `row_digest` của reconcile lỗi trên `Decimal` (json không tuần tự hóa được); đã chuẩn hóa `Decimal` ở hai phía (Kafka và Postgres) trước khi băm.
+- Decoder phải kiểm byte đầu bằng 0: deserializer còn nhận header kiểu GUID (byte 1) và sẽ hỏi registry. Message Avro hỏng ném nhiều loại lỗi (`IndexError`, ...): chỉ lỗi mạng và HTTP không phải 4xx của registry là `DEPENDENCY`, còn lại là `EVENT`.
+- Registry treo (`docker pause`): task `RUNNING`; schema trong cache vẫn chạy (100/100), cache nguội (sau restart task) thì đứng im; tự chạy tiếp khi registry quay lại. Registry tắt hẳn: task `FAILED`, cần restart. Cảnh báo `CdcConnectorStalledWhileRunning` (counter event đứng 2 phút trong khi task `RUNNING`) và `CdcRegistryUnavailable` đã bắn thật.
+- Ma trận DDL đã chạy đủ 13 ca: ADD COLUMN `jsonb`, `numeric`, enum đều qua. Default của cột `timestamptz NOT NULL DEFAULT now()` trong schema là chuỗi epoch `1970-01-01T00:00:00.000000Z` (số `0` với `timestamp` thường).
+- Apicurio 3.3.3 trên Postgres: `APICURIO_STORAGE_KIND=sql`, `APICURIO_STORAGE_SQL_KIND=postgresql`, `APICURIO_DATASOURCE_URL/USERNAME`; mật khẩu đi qua file properties (`SMALLRYE_CONFIG_LOCATIONS`), container chạy bằng uid chủ file secret.
+- Xóa schema khi topic còn message làm id biến mất: kiểm tra AV-05 (quét mọi id trong mọi topic) bắt được điều này trong lúc phát triển; bước dọn test không còn xóa subject.
+- `confluent-kafka[avro,schemaregistry]==2.11.1` phân giải được, giữ ghim.
+- Lỗi cũ không thuộc lát này: bootstrap nguồn có thể deadlock với autovacuum khi chạy `ALTER TABLE ... REPLICA IDENTITY FULL` ngay sau các test chèn hàng loạt (gặp 2 lần trong suite `source`, test chạy riêng thì xanh).
