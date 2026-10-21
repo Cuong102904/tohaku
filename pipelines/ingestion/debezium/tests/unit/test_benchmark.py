@@ -176,9 +176,10 @@ def fake_benchmark(monkeypatch, tmp_path, existing=None):
 
     monkeypatch.setattr(benchmark, "connect_source", connect_source)
     monkeypatch.setattr(benchmark, "ConnectClient", Api)
+    monkeypatch.setattr(benchmark, "make_client", lambda settings: None)
     monkeypatch.setattr(benchmark, "_Collector", Collector)
     monkeypatch.setattr(benchmark, "AdminClient", Admin)
-    monkeypatch.setattr(benchmark, "bootstrap_source", lambda s, p: order.append("bootstrap") or type("R", (), {"ok": True})())
+    monkeypatch.setattr(benchmark, "bootstrap_source", lambda s, p, r=None: order.append("bootstrap") or type("R", (), {"ok": True})())
     monkeypatch.setattr(benchmark, "register", lambda s, p, a: order.append("register"))
     monkeypatch.setattr(benchmark, "wait_ready", lambda s, a: order.append("ready"))
     monkeypatch.setattr(benchmark, "render_connector", lambda s, p: {})

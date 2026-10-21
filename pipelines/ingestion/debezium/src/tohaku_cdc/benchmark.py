@@ -21,6 +21,7 @@ from psycopg import sql
 from .connect_api import ConnectClient
 from confluent_kafka.admin import AdminClient, NewTopic
 from .bootstrap import bootstrap_source
+from .registry import make_client
 from .connector import output_topics, register, render_connector
 from .avro import AvroDecoder
 from .events import consumer_config, decode_event
@@ -260,7 +261,7 @@ def run_benchmark(settings: Settings, config: BenchmarkConfig, output: Path, pol
                    for t in output_topics(settings.topic_prefix)]
             for future in admin.create_topics(new, request_timeout=15).values():
                 future.result(20)
-            if not bootstrap_source(settings, policy).ok:
+            if not bootstrap_source(settings, policy, make_client(settings)).ok:
                 raise CdcError("CONFIG", "Source bootstrap preflight failed")
             if config.mode == "snapshot":
                 ids = _insert_pairs(conn, run_id, config.snapshot_pairs)

@@ -6,6 +6,7 @@ the service is stopped, then assert-recovered after restart. BLOCKED without han
 import time
 import pytest
 from tohaku_cdc.bootstrap import bootstrap_source
+from tohaku_cdc.registry import make_client
 from tohaku_cdc.connector import register, render_connector
 from tohaku_cdc.settings import CdcError
 from tohaku_cdc.status import lsn_value, wait_ready
@@ -155,7 +156,7 @@ def test_bootstrap_and_register_rerun_keep_streaming(streaming, policy):
     cdc.update_attempt(key["attempt_id"], key["merchant_id"], amount=1001)
     cdc.events_until(lambda es: any(e.key == key and e.op == "u" for e in es))
     before = slot_state(cdc)
-    assert bootstrap_source(cdc.settings, policy).ok
+    assert bootstrap_source(cdc.settings, policy, make_client(cdc.settings)).ok
     assert register(cdc.settings, policy, cdc.api) == "unchanged"
     cdc.update_attempt(key["attempt_id"], key["merchant_id"], amount=1002)
     events = cdc.events_until(lambda es: any(e.key == key and e.op == "u" and e.after["amount"] == 1002 for e in es))

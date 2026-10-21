@@ -4,6 +4,7 @@ from pathlib import Path
 from .policy import column_include_list
 from .settings import CdcError
 from .source import inspect_source
+from .registry import check_registry, make_client
 
 IDENTITY=("name","connector.class","database.hostname","database.port","database.dbname","slot.name","publication.name","topic.prefix")
 
@@ -19,6 +20,11 @@ def render_connector(settings, policy):
     config.update({"name":settings.connector_name,"database.hostname":settings.source_host,"database.port":str(settings.source_port),"database.dbname":settings.source_database,"database.user":settings.source_user,"database.sslmode":settings.source_sslmode,"slot.name":settings.slot_name,"publication.name":settings.publication_name,"topic.prefix":settings.topic_prefix,"table.include.list":r"public\.payment_intent,public\.payment_attempt,cdc\.heartbeat","column.include.list":column_include_list(policy)+r",cdc\.heartbeat\.id,cdc\.heartbeat\.updated_at"})
     return config
 
+def registry_ready(settings):
+    """True when the schema registry answers and enforces FULL_TRANSITIVE."""
+    with make_client(settings) as client:
+        return check_registry(client).ok
+
 def register(settings, policy, api):
     config=render_connector(settings,policy)
     previous=api.get_config(settings.connector_name)
@@ -27,6 +33,8 @@ def register(settings, policy, api):
     report=inspect_source(settings,policy,phase="ready")
     if not report.ok:
         raise CdcError("CONFIG","Source ready preflight failed")
+    if not registry_ready(settings):
+        raise CdcError("CONFIG","Schema registry preflight failed")
     if api.validate(config):
         raise CdcError("CONFIG","Connector configuration validation failed")
     if previous == config:

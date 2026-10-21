@@ -11,6 +11,7 @@ from confluent_kafka.admin import AdminClient, NewTopic
 from tohaku_cdc.settings import CdcError, load_settings
 from tohaku_cdc.source import connect_source
 from tohaku_cdc.bootstrap import bootstrap_source
+from tohaku_cdc.registry import make_client
 from tohaku_cdc.connect_api import ConnectClient
 from tohaku_cdc.events import consumer_config
 from support import TestContext, validate_handoff, safe_source
@@ -43,7 +44,7 @@ def run_context(policy, run_id, *, fresh=True, consume=True, cleanup=lambda: Tru
                 context.consumer = Consumer(consumer_config(settings.kafka_bootstrap, "cdc-test-"+run_id))
                 context.consumer.subscribe(topics)
             if fresh:
-                assert bootstrap_source(settings, policy).ok, "Source bootstrap preflight failed"
+                assert bootstrap_source(settings, policy, make_client(settings)).ok, "Source bootstrap preflight failed"
             yield context
         except BaseException:
             context.cleanup()

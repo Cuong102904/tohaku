@@ -26,6 +26,7 @@ def test_register_paths(policy,tmp_path,monkeypatch):
     from tohaku_cdc import connector
     s=Settings("source",5432,"payments_test","cdc",tmp_path/"secret")
     monkeypatch.setattr(connector,"inspect_source",lambda *a,**kw:SourceReport((),170011,"0/1",True))
+    monkeypatch.setattr(connector,"registry_ready",lambda settings:True)
     class API:
         config=None
         errors=[]
@@ -44,6 +45,20 @@ def test_register_paths(policy,tmp_path,monkeypatch):
     api.config["slot.name"]="foreign"
     with pytest.raises(CdcError,match="identity"): register(s,policy,api)
     assert api.puts==1
+
+def test_register_refuses_when_registry_check_is_red(policy,tmp_path,monkeypatch):
+    from tohaku_cdc import connector
+    s=Settings("source",5432,"payments_test","cdc",tmp_path/"secret")
+    monkeypatch.setattr(connector,"inspect_source",lambda *a,**kw:SourceReport((),170011,"0/1",True))
+    monkeypatch.setattr(connector,"registry_ready",lambda settings:False)
+    class API:
+        puts=0
+        def get_config(self,name): return None
+        def validate(self,config): return []
+        def put_config(self,name,config): self.puts+=1
+    api=API()
+    with pytest.raises(CdcError,match="registry"): register(s,policy,api)
+    assert api.puts==0
 
 def test_secret_canary_is_never_read(policy,tmp_path):
     secret=tmp_path/"missing-secret"

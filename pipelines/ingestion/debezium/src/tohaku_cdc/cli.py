@@ -96,11 +96,16 @@ def main(argv: list[str] | None = None) -> int:
             from .source import inspect_source
             from .bootstrap import bootstrap_source
             settings, policy = load_settings(os.environ), load_policy(args.policy)
-            report = (inspect_source(settings, policy, phase=args.phase) if args.command == "preflight"
-                      else bootstrap_source(settings, policy))
-            for check in report.checks:
+            from .registry import check_registry, make_client
+            with make_client(settings) as registry_client:
+                if args.command == "bootstrap":
+                    report = bootstrap_source(settings, policy, registry_client)
+                else:
+                    report = inspect_source(settings, policy, phase=args.phase)
+                checks = (*report.checks, check_registry(registry_client)) if (args.command == "bootstrap" or args.phase == "ready") else report.checks
+            for check in checks:
                 print(f"{check.code}: {'OK' if check.ok else 'FAIL'} {check.message}")
-            return 0 if report.ok else 2
+            return 0 if report.ok and all(c.ok for c in checks) else 2
         elif args.command in {"render", "register", "status", "wait-ready"}:
             import json
             import httpx

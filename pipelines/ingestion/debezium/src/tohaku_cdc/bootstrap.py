@@ -2,6 +2,7 @@
 import httpx
 import psycopg
 from psycopg import sql
+from .registry import ensure_global_mode
 from .settings import CdcError, read_password
 from .source import connect_source, inspect_connection, inspect_source, publication_state
 
@@ -24,7 +25,8 @@ def active_slot_owned(settings) -> bool:
     except (httpx.HTTPError,ValueError,KeyError,TypeError):
         return False
 
-def bootstrap_source(settings, policy):
+def bootstrap_source(settings, policy, registry_client=None):
+    """Source DDL; with a registry client, also pins the registry to FULL_TRANSITIVE (idempotent)."""
     try:
         with connect_source(settings,admin=True,autocommit=True) as conn:
             # Session lock spans transactional DDL and slot creation in autocommit.
@@ -62,6 +64,8 @@ def bootstrap_source(settings, policy):
                     conn.execute(sql.SQL("CREATE PUBLICATION {} FOR TABLE {}").format(sql.Identifier(settings.publication_name),sql.SQL(', ').join(sql.Identifier(*t.split('.')) for t in sorted(expected))))
             if not slot:
                 conn.execute("SELECT * FROM pg_create_logical_replication_slot(%s,%s)",(settings.slot_name,"pgoutput"))
+        if registry_client is not None:
+            ensure_global_mode(registry_client)
         return inspect_source(settings,policy,phase="ready")
     except psycopg.errors.InsufficientPrivilege:
         raise CdcError("PRIVILEGES","Bootstrap requires source administration privileges") from None
