@@ -201,7 +201,9 @@ if [[ $mode == registry ]]; then
   hold=${TOHAKU_REGISTRY_HOLD_S:-45}
   hang_hold=$hold
   if [[ ${TOHAKU_REGISTRY_ALERT_CHECK:-} == 1 ]]; then
-    "${compose[@]}" --profile monitoring up -d --build connect-status-exporter prometheus >/dev/null
+    # The exporter reports the state of one connector name; point it at this run's throwaway connector.
+    TOHAKU_CONNECTOR_NAME="tohaku-payments-cdc-${base_run}_h" \
+      "${compose[@]}" --profile monitoring up -d --build --force-recreate connect-status-exporter prometheus >/dev/null
     export TOHAKU_PROMETHEUS_URL=http://prometheus:9090
     hang_hold=420
   fi
