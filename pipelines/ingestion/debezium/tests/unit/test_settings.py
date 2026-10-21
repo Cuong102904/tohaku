@@ -63,3 +63,11 @@ def test_blank_optional_settings_are_absent(env):
     assert settings.admin_user is None
     assert settings.admin_password_file is None
     assert settings.test_run_id is None
+
+
+def test_registry_url_default_and_override(env):
+    s = load_settings(env)
+    assert s.registry_url == "http://registry:8080"
+    assert s.ccompat_url == "http://registry:8080/apis/ccompat/v7"
+    env["TOHAKU_REGISTRY_URL"] = "http://r:1/"
+    assert load_settings(env).ccompat_url == "http://r:1/apis/ccompat/v7"

@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 name = "tohaku-cdc"
 version = "0.1.0"
 requires-python = ">=3.12,<3.13"
-dependencies = ["psycopg[binary]==3.2.10", "httpx==0.28.1", "confluent-kafka==2.11.1", "PyYAML==6.0.2", "prometheus-client==0.22.1"]
+dependencies = ["psycopg[binary]==3.2.10", "httpx==0.28.1", "confluent-kafka[avro,schemaregistry]==2.11.1", "PyYAML==6.0.2", "prometheus-client==0.22.1"]
 [project.scripts]
 tohaku-cdc = "tohaku_cdc.cli:main"
 [dependency-groups]

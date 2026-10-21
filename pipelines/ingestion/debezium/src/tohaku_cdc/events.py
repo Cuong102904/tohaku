@@ -1,5 +1,4 @@
-"""Lossless JSON envelope decoding and bounded, committed Kafka consumption."""
-import json
+"""Avro envelope decoding and bounded, committed Kafka consumption."""
 import time
 from collections.abc import Callable
 from confluent_kafka import Consumer, KafkaException
@@ -13,15 +12,13 @@ def consumer_config(bootstrap: str, group_id: str) -> dict:
 
 
 def decode_event(topic: str, partition: int, offset: int, key_bytes: bytes | None,
-                 value_bytes: bytes | None, observed_ns: int) -> Event:
+                 value_bytes: bytes | None, observed_ns: int, decoder) -> Event:
     try:
-        raw_key = json.loads(key_bytes) if key_bytes is not None else None
-        key = raw_key["payload"] if raw_key is not None else {}
-        if not isinstance(key, dict):
-            raise ValueError()
-        raw_value = json.loads(value_bytes) if value_bytes is not None else None
-        payload = {} if value_bytes is None else raw_value["payload"]
-        if not isinstance(payload, dict):
+        raw_key = decoder.decode(topic, key_bytes, is_key=True)
+        key = raw_key if raw_key is not None else {}
+        raw_value = decoder.decode(topic, value_bytes, is_key=False)
+        payload = {} if value_bytes is None else raw_value
+        if not isinstance(key, dict) or not isinstance(payload, dict):
             raise ValueError()
         if value_bytes is not None and payload.get("op") not in {"r", "c", "u", "d"}:
             raise ValueError()
@@ -36,7 +33,7 @@ def decode_event(topic: str, partition: int, offset: int, key_bytes: bytes | Non
 
 
 def collect_events(consumer: Consumer, predicate: Callable[[list[Event]], bool],
-                   timeout_s: float) -> list[Event]:
+                   timeout_s: float, decoder) -> list[Event]:
     events = []
     deadline = time.monotonic() + timeout_s
     while not predicate(events):
@@ -52,5 +49,5 @@ def collect_events(consumer: Consumer, predicate: Callable[[list[Event]], bool],
         if message.error():
             raise CdcError("DEPENDENCY", "Kafka message error")
         events.append(decode_event(message.topic(), message.partition(), message.offset(),
-                                   message.key(), message.value(), time.time_ns()))
+                                   message.key(), message.value(), time.time_ns(), decoder))
     return events

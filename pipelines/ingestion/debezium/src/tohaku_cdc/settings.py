@@ -34,6 +34,11 @@ class Settings:
     publication_name: str = "tohaku_payments_pub"
     topic_prefix: str = "tohaku.oltp"
     test_run_id: str | None = None
+    registry_url: str = "http://registry:8080"
+
+    @property
+    def ccompat_url(self) -> str:
+        return self.registry_url.rstrip("/") + "/apis/ccompat/v7"
 
 @dataclass(frozen=True)
 class SourceReport:
@@ -114,7 +119,7 @@ def load_settings(env: Mapping[str, str], *, validate_password: bool = True) -> 
     if validate_password:
         read_password(password)
     optional = {}
-    for name in ("source_sslmode", "connect_url", "kafka_bootstrap", "connector_name", "slot_name", "publication_name", "topic_prefix", "test_run_id", "admin_user"):
+    for name in ("source_sslmode", "connect_url", "kafka_bootstrap", "connector_name", "slot_name", "publication_name", "topic_prefix", "test_run_id", "admin_user", "registry_url"):
         if env.get("TOHAKU_" + name.upper(), "").strip():
             optional[name] = required(name.upper())
     if env.get("TOHAKU_ADMIN_PASSWORD_FILE", "").strip():
