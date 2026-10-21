@@ -1,0 +1,60 @@
+lowercaseOutputName: true
+rules:
+  - pattern: 'debezium.postgres<type=connector-metrics, context=snapshot, server=(.+)><>SnapshotRunning'
+    name: tohaku_cdc_snapshot_running
+    type: GAUGE
+    labels: {server: "$1", connector: "tohaku-payments-cdc"}
+  - pattern: 'debezium.postgres<type=connector-metrics, context=snapshot, server=(.+)><>SnapshotCompleted'
+    name: tohaku_cdc_snapshot_completed
+    type: GAUGE
+    labels: {server: "$1", connector: "tohaku-payments-cdc"}
+  - pattern: 'debezium.postgres<type=connector-metrics, context=snapshot, server=(.+)><>SnapshotAborted'
+    name: tohaku_cdc_snapshot_aborted
+    type: GAUGE
+    labels: {server: "$1", connector: "tohaku-payments-cdc"}
+  - pattern: 'debezium.postgres<type=connector-metrics, context=streaming, server=(.+)><>Connected'
+    name: tohaku_cdc_stream_connected
+    type: GAUGE
+    labels: {server: "$1", connector: "tohaku-payments-cdc"}
+  - pattern: 'debezium.postgres<type=connector-metrics, context=streaming, server=(.+)><>MilliSecondsBehindSource'
+    name: tohaku_cdc_source_lag_seconds
+    type: GAUGE
+    valueFactor: 0.001
+    labels: {server: "$1", connector: "tohaku-payments-cdc"}
+  # RowsScanned is a per-table map; jmx_exporter flattens its key into the bean
+  # properties. Confirm the sample shape on the first registered source.
+  - pattern: 'debezium.postgres<type=connector-metrics, context=snapshot, server=(.+), key=(.+)><RowsScanned>value'
+    name: tohaku_cdc_snapshot_rows_scanned
+    type: GAUGE
+    labels: {server: "$1", table: "$2", connector: "tohaku-payments-cdc"}
+  - pattern: 'debezium.postgres<type=connector-metrics, context=snapshot, server=(.+)><>SnapshotDurationInSeconds'
+    name: tohaku_cdc_snapshot_duration_seconds
+    type: GAUGE
+    labels: {server: "$1", connector: "tohaku-payments-cdc"}
+  - pattern: 'debezium.postgres<type=connector-metrics, context=streaming, server=(.+)><>TotalNumberOfEventsSeen'
+    name: tohaku_cdc_events_total
+    type: COUNTER
+    labels: {server: "$1", connector: "tohaku-payments-cdc"}
+  - pattern: 'debezium.postgres<type=connector-metrics, context=streaming, server=(.+)><>QueueTotalCapacity'
+    name: tohaku_cdc_queue_capacity
+    type: GAUGE
+    labels: {server: "$1", connector: "tohaku-payments-cdc"}
+  - pattern: 'debezium.postgres<type=connector-metrics, context=streaming, server=(.+)><>QueueRemainingCapacity'
+    name: tohaku_cdc_queue_remaining
+    type: GAUGE
+    labels: {server: "$1", connector: "tohaku-payments-cdc"}
+  - pattern: 'java.lang<type=Memory><HeapMemoryUsage>used'
+    name: tohaku_jvm_heap_used_bytes
+    type: GAUGE
+  - pattern: 'java.lang<type=Memory><HeapMemoryUsage>max'
+    name: tohaku_jvm_heap_max_bytes
+    type: GAUGE
+  - pattern: 'java.lang<name=(.+), type=GarbageCollector><>CollectionCount'
+    name: tohaku_jvm_gc_collections_total
+    type: COUNTER
+    labels: {gc: "$1"}
+  - pattern: 'java.lang<name=(.+), type=GarbageCollector><>CollectionTime'
+    name: tohaku_jvm_gc_collection_seconds_total
+    type: COUNTER
+    valueFactor: 0.001
+    labels: {gc: "$1"}

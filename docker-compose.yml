@@ -1,0 +1,118 @@
+name: tohaku-cdc
+services:
+  kafka:
+    image: tohaku-cdc-kafka:4.1.1
+    build:
+      context: .
+      dockerfile: infra/services/kafka/Dockerfile
+    env_file: infra/services/kafka/broker.env
+    environment:
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://127.0.0.1:${TOHAKU_KAFKA_PORT:-19092}
+    ports: ["127.0.0.1:${TOHAKU_KAFKA_PORT:-19092}:19092"]
+    volumes: ["kafka-data:/var/lib/kafka/data"]
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD", "env", "KAFKA_OPTS=", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "kafka:9092", "--list"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+  kafka-init:
+    image: tohaku-cdc-kafka:4.1.1
+    depends_on:
+      kafka: {condition: service_healthy}
+    entrypoint: ["/bin/bash", "/opt/kafka/init-topics.sh"]
+  # Schema registry for the Avro topics (decision 008). State lives in its own Postgres, never in
+  # the CDC source and never in Kafka.
+  registry-db:
+    image: postgres:17.11
+    environment:
+      POSTGRES_DB: registry
+      POSTGRES_USER: registry
+      POSTGRES_PASSWORD_FILE: /run/secrets/registry-db-password
+    volumes:
+      - registry-db-data:/var/lib/postgresql/data
+      - ${TOHAKU_REGISTRY_DB_PASSWORD_FILE:-./.secrets/registry-db-password}:/run/secrets/registry-db-password:ro
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U registry -d registry"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+  registry:
+    image: apicurio/apicurio-registry:3.3.3@sha256:c9cae4c90ce46538abf673c68eb591345f23bcc6c2aa6bfd47189adcf609d8f1
+    # Runs as the owner of the mode-600 secret file (the image's own uid cannot read it).
+    user: "${TOHAKU_SECRET_UID:-1000}"
+    depends_on:
+      registry-db: {condition: service_healthy}
+    environment:
+      APICURIO_STORAGE_KIND: sql
+      APICURIO_STORAGE_SQL_KIND: postgresql
+      APICURIO_DATASOURCE_URL: jdbc:postgresql://registry-db:5432/registry
+      APICURIO_DATASOURCE_USERNAME: registry
+      # The password reaches Quarkus through a properties file, not an environment literal.
+      SMALLRYE_CONFIG_LOCATIONS: /run/secrets/registry.properties
+    volumes:
+      - ${TOHAKU_REGISTRY_SECRET_FILE:-./.secrets/registry.properties}:/run/secrets/registry.properties:ro
+    ports: ["127.0.0.1:${TOHAKU_REGISTRY_PORT:-18081}:8080"]
+    mem_limit: 1g
+  connect:
+    image: tohaku-cdc-connect:4.1.1-3.3.2
+    build:
+      context: .
+      dockerfile: infra/services/kafka-connect/Dockerfile
+    depends_on:
+      kafka-init: {condition: service_completed_successfully}
+      registry: {condition: service_started}
+    environment:
+      KAFKA_HEAP_OPTS: -Xms1g -Xmx1g
+      KAFKA_OPTS: -javaagent:/opt/jmx/agent.jar=9404:/opt/jmx/config.yml
+    ports: ["127.0.0.1:${TOHAKU_CONNECT_PORT:-18083}:8083"]
+    mem_limit: 2g
+  cdc-tools:
+    image: tohaku-cdc-tools:0.1.0
+    profiles: [tools]
+    build:
+      context: .
+      dockerfile: infra/services/cdc-tools/Dockerfile
+    mem_limit: 512m
+  # Optional monitoring: `docker compose --profile monitoring up -d`. Core CDC and the
+  # JMX endpoints keep working when this profile is off.
+  connect-status-exporter:
+    image: tohaku-cdc-tools:0.1.0
+    profiles: [monitoring]
+    command: ["metrics", "--port", "9405"]
+    # Connect REST only; no source credential is mounted here.
+    environment:
+      TOHAKU_CONNECT_URL: http://connect:8083
+      TOHAKU_REGISTRY_URL: http://registry:8080
+      TOHAKU_CONNECTOR_NAME: ${TOHAKU_CONNECTOR_NAME:-tohaku-payments-cdc}
+    mem_limit: 256m
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    profiles: [monitoring]
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus",
+              "--storage.tsdb.retention.time=7d"]
+    volumes:
+      - ./infra/monitoring/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    ports: ["127.0.0.1:${TOHAKU_PROMETHEUS_PORT:-19090}:9090"]
+    mem_limit: 512m
+  grafana:
+    image: grafana/grafana:12.2.0
+    profiles: [monitoring]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana-admin-password
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+    volumes:
+      - ./infra/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - ${TOHAKU_GRAFANA_PASSWORD_FILE:-./.secrets/grafana-admin-password}:/run/secrets/grafana-admin-password:ro
+      - grafana-data:/var/lib/grafana
+    ports: ["127.0.0.1:${TOHAKU_GRAFANA_PORT:-13000}:3000"]
+    mem_limit: 512m
+volumes:
+  kafka-data:
+  registry-db-data:
+  prometheus-data:
+  grafana-data:

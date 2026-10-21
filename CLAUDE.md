@@ -6,7 +6,7 @@ Dự án thật: nền tảng dữ liệu cho một PSP / payment orchestrator. 
 
 ## Giai đoạn hiện tại
 
-Giai đoạn 0: viết tài liệu nghiệp vụ (`docs/01`–`05`). **Chưa viết code** cho tới khi `docs/05-fake-data-rules.md` được duyệt.
+Giai đoạn 1: POC, xây từng lát cắt theo `docs/decisions/006`. `docs/05-fake-data-rules.md` đã duyệt. Generator dữ liệu giả nằm ở `simulator/` (đóng vai PSP và acquirer, chỉ ghi vào Postgres OLTP và `.data/`); nền tảng dữ liệu sẽ nằm ở `platform/`. Hai bên không import lẫn nhau.
 
 ## Quy ước tài liệu
 

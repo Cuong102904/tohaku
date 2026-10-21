@@ -1,0 +1,22 @@
+[build-system]
+requires = ["hatchling==1.27.0"]
+build-backend = "hatchling.build"
+[project]
+name = "tohaku-cdc"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = ["psycopg[binary]==3.2.10", "httpx==0.28.1", "confluent-kafka[avro,schemaregistry]==2.11.1", "PyYAML==6.0.2", "prometheus-client==0.22.1"]
+[project.scripts]
+tohaku-cdc = "tohaku_cdc.cli:main"
+[dependency-groups]
+test = ["pytest==8.4.2"]
+[tool.uv]
+default-groups = ["test"]
+[tool.hatch.build.targets.wheel]
+packages = ["src/tohaku_cdc"]
+[tool.pytest.ini_options]
+markers = ["runtime: requires Kafka", "source: requires source", "fault: requires fault source"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"connectors/column-policy.yaml" = "tohaku_cdc/column-policy.yaml"
+"connectors/payments.json" = "tohaku_cdc/payments.json"

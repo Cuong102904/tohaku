@@ -1,0 +1,117 @@
+# Local POC thresholds from the CDC slice 2 spec; shown in Prometheus/Grafana only, no
+# email/chat routing. Annotations carry service/slot names and values, never payloads.
+groups:
+  - name: tohaku-cdc
+    rules:
+      - alert: CdcTargetDown
+        expr: up == 0
+        for: 60s
+        labels: {severity: warning}
+        annotations:
+          summary: 'Target {{ $labels.job }} không scrape được trong 60 giây'
+
+      # A failed REST read drops every state series, so this fires instead of a stale green.
+      - alert: CdcStatusUnavailable
+        expr: tohaku_connect_status_scrape_success == 0
+        for: 60s
+        labels: {severity: warning}
+        annotations:
+          summary: 'Không đọc được trạng thái Connect REST trong 60 giây'
+          runbook: 'Kiểm tra service connect và connect-status-exporter; xem pipelines/ingestion/debezium/README.md'
+
+      - alert: CdcTaskFailed
+        expr: tohaku_connect_state{state="FAILED"} == 1
+        for: 60s
+        labels: {severity: critical}
+        annotations:
+          summary: '{{ $labels.connector }} task {{ $labels.task }} FAILED trong 60 giây'
+          runbook: 'Xem trạng thái bằng `tohaku-cdc status`; không reset slot/offset để chạy lại'
+
+      # Evaluated only once Connect knows the connector, so "not bootstrapped yet" is silent.
+      - alert: CdcSlotMissing
+        expr: tohaku_pg_slot_present == 0 and on() (max(tohaku_connect_state{task="connector"}) == 1)
+        for: 60s
+        labels: {severity: critical}
+        annotations:
+          summary: 'Slot {{ $labels.slot }} không tồn tại trong khi connector đã cấu hình'
+          runbook: 'Không tạo lại slot tự động; kiểm tra bootstrap và lịch sử thao tác bên nguồn'
+
+      # Exporter up but source unreachable: slot series vanish, so slot alerts go silent.
+      - alert: CdcSourceUnreachable
+        expr: pg_up == 0
+        for: 60s
+        labels: {severity: critical}
+        annotations:
+          summary: 'postgres-exporter không kết nối được nguồn trong 60 giây'
+          runbook: 'Kiểm tra network/DNS nguồn và role monitor; metric slot đang thiếu nên alert slot không đánh giá được'
+
+      - alert: CdcSlotMetricsAbsent
+        expr: absent(tohaku_pg_slot_present) and on() (max(tohaku_connect_state{task="connector"}) == 1)
+        for: 60s
+        labels: {severity: warning}
+        annotations:
+          summary: 'Không có metric slot nguồn trong khi connector đã cấu hình'
+          runbook: 'Kiểm tra postgres-exporter và query tohaku_pg_slot; thiếu metric thì không biết WAL/slot'
+
+      - alert: CdcSlotWalLost
+        expr: tohaku_pg_slot_lost == 1
+        labels: {severity: critical}
+        annotations:
+          summary: 'Slot {{ $labels.slot }} đã mất WAL cần thiết'
+          runbook: 'Không tự snapshot lại; operator quyết định slot/prefix mới. Snapshot mới không hồi phục lịch sử cũ'
+
+      # Ratio only when LSN is known and the budget is a real limit (-1 means unlimited).
+      - alert: CdcWalBudgetHigh
+        expr: |
+          tohaku_pg_slot_retained_bytes / tohaku_pg_slot_wal_budget_bytes > 0.7
+            and on(slot, database) tohaku_pg_slot_lsn_available == 1
+            and on(slot, database) tohaku_pg_slot_wal_budget_bytes > 0
+        for: 60s
+        labels: {severity: warning}
+        annotations:
+          summary: 'Slot {{ $labels.slot }} giữ {{ $value | humanizePercentage }} ngân sách WAL'
+          runbook: 'Kiểm tra connector có đang tiêu thụ không; bên nguồn xem lại max_slot_wal_keep_size'
+
+      - alert: CdcQueueHigh
+        expr: 1 - tohaku_cdc_queue_remaining / tohaku_cdc_queue_capacity > 0.8
+        for: 60s
+        labels: {severity: warning}
+        annotations:
+          summary: 'Hàng đợi Debezium {{ $labels.server }} dùng {{ $value | humanizePercentage }}'
+          runbook: 'Kiểm tra Kafka/Connect có chậm ghi không; xem panel queue và heap'
+
+      # Streaming under load only: not during initial snapshot, not on an idle source.
+      - alert: CdcSourceLagHigh
+        expr: |
+          tohaku_cdc_source_lag_seconds > 30
+            and on(server) tohaku_cdc_stream_connected == 1
+            and on(server) tohaku_cdc_snapshot_running == 0
+            and on(server) rate(tohaku_cdc_events_total[1m]) > 0
+        for: 120s
+        labels: {severity: warning}
+        annotations:
+          summary: 'Source lag {{ $labels.server }} {{ $value }}s vượt 30 giây'
+          runbook: 'Lag tính từ event nguồn/heartbeat, không từ created_at; xem event rate và queue'
+
+      # Registry is on the connector's data path (decision 008): down or hanging means no new schema.
+      - alert: CdcRegistryUnavailable
+        expr: tohaku_registry_up == 0
+        for: 60s
+        labels: {severity: critical}
+        annotations:
+          summary: 'Schema registry không trả lời trong 60 giây'
+          runbook: 'Kiểm tra service registry và registry-db; connector có thể đứng mà vẫn RUNNING, xem README mục registry'
+
+      # A hung registry stalls the task without FAILED, so lag gauges stop updating too. Heartbeat
+      # events keep a healthy connector's counter moving even on an idle source.
+      - alert: CdcConnectorStalledWhileRunning
+        expr: |
+          rate(tohaku_cdc_events_total[2m]) == 0
+            and on(server) tohaku_cdc_stream_connected == 1
+            and on(server) tohaku_cdc_snapshot_running == 0
+            and on() (max(tohaku_connect_state{task="0",state="RUNNING"}) == 1)
+        for: 60s
+        labels: {severity: critical}
+        annotations:
+          summary: 'Connector {{ $labels.connector }} RUNNING nhưng không có event nào trong 2 phút'
+          runbook: 'Heartbeat luôn tạo event; nếu counter đứng thì kiểm tra registry (treo?) và Kafka'

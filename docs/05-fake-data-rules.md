@@ -676,6 +676,7 @@ Các câu hỏi về **cách tính KPI** (OQ-04-03, 04, 05, 11, 12, 13, 14) đ�
 | OQ-05-04 | Định dạng chính xác của các loại ID Hyperswitch | **Đã chốt (2026-10-13):** `<tiền tố>_` + 20 ký tự `[0-9a-zA-Z]` (`crates/common_utils/src/consts.rs`); `attempt_id` = `payment_id` + `_` + số thứ tự |
 | **[bổ sung]** OQ-05-05 | KPI cho fraud report (kiểu VAMP) và đối soát với sao kê chưa có ID trong `02` | Bổ sung vào `02` khi làm giai đoạn 2; hiện chỉ sinh dữ liệu |
 | **[bổ sung]** OQ-05-06 | Ngưỡng VAMP và thời hạn auth của Visa/Mastercard có nhiều số liệu mâu thuẫn giữa các nguồn | Để là tham số; kiểm lại theo tài liệu chính thức của scheme trước khi demo |
+| **[bổ sung]** OQ-05-07 | Số attempt/đơn đo được 1,08 (lát 1, seed 42) trong khi §2 ghi ≈ 1,25; tỷ lệ ở §4.6 chỉ cho ra ≈ 1,08; zombie đo được 5.243/năm so với ước lượng 3.500–4.000 ở §4.7 | Tạm giữ luật §4.6, sửa con số ước lượng ở §2/§4.7/§16 khi duyệt lại `05` |
 
 ---
 
