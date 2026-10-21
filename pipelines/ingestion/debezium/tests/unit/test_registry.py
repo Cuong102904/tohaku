@@ -14,6 +14,8 @@ class Fake:
             raise httpx.ConnectError("refused http://registry:8080")
         path = request.url.path
         self.calls.append((request.method, path, request.content.decode()))
+        if path == "/apis/ccompat/v7/subjects":
+            return httpx.Response(200, json=getattr(self, "subjects", []))
         if path == "/apis/ccompat/v7/config":
             if request.method == "PUT":
                 self.level = httpx.Response(200, content=request.content).json()["compatibility"]
@@ -127,3 +129,28 @@ def test_missing_schema_ids_are_reported():
                 return httpx.Response(200 if request.url.path.endswith(("/1", "/3")) else 404, json={})
             return super().__call__(request)
     assert registry.missing_schema_ids(client(Ids()), {1, 2, 3, 4}) == [2, 4]
+
+
+def test_check_registry_fails_when_a_subject_override_weakens_the_mode():
+    """Important: a NONE override left behind after the runbook must keep preflight red."""
+    fake = Fake()
+    fake.subjects = ["tohaku.oltp.public.payment_intent-key", "tohaku.oltp.public.payment_intent.Value", "other.prefix.t-value"]
+    registry.set_subject_mode(client(fake), "tohaku.oltp.public.payment_intent.Value", "NONE")
+    check = registry.check_registry(client(fake), "tohaku.oltp")
+    assert not check.ok and "payment_intent.Value" in check.message
+    registry.clear_subject_override(client(fake), "tohaku.oltp.public.payment_intent.Value")
+    assert registry.check_registry(client(fake), "tohaku.oltp").ok
+
+
+def test_check_registry_ignores_overrides_outside_the_connector_prefix():
+    fake = Fake()
+    fake.subjects = ["tohaku.oltp.public.payment_intent.Value", "unrelated.topic-value"]
+    registry.set_subject_mode(client(fake), "unrelated.topic-value", "NONE")
+    assert registry.check_registry(client(fake), "tohaku.oltp").ok
+
+
+def test_check_registry_covers_the_shared_envelope_subjects():
+    fake = Fake()
+    fake.subjects = ["io.debezium.connector.postgresql.Source", "event.block"]
+    registry.set_subject_mode(client(fake), "event.block", "NONE")
+    assert not registry.check_registry(client(fake), "tohaku.oltp").ok

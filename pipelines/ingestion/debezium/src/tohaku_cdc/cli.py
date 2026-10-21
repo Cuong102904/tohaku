@@ -119,7 +119,7 @@ def main(argv: list[str] | None = None) -> int:
                     report = bootstrap_source(settings, policy, registry_client)
                 else:
                     report = inspect_source(settings, policy, phase=args.phase)
-                checks = (*report.checks, check_registry(registry_client)) if (args.command == "bootstrap" or args.phase == "ready") else report.checks
+                checks = (*report.checks, check_registry(registry_client, settings.topic_prefix)) if (args.command == "bootstrap" or args.phase == "ready") else report.checks
             for check in checks:
                 print(f"{check.code}: {'OK' if check.ok else 'FAIL'} {check.message}")
             return 0 if report.ok and all(c.ok for c in checks) else 2

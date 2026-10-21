@@ -65,9 +65,11 @@ def render_status_metrics(status: ConnectorStatus | None, scrape_ok: bool, *,
 
 
 def probe_registry(registry_url: str, client: httpx.Client) -> bool:
-    """1 only when the registry answers its system info; a hung or refusing registry is down."""
+    """1 only when the registry answers a storage-backed query (system info alone can answer while
+    registry-db is down); a hung or refusing registry is down."""
     try:
-        return client.get(registry_url.rstrip("/") + "/apis/registry/v3/system/info", timeout=3).status_code == 200
+        return client.get(registry_url.rstrip("/") + "/apis/registry/v3/search/versions",
+                          params={"limit": 1}, timeout=3).status_code == 200
     except httpx.HTTPError:
         return False
 

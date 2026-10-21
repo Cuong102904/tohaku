@@ -27,8 +27,8 @@ class AvroDecoder:
         try:
             decoded = self._deserializer(data, SerializationContext(topic, field))
         except SchemaRegistryError as error:
-            # Registry answered "no such schema" (4xx) versus failing to answer.
-            if error.http_status_code is not None and 400 <= error.http_status_code < 500:
+            # Only "no such schema" (404) is a bad message; auth, throttling and server errors are the registry's.
+            if error.http_status_code == 404:
                 raise CdcError(*_EVENT) from None
             raise CdcError("DEPENDENCY", "Schema registry unavailable") from None
         except (OSError, httpx.HTTPError):   # connection refused, timeouts: the registry did not answer

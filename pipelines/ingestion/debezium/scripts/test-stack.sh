@@ -48,6 +48,7 @@ PYCODE
 export TOHAKU_CONNECT_URL="http://${COMPOSE_PROJECT_NAME}-connect:8083"
 export TOHAKU_KAFKA_BOOTSTRAP=kafka:9092
 export TOHAKU_REGISTRY_URL="http://registry:8080"
+export TOHAKU_REGISTRY_PORT=${TOHAKU_REGISTRY_PORT:-28081}   # test registry port, never the main 18081
 compose=(docker compose --project-directory "$root" -p "$COMPOSE_PROJECT_NAME"
   -f "$root/docker-compose.yml" -f "$root/infra/services/kafka-connect/source-network.compose.yml")
 if ! "${compose[@]}" up -d --build kafka registry-db registry connect >/dev/null 2>&1; then
@@ -186,8 +187,7 @@ if [[ $mode == registry ]]; then
   run="${base_run}_u"
   if want restore; then
   phase "$run" test_registry_durability.py test_schemas_survive_backup_and_restore prepare
-  dump=$(TOHAKU_REGISTRY_URL="http://127.0.0.1:${TOHAKU_REGISTRY_PORT:?Set TOHAKU_REGISTRY_PORT}" \
-    bash "$module/scripts/registry-backup.sh" "$COMPOSE_PROJECT_NAME")
+  dump=$(bash "$module/scripts/registry-backup.sh" "$COMPOSE_PROJECT_NAME")
   record "$run" registry stop
   "${compose[@]}" rm -sf registry registry-db >/dev/null
   docker volume rm "${COMPOSE_PROJECT_NAME}_registry-db-data" >/dev/null   # owned test volume: project name verified above

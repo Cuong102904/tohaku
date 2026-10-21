@@ -173,12 +173,18 @@ def test_alert_rules_use_only_exported_metrics():
 
 def test_registry_probe_reports_up_only_on_a_healthy_answer():
     from tohaku_cdc.metrics import probe_registry
-    ok = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200, json={})))
+    paths = []
+    def record(request):
+        paths.append(request.url.path)
+        return httpx.Response(200, json={})
+    ok = httpx.Client(transport=httpx.MockTransport(record))
     bad = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(503)))
     def hang(request):
         raise httpx.ReadTimeout("registry hangs http://registry:8080")
     hung = httpx.Client(transport=httpx.MockTransport(hang))
     assert probe_registry("http://registry:8080", ok) is True
+    # A storage-backed endpoint: /system/info alone can answer while registry-db is down.
+    assert paths == ["/apis/registry/v3/search/versions"]
     assert probe_registry("http://registry:8080", bad) is False
     assert probe_registry("http://registry:8080", hung) is False
 

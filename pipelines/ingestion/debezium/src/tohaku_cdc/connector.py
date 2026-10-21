@@ -23,7 +23,7 @@ def render_connector(settings, policy):
 def registry_ready(settings):
     """True when the schema registry answers and enforces FULL_TRANSITIVE."""
     with make_client(settings) as client:
-        return check_registry(client).ok
+        return check_registry(client, settings.topic_prefix).ok
 
 def register(settings, policy, api):
     config=render_connector(settings,policy)

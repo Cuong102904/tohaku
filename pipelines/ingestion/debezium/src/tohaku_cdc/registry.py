@@ -64,13 +64,27 @@ def clear_subject_override(client: httpx.Client, subject: str) -> None:
         raise CdcError("DEPENDENCY", "Cannot remove the subject compatibility override")
 
 
-def check_registry(client: httpx.Client) -> CheckResult:
+_SHARED_SUBJECTS = ("io.debezium.connector.postgresql.Source", "event.block")
+
+
+def check_registry(client: httpx.Client, topic_prefix: str | None = None) -> CheckResult:
+    """Registry answers and enforces FULL_TRANSITIVE: globally and, when a prefix is given, for every
+    subject of that connector (a NONE override left behind by the runbook must keep preflight red)."""
     try:
         mode = global_mode(client)
-    except CdcError:
+        if mode != REQUIRED_MODE:
+            return CheckResult("REGISTRY", False, f"Compatibility mode is {mode}, expected {REQUIRED_MODE}")
+        if topic_prefix is not None:
+            response = _request(client, "GET", _CCOMPAT + "/subjects")
+            response.raise_for_status()
+            subjects = [s for s in response.json() if s.startswith(topic_prefix + ".") or s in _SHARED_SUBJECTS]
+            weak = [s for s in subjects if effective_mode(client, s) != REQUIRED_MODE]
+            if weak:
+                return CheckResult("REGISTRY", False,
+                                   f"Subject override weakens {REQUIRED_MODE}: {', '.join(weak[:5])}"
+                                   + (f" (+{len(weak) - 5} more)" if len(weak) > 5 else ""))
+    except (CdcError, httpx.HTTPError, ValueError, TypeError):
         return CheckResult("REGISTRY", False, "Schema registry does not answer")
-    if mode != REQUIRED_MODE:
-        return CheckResult("REGISTRY", False, f"Compatibility mode is {mode}, expected {REQUIRED_MODE}")
     return CheckResult("REGISTRY", True, f"Compatibility mode {REQUIRED_MODE}")
 
 
