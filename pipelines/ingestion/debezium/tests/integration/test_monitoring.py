@@ -3,12 +3,15 @@
 Runtime cases need only Kafka/Connect plus the monitoring profile of a Compose project
 named tohaku-cdc-test-*; the failed-task case needs the source handoff.
 """
+
 import os
 import re
 import subprocess
 import time
+
 import httpx
 import pytest
+
 from tohaku_cdc.metrics import collect_status, render_status_metrics
 from tohaku_cdc.settings import CdcError, StatusSettings
 from tohaku_cdc.status import read_status, wait_ready
@@ -28,9 +31,23 @@ def fault_project():
 
 def compose(*args):
     root = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../../.."))
-    subprocess.run(["docker", "compose", "--project-directory", root, "-p", fault_project(),
-                    "-f", os.path.join(root, "docker-compose.yml"), "--profile", "monitoring", *args],
-                   check=True, capture_output=True)
+    subprocess.run(
+        [
+            "docker",
+            "compose",
+            "--project-directory",
+            root,
+            "-p",
+            fault_project(),
+            "-f",
+            os.path.join(root, "docker-compose.yml"),
+            "--profile",
+            "monitoring",
+            *args,
+        ],
+        check=True,
+        capture_output=True,
+    )
 
 
 def grafana_auth():
@@ -39,8 +56,12 @@ def grafana_auth():
 
 def firing(alertname, **labels):
     alerts = httpx.get(PROMETHEUS + "/api/v1/alerts", timeout=5).json()["data"]["alerts"]
-    return any(a["labels"]["alertname"] == alertname and a["state"] == "firing"
-               and all(a["labels"].get(k) == v for k, v in labels.items()) for a in alerts)
+    return any(
+        a["labels"]["alertname"] == alertname
+        and a["state"] == "firing"
+        and all(a["labels"].get(k) == v for k, v in labels.items())
+        for a in alerts
+    )
 
 
 @pytest.mark.runtime
@@ -50,9 +71,15 @@ def test_monitoring_profile_scrapes_rules_and_dashboard():
     assert {health.get(job) for job in ("connect", "kafka", "connect-status")} == {"up"}
     groups = httpx.get(PROMETHEUS + "/api/v1/rules", timeout=5).json()["data"]["groups"]
     rules = {r["name"] for g in groups if g["name"] == "tohaku-cdc" for r in g["rules"]}
-    assert len(rules) == 12 and {"CdcRegistryUnavailable", "CdcConnectorStalledWhileRunning"} <= rules
+    assert (
+        len(rules) == 13
+        and {"CdcRegistryUnavailable", "CdcConnectorStalledWhileRunning", "CdcRegistryBackupStale"}
+        <= rules
+    )
     assert httpx.get(GRAFANA + "/api/health", timeout=5).json()["database"] == "ok"
-    dashboard = httpx.get(GRAFANA + "/api/dashboards/uid/tohaku-cdc", auth=grafana_auth(), timeout=5).json()
+    dashboard = httpx.get(
+        GRAFANA + "/api/dashboards/uid/tohaku-cdc", auth=grafana_auth(), timeout=5
+    ).json()
     assert dashboard["meta"]["provisioned"] is True and dashboard["dashboard"]["panels"]
 
 
@@ -64,7 +91,9 @@ def test_status_exporter_outage_turns_dashboard_and_alert_red():
         while not firing("CdcTargetDown", job="connect-status"):
             assert time.monotonic() < deadline, "CdcTargetDown did not fire within 150s"
             time.sleep(5)
-        up = httpx.get(PROMETHEUS + "/api/v1/query", params={"query": 'up{job="connect-status"}'}, timeout=5).json()
+        up = httpx.get(
+            PROMETHEUS + "/api/v1/query", params={"query": 'up{job="connect-status"}'}, timeout=5
+        ).json()
         assert up["data"]["result"][0]["value"][1] == "0"
     finally:
         compose("start", "connect-status-exporter")
@@ -84,9 +113,12 @@ def test_core_keeps_running_with_monitoring_stopped():
 @pytest.mark.source
 def test_failed_task_is_failed_in_status_and_metrics(cdc, policy):
     from tohaku_cdc.connector import render_connector
+
     # Connect validates connectivity on PUT, so fail at task start instead: with
     # publication.autocreate.mode=disabled a missing publication is a fatal task error.
-    config = render_connector(cdc.settings, policy) | {"publication.name": cdc.settings.publication_name + "_absent"}
+    config = render_connector(cdc.settings, policy) | {
+        "publication.name": cdc.settings.publication_name + "_absent"
+    }
     cdc.api.put_config(cdc.settings.connector_name, config)
     deadline = time.monotonic() + 120
 
@@ -105,7 +137,9 @@ def test_failed_task_is_failed_in_status_and_metrics(cdc, policy):
     assert status.reason is not None and status.caught_up is not True
     with pytest.raises(CdcError):
         wait_ready(cdc.settings, cdc.api, 10)
-    metrics = collect_status(StatusSettings(cdc.settings.connect_url, cdc.settings.connector_name), cdc.api)
+    metrics = collect_status(
+        StatusSettings(cdc.settings.connect_url, cdc.settings.connector_name), cdc.api
+    )
     assert 'state="FAILED"} 1' in metrics and "tohaku_connect_status_scrape_success 1" in metrics
     assert metrics != render_status_metrics(None, False, connector_name=cdc.settings.connector_name)
 
@@ -113,9 +147,13 @@ def test_failed_task_is_failed_in_status_and_metrics(cdc, policy):
 @pytest.mark.runtime
 def test_registry_pause_turns_metric_and_alert_red():
     """A hanging registry (not just a stopped one) must show as down and fire CdcRegistryUnavailable."""
+
     def registry_up():
-        result = httpx.get(PROMETHEUS + "/api/v1/query", params={"query": "tohaku_registry_up"}, timeout=5).json()["data"]["result"]
+        result = httpx.get(
+            PROMETHEUS + "/api/v1/query", params={"query": "tohaku_registry_up"}, timeout=5
+        ).json()["data"]["result"]
         return result[0]["value"][1] if result else None
+
     deadline = time.monotonic() + 60
     while registry_up() != "1":
         assert time.monotonic() < deadline, "tohaku_registry_up never reached 1"

@@ -4,7 +4,11 @@ WORKER = Path(__file__).resolve().parents[5] / "infra/services/kafka-connect/wor
 
 
 def _props():
-    pairs = (line.split("=", 1) for line in WORKER.read_text().splitlines() if "=" in line and not line.startswith("#"))
+    pairs = (
+        line.split("=", 1)
+        for line in WORKER.read_text().splitlines()
+        if "=" in line and not line.startswith("#")
+    )
     return {k.strip(): v.strip() for k, v in pairs}
 
 

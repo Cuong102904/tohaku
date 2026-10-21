@@ -1,4 +1,5 @@
 """Avro decoding of Kafka messages whose schemas live in the registry (Confluent wire format)."""
+
 import httpx
 from confluent_kafka.schema_registry import SchemaRegistryClient
 from confluent_kafka.schema_registry.avro import AvroDeserializer
@@ -31,9 +32,14 @@ class AvroDecoder:
             if error.http_status_code == 404:
                 raise CdcError(*_EVENT) from None
             raise CdcError("DEPENDENCY", "Schema registry unavailable") from None
-        except (OSError, httpx.HTTPError):   # connection refused, timeouts: the registry did not answer
+        except (
+            OSError,
+            httpx.HTTPError,
+        ):  # connection refused, timeouts: the registry did not answer
             raise CdcError("DEPENDENCY", "Schema registry unavailable") from None
-        except Exception:   # corrupt or foreign bytes surface as many types (IndexError, struct.error, ...)
+        except (
+            Exception
+        ):  # corrupt or foreign bytes surface as many types (IndexError, struct.error, ...)
             raise CdcError(*_EVENT) from None
         if decoded is not None and not isinstance(decoded, dict):
             raise CdcError(*_EVENT)
@@ -51,8 +57,11 @@ def read_raw_messages(bootstrap: str, topics: list[str], timeout_s: float = 600)
     """Yield (topic, key bytes, value bytes) of every committed message up to each high watermark."""
     import time
     import uuid
+
     from confluent_kafka import Consumer, KafkaException, TopicPartition
+
     from .events import consumer_config
+
     consumer = Consumer(consumer_config(bootstrap, "tohaku-raw-read-" + uuid.uuid4().hex))
     deadline = time.monotonic() + timeout_s
     try:
@@ -60,7 +69,9 @@ def read_raw_messages(bootstrap: str, topics: list[str], timeout_s: float = 600)
         for topic in (t for t in topics if t in known):
             ends = {}
             for partition in known[topic].partitions:
-                low, high = consumer.get_watermark_offsets(TopicPartition(topic, partition), timeout=10)
+                low, high = consumer.get_watermark_offsets(
+                    TopicPartition(topic, partition), timeout=10
+                )
                 if high > low:
                     ends[partition] = high
             assigned = [TopicPartition(topic, p, 0) for p in ends]

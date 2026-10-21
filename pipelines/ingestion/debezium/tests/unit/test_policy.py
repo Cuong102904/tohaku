@@ -1,5 +1,7 @@
 from dataclasses import replace
-from tohaku_cdc.policy import validate_schema, column_include_list
+
+from tohaku_cdc.policy import column_include_list, validate_schema
+
 
 def test_manifest(policy):
     assert len(policy.tables["public.payment_intent"]) == 82
@@ -9,27 +11,57 @@ def test_manifest(policy):
         assert len({c.name for c in cols}) == len(cols)
         for c in cols:
             assert c.reason
-            if c.name in policy.keys[table]: assert c.include
-            if c.pg_type.lower() in {"bytea", "json", "jsonb", "jsonb[]"}: assert not c.include
-    assert not next(c for c in policy.tables["public.payment_attempt"] if c.name == "payment_method_data").include
+            if c.name in policy.keys[table]:
+                assert c.include
+            if c.pg_type.lower() in {"bytea", "json", "jsonb", "jsonb[]"}:
+                assert not c.include
+    assert not next(
+        c for c in policy.tables["public.payment_attempt"] if c.name == "payment_method_data"
+    ).include
     assert r"public\.payment_attempt\.merchant_id" in column_include_list(policy)
     assert all(c.ok for c in validate_schema(policy.tables, policy))
+
+
 def test_drift(policy, changed_schema):
-    assert any(c.code == "SCHEMA_DRIFT" and not c.ok for c in validate_schema(changed_schema, policy))
+    assert any(
+        c.code == "SCHEMA_DRIFT" and not c.ok for c in validate_schema(changed_schema, policy)
+    )
     actual = dict(policy.tables)
-    actual["public.payment_attempt"] += (replace(actual["public.payment_attempt"][0], name="new_column"),)
+    actual["public.payment_attempt"] += (
+        replace(actual["public.payment_attempt"][0], name="new_column"),
+    )
     assert any(not c.ok for c in validate_schema(actual, policy))
+
+
 def test_type_aliases(policy):
-    actual = {t: tuple(replace(c, pg_type=c.pg_type.replace("VARCHAR", "character varying").replace("TIMESTAMP WITH TIME ZONE", "timestamptz").replace("TIMESTAMP", "timestamp without time zone").replace("BIGINT", "int8")) for c in cols) for t, cols in policy.tables.items()}
+    actual = {
+        t: tuple(
+            replace(
+                c,
+                pg_type=c.pg_type.replace("VARCHAR", "character varying")
+                .replace("TIMESTAMP WITH TIME ZONE", "timestamptz")
+                .replace("TIMESTAMP", "timestamp without time zone")
+                .replace("BIGINT", "int8"),
+            )
+            for c in cols
+        )
+        for t, cols in policy.tables.items()
+    }
     assert all(c.ok for c in validate_schema(actual, policy))
 
 
 def test_metadata_drift(policy):
-    for field, value in [("pg_type", "VARCHAR(65)"), ("pg_type", "OtherEnum"), ("pg_type", "JSONB[]"), ("nullable", True)]:
+    for field, value in [
+        ("pg_type", "VARCHAR(65)"),
+        ("pg_type", "OtherEnum"),
+        ("pg_type", "JSONB[]"),
+        ("nullable", True),
+    ]:
         actual = dict(policy.tables)
         cols = actual["public.payment_intent"]
         actual["public.payment_intent"] = (replace(cols[0], **{field: value}),) + cols[1:]
         assert any(not c.ok for c in validate_schema(actual, policy))
+
 
 def test_scalar_exclusions(policy):
     excluded = {
@@ -45,8 +77,27 @@ def test_scalar_exclusions(policy):
 
 def test_hyperswitch_enums_match_quoted_source_types(policy):
     # format_type() on Hyperswitch returns quoted, case-sensitive enum names such as "IntentStatus".
-    builtin = ("varchar", "timestamp", "bigint", "smallint", "integer", "boolean", "text", "bytea", "json")
-    actual = {t: tuple(replace(c, pg_type=c.pg_type if c.pg_type.lower().startswith(builtin)
-                               else '"' + c.pg_type.strip('"') + '"') for c in cols)
-              for t, cols in policy.tables.items()}
+    builtin = (
+        "varchar",
+        "timestamp",
+        "bigint",
+        "smallint",
+        "integer",
+        "boolean",
+        "text",
+        "bytea",
+        "json",
+    )
+    actual = {
+        t: tuple(
+            replace(
+                c,
+                pg_type=c.pg_type
+                if c.pg_type.lower().startswith(builtin)
+                else '"' + c.pg_type.strip('"') + '"',
+            )
+            for c in cols
+        )
+        for t, cols in policy.tables.items()
+    }
     assert all(c.ok for c in validate_schema(actual, policy))

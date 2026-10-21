@@ -2,9 +2,11 @@
 
 Evidence holds only run metadata and synthetic keys/amounts, never payloads or secrets.
 """
+
 import json
 import re
 from pathlib import Path
+
 from tohaku_cdc.settings import CdcError
 
 
@@ -42,7 +44,9 @@ def check_fault(timeline: list[dict], service: str, min_down_s: float) -> tuple[
     stops = [t["ns"] for t in timeline if t["service"] == service and t["action"] == "stop"]
     starts = [t["ns"] for t in timeline if t["service"] == service and t["action"] == "start"]
     assert stops and starts and starts[-1] > stops[0], f"Fault on {service} was not injected"
-    assert starts[-1] - stops[0] >= min_down_s * 10**9, f"Fault on {service} was shorter than {min_down_s}s"
+    assert starts[-1] - stops[0] >= min_down_s * 10**9, (
+        f"Fault on {service} was shorter than {min_down_s}s"
+    )
     return stops[0], starts[-1]
 
 
@@ -50,7 +54,9 @@ def recovery_report(events, key: dict, expected_amounts: list[int], checkpoint_o
     """Summarize one key's records after the checkpoint; duplicates are reported, not removed."""
     records = [e for e in events if e.key == key and e.offset > checkpoint_offset]
     amounts = [e.after["amount"] for e in records if e.op == "u" and e.after]
-    first_seen = [a for i, a in enumerate(amounts) if a in expected_amounts and a not in amounts[:i]]
+    first_seen = [
+        a for i, a in enumerate(amounts) if a in expected_amounts and a not in amounts[:i]
+    ]
     return {
         "missing": [a for a in expected_amounts if a not in amounts],
         "duplicates": len(amounts) - len(set(amounts)),
@@ -62,7 +68,11 @@ def recovery_report(events, key: dict, expected_amounts: list[int], checkpoint_o
 
 def phase_plan(phase: str) -> dict:
     """What a fault phase needs: a new namespace, a Kafka consumer, and whether to keep it."""
-    return {"fresh": phase == "prepare", "consume": phase != "write", "keep_namespace": phase != "assert-recovered"}
+    return {
+        "fresh": phase == "prepare",
+        "consume": phase != "write",
+        "keep_namespace": phase != "assert-recovered",
+    }
 
 
 def run_failed(node) -> bool:
@@ -75,6 +85,11 @@ def run_failed(node) -> bool:
 
 def snapshot_reads(events, merchant_id: str) -> tuple[set[str], int]:
     """READs of this run's attempts only; other rows of the shared _test database are ignored."""
-    mine = [e for e in events if e.topic.endswith(".payment_attempt") and e.op == "r"
-            and e.key.get("merchant_id") == merchant_id]
+    mine = [
+        e
+        for e in events
+        if e.topic.endswith(".payment_attempt")
+        and e.op == "r"
+        and e.key.get("merchant_id") == merchant_id
+    ]
     return {e.key["attempt_id"] for e in mine}, len(mine)

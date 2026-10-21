@@ -1,6 +1,8 @@
 import io
+
 import fastavro
 import pytest
+
 from tohaku_cdc.avro import AvroDecoder
 from tohaku_cdc.settings import CdcError
 
@@ -17,16 +19,20 @@ def wire(schema_id: int, record: dict, schema=SCHEMA) -> bytes:
 
 class FakeClient:
     """Registry stand-in answering get_schema(id) like confluent's SchemaRegistryClient."""
+
     def __init__(self, schemas=None, error=None):
         self.schemas, self.error = schemas or {}, error
 
     def get_schema(self, schema_id, *args, **kwargs):
         if self.error:
             raise self.error
-        from confluent_kafka.schema_registry import Schema
         import json
+
+        from confluent_kafka.schema_registry import Schema
+
         if schema_id not in self.schemas:
             from confluent_kafka.schema_registry.error import SchemaRegistryError
+
             raise SchemaRegistryError(404, 40403, "Schema not found")
         return Schema(json.dumps(self.schemas[schema_id]), "AVRO")
 
@@ -36,7 +42,9 @@ def decoder(**kw):
 
 
 def test_decodes_wire_format():
-    assert decoder(schemas={7: SCHEMA}).decode("t", wire(7, {"attempt_id": "a"}), is_key=True) == {"attempt_id": "a"}
+    assert decoder(schemas={7: SCHEMA}).decode("t", wire(7, {"attempt_id": "a"}), is_key=True) == {
+        "attempt_id": "a"
+    }
 
 
 def test_none_returns_none():
@@ -72,24 +80,39 @@ def test_any_undecodable_body_is_an_event_error_not_a_dependency_error(junk):
 
 def test_registry_unreachable_is_dependency_error():
     with pytest.raises(CdcError) as error:
-        decoder(error=ConnectionError("refused http://registry:8080")).decode("t", wire(7, {"attempt_id": "a"}), is_key=True)
+        decoder(error=ConnectionError("refused http://registry:8080")).decode(
+            "t", wire(7, {"attempt_id": "a"}), is_key=True
+        )
     assert error.value.code == "DEPENDENCY" and "registry:8080" not in error.value.public_message
 
 
 def test_wire_schema_id_reads_the_five_byte_header():
     from tohaku_cdc.avro import wire_schema_id
+
     assert wire_schema_id(b"\0\0\0\x01\x2cpayload") == 300
     assert wire_schema_id(None) is None and wire_schema_id(b"") is None
     assert wire_schema_id(b"\x01\0\0\0\x07x") is None and wire_schema_id(b"\0\0\0") is None
 
 
-@pytest.mark.parametrize("status,code", [(404, "EVENT"), (401, "DEPENDENCY"), (403, "DEPENDENCY"), (429, "DEPENDENCY"), (500, "DEPENDENCY")])
+@pytest.mark.parametrize(
+    "status,code",
+    [
+        (404, "EVENT"),
+        (401, "DEPENDENCY"),
+        (403, "DEPENDENCY"),
+        (429, "DEPENDENCY"),
+        (500, "DEPENDENCY"),
+    ],
+)
 def test_registry_http_status_decides_event_or_dependency(status, code):
     from confluent_kafka.schema_registry.error import SchemaRegistryError
 
     class Failing(FakeClient):
         def get_schema(self, *args, **kwargs):
             raise SchemaRegistryError(status, status * 100, "answer")
+
     with pytest.raises(CdcError) as error:
-        AvroDecoder("http://registry:8080", client=Failing()).decode("t", wire(7, {"attempt_id": "a"}), is_key=True)
+        AvroDecoder("http://registry:8080", client=Failing()).decode(
+            "t", wire(7, {"attempt_id": "a"}), is_key=True
+        )
     assert error.value.code == code

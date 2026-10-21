@@ -14,16 +14,37 @@ def _cdc_tools_volumes(tmp_path, admin_file):
     source = tmp_path / "source-password"
     source.write_text("x")
     env = tmp_path / "env"
-    lines = [f"TOHAKU_SOURCE_PASSWORD_FILE={source}", f"TOHAKU_CONNECT_SECRET_FILE={source}",
-             "TOHAKU_SOURCE_NETWORK=demo_net", "TOHAKU_SOURCE_HOST=demo", "TOHAKU_SOURCE_DATABASE=d_test"]
+    lines = [
+        f"TOHAKU_SOURCE_PASSWORD_FILE={source}",
+        f"TOHAKU_CONNECT_SECRET_FILE={source}",
+        "TOHAKU_SOURCE_NETWORK=demo_net",
+        "TOHAKU_SOURCE_HOST=demo",
+        "TOHAKU_SOURCE_DATABASE=d_test",
+    ]
     if admin_file:
         lines.append(f"TOHAKU_ADMIN_PASSWORD_FILE={admin_file}")
     env.write_text("\n".join(lines) + "\n")
     out = subprocess.run(
-        ["docker", "compose", "--env-file", str(env), "-f", str(REPO / "docker-compose.yml"),
-         "-f", str(REPO / "infra/services/kafka-connect/source-network.compose.yml"),
-         "--profile", "tools", "config", "--format", "json", "cdc-tools"],
-        capture_output=True, text=True, check=True, cwd=tmp_path,
+        [
+            "docker",
+            "compose",
+            "--env-file",
+            str(env),
+            "-f",
+            str(REPO / "docker-compose.yml"),
+            "-f",
+            str(REPO / "infra/services/kafka-connect/source-network.compose.yml"),
+            "--profile",
+            "tools",
+            "config",
+            "--format",
+            "json",
+            "cdc-tools",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+        cwd=tmp_path,
     ).stdout
     return {(v["source"], v["target"]) for v in json.loads(out)["services"]["cdc-tools"]["volumes"]}
 

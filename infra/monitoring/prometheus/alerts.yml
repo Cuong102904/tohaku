@@ -102,6 +102,16 @@ groups:
           summary: 'Schema registry không trả lời trong 60 giây'
           runbook: 'Kiểm tra service registry và registry-db; connector có thể đứng mà vẫn RUNNING, xem README mục registry'
 
+      # Auto-registered schemas appear when the source runs DDL, not when someone backs up: a backup
+      # that lacks the newest schema ids cannot decode the newest Kafka messages after a restore.
+      - alert: CdcRegistryBackupStale
+        expr: tohaku_registry_backup_lag_ids > 0
+        for: 24h
+        labels: {severity: warning}
+        annotations:
+          summary: 'Bản backup registry thiếu schema mới hơn 24 giờ'
+          runbook: 'Chạy scripts/registry-backup.sh cho project này; xem README mục backup registry'
+
       # A hung registry stalls the task without FAILED, so lag gauges stop updating too. Heartbeat
       # events keep a healthy connector's counter moving even on an idle source.
       - alert: CdcConnectorStalledWhileRunning
