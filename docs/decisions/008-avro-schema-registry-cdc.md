@@ -51,7 +51,8 @@ Nơi lưu schema của registry:
 
 ## Hệ quả
 
-- Thêm hai container (registry và database của nó) và một bài toán backup mới.
+- Thêm hai container (registry và database của nó) và một bài toán backup mới. Bản backup là chìa khóa đọc toàn bộ Kafka: ở môi trường thật phải lưu ở nơi khác máy chạy registry.
+- Registry và `registry-db` là một điểm lỗi duy nhất (HA không phải mục tiêu): hỏng cả máy thì CDC dừng và khôi phục phụ thuộc hoàn toàn vào bản backup.
 - Registry nằm trên đường dữ liệu: registry treo thì pipeline đứng mà không báo `FAILED`. Cần cảnh báo riêng.
 - DDL ở nguồn trở thành việc phải phối hợp: DDL bị chặn làm task `FAILED`, WAL dồn trong slot và bị giới hạn bởi `max_slot_wal_keep_size`; quá giới hạn thì phải snapshot lại. Quy trình xử lý ở spec mục 5.
 - Image Connect thêm gói converter khoảng 64MB (khoảng 105 jar).
