@@ -3,9 +3,11 @@ import json
 import re
 import time
 from contextlib import contextmanager
+import httpx
 import psycopg
 from pathlib import Path
 from psycopg import sql
+from tohaku_cdc import registry
 from tohaku_cdc.settings import CdcError, assert_test_target
 from tohaku_cdc.events import collect_events
 
@@ -122,6 +124,20 @@ class TestContext:
         if slot:
             self.db.execute("SELECT pg_drop_replication_slot(%s)", (self.settings.slot_name,))
         self.db.execute(sql.SQL("DROP PUBLICATION IF EXISTS {}").format(sql.Identifier(self.settings.publication_name)))
+        self.drop_registry_subjects()
+
+    def drop_registry_subjects(self):
+        """Schemas of this run's topic prefix only; envelopes (-value) go before the row schemas they reference."""
+        prefix = self.settings.topic_prefix + "."
+        try:
+            with registry.make_client(self.settings) as client:
+                subjects = client.get("/apis/ccompat/v7/subjects").json()
+                mine = sorted((s for s in subjects if s.startswith(prefix)), key=lambda s: s.endswith(".Value"))
+                for subject in mine:
+                    for permanent in (False, True):
+                        client.delete("/apis/ccompat/v7/subjects/" + subject, params={"permanent": str(permanent).lower()})
+        except (httpx.HTTPError, ValueError):
+            pass   # registry hygiene is best effort; never fail a test on it
 
 
 class SafeDatabase:

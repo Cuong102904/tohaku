@@ -62,6 +62,14 @@ def test_corrupt_avro_is_event_error():
     assert error.value.code == "EVENT" and "SYNTHETIC" not in error.value.public_message
 
 
+@pytest.mark.parametrize("junk", [b"", b"\xff\xff\xff", SECRET, b"\x7f" + SECRET])
+def test_any_undecodable_body_is_an_event_error_not_a_dependency_error(junk):
+    # fastavro raises IndexError, struct errors and others for corrupt bodies; none of them is a registry problem.
+    with pytest.raises(CdcError) as error:
+        decoder(schemas={7: SCHEMA}).decode("t", b"\0\0\0\0\x07" + junk, is_key=False)
+    assert error.value.code == "EVENT" and "SYNTHETIC" not in error.value.public_message
+
+
 def test_registry_unreachable_is_dependency_error():
     with pytest.raises(CdcError) as error:
         decoder(error=ConnectionError("refused http://registry:8080")).decode("t", wire(7, {"attempt_id": "a"}), is_key=True)

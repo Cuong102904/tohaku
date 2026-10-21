@@ -64,12 +64,12 @@ def test_snapshot_concurrent_update(cdc,policy):
     running=[s.value for f in text_string_to_metric_families(response.text) for s in f.samples
              if s.labels.get("server")==cdc.settings.topic_prefix and s.name=="tohaku_cdc_snapshot_running"]
     assert running==[1], "Snapshot finished before update overlap could be established"
-    # Drain every record without retaining 100,000 schema-bearing envelopes.
+    # Drain every record without retaining 100,000 envelopes.
     from tohaku_cdc.events import collect_events
     matching=[]
     deadline=time.monotonic()+300
     while time.monotonic()<deadline:
-        batch=collect_events(cdc.consumer,lambda es:bool(es),max(.001,deadline-time.monotonic()))
+        batch=collect_events(cdc.consumer,lambda es:bool(es),max(.001,deadline-time.monotonic()),cdc.decoder)
         event=batch[0]
         if event.key.get("attempt_id")==p and event.after:
             matching.append(event)
