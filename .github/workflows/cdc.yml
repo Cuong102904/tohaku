@@ -1,0 +1,78 @@
+name: cdc
+
+# Offline checks only. Integration tests need a handed-over source and the
+# Kafka/Connect stack, so they stay manual via scripts/test-stack.sh.
+on:
+  pull_request:
+    paths:
+      - "pipelines/ingestion/debezium/**"
+      - "infra/**"
+      - "docker-compose.yml"
+      - ".env.example"
+      - ".github/workflows/cdc.yml"
+  push:
+    branches: [main]
+    paths:
+      - "pipelines/ingestion/debezium/**"
+      - "infra/**"
+      - "docker-compose.yml"
+      - ".env.example"
+      - ".github/workflows/cdc.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cdc-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: pipelines/ingestion/debezium
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.11.22"
+          enable-cache: true
+          cache-dependency-glob: pipelines/ingestion/debezium/uv.lock
+      - run: uv sync --locked --only-group lint
+      - run: uv run --no-sync ruff check --output-format github .
+      - run: uv run --no-sync ruff format --check --diff .
+
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.11.22"
+          enable-cache: true
+          cache-dependency-glob: pipelines/ingestion/debezium/uv.lock
+      # The source overlay declares env_file: .env, so `docker compose config` in
+      # test_source_overlay.py needs one; the example holds no secrets.
+      - name: Provide Compose env file
+        working-directory: .
+        run: cp .env.example .env
+      - run: uv sync --locked
+      - run: uv run --no-sync pytest tests/unit -q
+
+  alert-rules:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v5
+      - name: promtool test rules
+        run: >
+          docker run --rm --entrypoint promtool
+          -v "$PWD/infra/monitoring/prometheus:/rules:ro"
+          prom/prometheus:v3.5.0 test rules /rules/alerts.test.yml
