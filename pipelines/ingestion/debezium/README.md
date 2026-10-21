@@ -120,6 +120,45 @@ CDC-12 (`tests/integration/test_monitoring.py -m runtime`) chạy trên project
 dừng `connect-status-exporter` thì `CdcTargetDown` fire và `up` về 0; dừng cả profile thì
 Connect vẫn phục vụ. Case task FAILED trên nguồn thật cần handoff (BLOCKED).
 
+## Schema registry (Avro) và DDL ở nguồn
+
+Mọi topic do connector ghi là Avro, schema nằm trong Apicurio Registry (decision 008, spec
+`2026-10-21-cdc-avro-registry-design.md`). Registry **nằm trên đường dữ liệu**: registry treo thì
+connector đứng mà task vẫn `RUNNING` (xem alert `CdcRegistryUnavailable`,
+`CdcConnectorStalledWhileRunning`). Chế độ tương thích toàn cục là `FULL_TRANSITIVE`;
+`bootstrap` đặt, `preflight --phase ready` và `register` từ chối nếu khác.
+
+**Ma trận DDL** (đã chạy bằng `tests/integration/test_registry_ddl.py`, Debezium 3.3.2, Apicurio 3.3.3):
+
+| DDL | Kết quả |
+|---|---|
+| ADD COLUMN nullable; NOT NULL DEFAULT literal; kiểu `jsonb`, `numeric`, enum | Qua |
+| ADD COLUMN NOT NULL DEFAULT `now()` | Qua, nhưng default trong schema là epoch (`timestamptz` ra chuỗi `1970-01-01T00:00:00.000000Z`, `timestamp` ra `0`), không phải `now()` |
+| DROP COLUMN nullable; DROP COLUMN NOT NULL **có** default | Qua |
+| RENAME COLUMN nullable | Qua (registry thấy "bớt một cột, thêm một cột": downstream mất cột cũ mà không báo) |
+| DROP COLUMN NOT NULL không default; RENAME NOT NULL không default; đổi kiểu; SET NOT NULL | **Chặn**: task `FAILED`, lỗi `RuleViolation`, không message sai trong topic |
+
+Debezium chỉ phát hiện DDL ở lần DML đầu tiên đổi dữ liệu sau đó (UPDATE không đổi giá trị không phát
+event), nên task có thể `FAILED` muộn hơn lúc migration chạy.
+
+### Runbook: DDL bị registry chặn
+
+1. **Đồng hồ.** Slot giữ WAL từ điểm lỗi, giới hạn bởi `max_slot_wal_keep_size` của chủ nguồn
+   (simulator: 1GB). Quá giới hạn thì slot mất WAL và phải snapshot lại (CDC-14/CR-05).
+   Thời gian còn lại ≈ ngân sách WAL còn lại ÷ tốc độ WAL (đo ở đoạn B1 của chiến dịch).
+2. **Chọn cách xử lý**, theo thứ tự ưu tiên:
+   - Nguồn điều chỉnh DDL cho tương thích (hai bước: cột sang nullable/thêm default trước, gỡ cột sau).
+   - Chấp nhận thay đổi phá vỡ có chủ đích, cần chủ downstream đồng ý và ghi finding:
+     đặt `NONE` cho **cả hai** subject `<topic>.Value` và `<topic>-value`
+     (`PUT /apis/ccompat/v7/config/<subject>` với `{"compatibility":"NONE"}`), restart connector
+     (`POST /connectors/<tên>/restart?includeTasks=true`), chờ task `RUNNING`, rồi gỡ ngoại lệ
+     bằng **API gốc** `DELETE /apis/registry/v3/groups/default/artifacts/<subject>/rules/COMPATIBILITY`.
+     **Bẫy:** `DELETE /apis/ccompat/v7/config/<subject>` trả 200 nhưng không gỡ gì. Luôn xác nhận
+     bằng `GET /apis/ccompat/v7/config/<subject>?defaultToGlobal=true` (phải là `FULL_TRANSITIVE`).
+   - Dựng topic mới (đổi `topic.prefix`) rồi snapshot lại; chưa thử, cần quyết định riêng.
+3. Sau khi xử lý: task `RUNNING`, độ trễ về bình thường, mode hiệu lực của mọi subject là
+   `FULL_TRANSITIVE`, đã ghi finding.
+
 ## Runbook vận hành
 
 1. **Bàn giao nguồn.** Bên nguồn cung cấp external Docker network (`TOHAKU_SOURCE_NETWORK`), DNS
