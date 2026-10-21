@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+
 from .settings import CdcError
 
 _FORBIDDEN = ("password", "secret", "dsn")

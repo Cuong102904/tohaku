@@ -1,5 +1,6 @@
 import httpx
 import pytest
+
 from tohaku_cdc.connect_api import ConnectClient
 from tohaku_cdc.settings import CdcError
 
@@ -96,8 +97,9 @@ def test_null_validation_value_is_sanitized():
 
 
 def test_async_status_rebalance_has_separate_retry_cap(monkeypatch):
-    from tohaku_cdc import connect_api
     import time
+
+    from tohaku_cdc import connect_api
 
     monkeypatch.setattr(connect_api, "REBALANCE_RETRY_SECONDS", 0.04)
     calls = []
@@ -120,6 +122,7 @@ def test_async_status_rebalance_has_separate_retry_cap(monkeypatch):
 def test_async_status_initial_trickling_409_obeys_retry_cap(monkeypatch):
     import asyncio
     import time
+
     from tohaku_cdc import connect_api
 
     monkeypatch.setattr(connect_api, "REBALANCE_RETRY_SECONDS", 0.04)

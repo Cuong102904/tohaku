@@ -2,22 +2,23 @@
 
 import os
 import uuid
-from dataclasses import replace
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
+
 import httpx
 import pytest
 from confluent_kafka import Consumer
 from confluent_kafka.admin import AdminClient, NewTopic
-from tohaku_cdc.settings import CdcError, load_settings
-from tohaku_cdc.source import connect_source
-from tohaku_cdc.bootstrap import bootstrap_source
+from recovery import phase_plan, read_evidence, run_failed, write_evidence
+from support import TestContext, safe_source, validate_handoff
+
 from tohaku_cdc.avro import AvroDecoder
-from tohaku_cdc.registry import make_client
+from tohaku_cdc.bootstrap import bootstrap_source
 from tohaku_cdc.connect_api import ConnectClient
 from tohaku_cdc.events import consumer_config
-from support import TestContext, validate_handoff, safe_source
-from recovery import phase_plan, read_evidence, run_failed, write_evidence
+from tohaku_cdc.registry import make_client
+from tohaku_cdc.settings import CdcError, load_settings
 
 PHASES = ("prepare", "write", "assert-recovered")
 
@@ -145,7 +146,10 @@ def phased(policy, request):
     if not (run_id and root and phase in PHASES):
         pytest.fail("Fault tests run only through test-stack.sh recovery|wal-loss")
     plan = phase_plan(phase)
-    failed = lambda: run_failed(request.node)
+
+    def failed():
+        return run_failed(request.node)
+
     with run_context(
         policy,
         run_id,

@@ -2,10 +2,11 @@
 
 import json
 from pathlib import Path
+
 from .policy import column_include_list
+from .registry import check_registry, make_client
 from .settings import CdcError
 from .source import inspect_source
-from .registry import check_registry, make_client
 
 IDENTITY = (
     "name",

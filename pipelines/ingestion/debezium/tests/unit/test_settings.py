@@ -1,7 +1,9 @@
 from dataclasses import replace
 from pathlib import Path
+
 import pytest
-from tohaku_cdc.settings import CdcError, load_settings, assert_test_target, read_password
+
+from tohaku_cdc.settings import CdcError, assert_test_target, load_settings, read_password
 
 
 @pytest.fixture

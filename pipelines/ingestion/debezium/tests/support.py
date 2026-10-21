@@ -4,11 +4,13 @@ import json
 import re
 import time
 from contextlib import contextmanager
-import psycopg
 from pathlib import Path
+
+import psycopg
 from psycopg import sql
-from tohaku_cdc.settings import CdcError, assert_test_target
+
 from tohaku_cdc.events import collect_events
+from tohaku_cdc.settings import CdcError, assert_test_target
 
 
 def validate_handoff(settings, path):

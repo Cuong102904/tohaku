@@ -1,6 +1,7 @@
 """Source acceptance: requires Task 5's handed-over, isolated source fixtures."""
 
 import pytest
+
 from tohaku_cdc.bootstrap import bootstrap_source
 from tohaku_cdc.source import inspect_source
 

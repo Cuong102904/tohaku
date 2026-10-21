@@ -1,10 +1,12 @@
 import json
 import re
 from pathlib import Path
+
 import httpx
 import pytest
 import yaml
 from prometheus_client.parser import text_string_to_metric_families
+
 from tohaku_cdc.connect_api import ConnectClient
 from tohaku_cdc.metrics import (
     collect_status,
@@ -39,10 +41,13 @@ def test_failed_scrape_does_not_publish_old_green_state():
 def test_running_to_failed_moves_the_single_active_state():
     running = samples(render_status_metrics(status(), scrape_ok=True))
     failed = samples(render_status_metrics(status(tasks=("FAILED",)), scrape_ok=True))
-    key = lambda state: (
-        "tohaku_connect_state",
-        (("connector", "tohaku-payments-cdc"), ("state", state), ("task", "0")),
-    )
+
+    def key(state):
+        return (
+            "tohaku_connect_state",
+            (("connector", "tohaku-payments-cdc"), ("state", state), ("task", "0")),
+        )
+
     assert running[key("RUNNING")] == 1 and running[key("FAILED")] == 0
     assert failed[key("RUNNING")] == 0 and failed[key("FAILED")] == 1
     assert failed[("tohaku_connect_status_scrape_success", ())] == 1

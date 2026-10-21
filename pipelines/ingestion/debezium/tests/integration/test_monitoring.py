@@ -8,8 +8,10 @@ import os
 import re
 import subprocess
 import time
+
 import httpx
 import pytest
+
 from tohaku_cdc.metrics import collect_status, render_status_metrics
 from tohaku_cdc.settings import CdcError, StatusSettings
 from tohaku_cdc.status import read_status, wait_ready

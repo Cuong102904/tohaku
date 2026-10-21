@@ -2,9 +2,11 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-from pathlib import Path
 from dataclasses import replace
+from pathlib import Path
+
 import pytest
+
 from tohaku_cdc.policy import load_policy
 
 

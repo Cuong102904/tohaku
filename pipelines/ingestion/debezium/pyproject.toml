@@ -30,3 +30,5 @@ extend-exclude = [".venv"]
 [tool.ruff.lint]
 # pycodestyle errors, pyflakes, import order, bugbear, pyupgrade
 select = ["E", "F", "I", "B", "UP"]
+# Line length is owned by the formatter; long SQL and message strings stay intact.
+ignore = ["E501"]

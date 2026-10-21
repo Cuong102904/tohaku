@@ -8,11 +8,13 @@ mode of the wrapper) the stall must also raise CdcRegistryUnavailable and CdcCon
 
 import os
 import time
+
 import httpx
 import pytest
-from tohaku_cdc.avro import read_raw_messages
 from recovery import write_evidence
 from test_recovery import AMOUNTS, attempt_key, run_outage
+
+from tohaku_cdc.avro import read_raw_messages
 
 pytestmark = pytest.mark.fault
 MIN_DOWN_S = 20

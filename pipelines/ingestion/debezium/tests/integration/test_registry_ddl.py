@@ -6,9 +6,11 @@ the connector is a throwaway one, so the cases never touch the payments connecto
 
 import json
 import time
+
 import httpx
 import pytest
 from confluent_kafka.admin import AdminClient, NewTopic
+
 from tohaku_cdc import registry
 from tohaku_cdc.avro import read_raw_messages
 from tohaku_cdc.connector import render_connector
@@ -161,7 +163,6 @@ class DdlCase:
         )
 
     def cleanup(self):
-        s = self.cdc.settings
         self.cdc.api._request("DELETE", "/connectors/" + self.name)
         deadline = time.monotonic() + 30
         while (

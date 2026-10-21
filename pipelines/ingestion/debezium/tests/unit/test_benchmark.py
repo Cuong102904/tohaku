@@ -1,6 +1,8 @@
-from pathlib import Path
 import json
+from pathlib import Path
+
 import pytest
+
 from tohaku_cdc.benchmark import (
     BenchmarkConfig,
     match_changes,
@@ -127,6 +129,7 @@ def test_report_writes_raw_json_and_summary_without_secrets(tmp_path):
 
 def test_benchmark_wrapper_refuses_demo_project_before_docker(tmp_path):
     import subprocess
+
     from test_recovery import fake_stack
 
     wrapper, env, log = fake_stack(tmp_path)
@@ -139,6 +142,7 @@ def test_benchmark_wrapper_refuses_demo_project_before_docker(tmp_path):
 
 def test_benchmark_wrapper_runs_modes_and_connect_outage_in_test_project(tmp_path):
     import subprocess
+
     from test_recovery import fake_stack
 
     wrapper, env, log = fake_stack(tmp_path)
@@ -200,6 +204,7 @@ class FakeConn:
 
 def fake_benchmark(monkeypatch, tmp_path, existing=None):
     from contextlib import contextmanager
+
     from tohaku_cdc import benchmark
     from tohaku_cdc.settings import Settings
 
@@ -313,6 +318,7 @@ esac
 
 def test_benchmark_outage_waits_for_measuring_marker(tmp_path):
     import subprocess
+
     from test_recovery import fake_stack
 
     wrapper, env, log = fake_stack(tmp_path)

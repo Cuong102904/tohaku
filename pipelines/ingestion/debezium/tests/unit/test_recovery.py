@@ -3,8 +3,10 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+
 import pytest
 from recovery import check_fault, read_evidence, recovery_report, write_evidence
+
 from tohaku_cdc.settings import CdcError, Event
 
 KEY = {"attempt_id": "r1_p", "merchant_id": "r1_m"}
@@ -197,6 +199,7 @@ def test_phase_plan_consumes_wherever_events_are_read(phase, fresh, consume, kee
 
 def test_failed_phase_is_detected_from_test_report():
     from types import SimpleNamespace
+
     from recovery import run_failed
 
     assert run_failed(SimpleNamespace(rep_call=SimpleNamespace(failed=True))) is True
@@ -220,19 +223,21 @@ def test_report_hook_is_registered_for_fixtures():
 def test_snapshot_reads_count_only_this_run():
     from recovery import snapshot_reads
 
-    mine = lambda i, op="r": Event(
-        "t.public.payment_attempt",
-        0,
-        i,
-        {"attempt_id": f"r1_p{i}", "merchant_id": "r1_m"},
-        op,
-        None,
-        {},
-        {},
-        None,
-        0,
-        False,
-    )
+    def mine(i, op="r"):
+        return Event(
+            "t.public.payment_attempt",
+            0,
+            i,
+            {"attempt_id": f"r1_p{i}", "merchant_id": "r1_m"},
+            op,
+            None,
+            {},
+            {},
+            None,
+            0,
+            False,
+        )
+
     foreign = Event(
         "t.public.payment_attempt",
         0,

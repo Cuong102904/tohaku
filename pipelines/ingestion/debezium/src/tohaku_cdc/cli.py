@@ -3,8 +3,9 @@
 import argparse
 import os
 from pathlib import Path
-from .settings import CdcError, load_settings
+
 from .policy import load_policy
+from .settings import CdcError, load_settings
 
 _BUNDLED_POLICY = Path(__file__).with_name("column-policy.yaml")
 _DEFAULT_POLICY = (
@@ -86,6 +87,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command in {"registry-meta", "registry-freshness"}:
             # Needs only the registry URL, never source credentials.
             import httpx
+
             from .registry import backup_is_stale, write_backup_meta
 
             url = os.environ.get("TOHAKU_REGISTRY_URL") or "http://registry:8080"
@@ -114,6 +116,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if snapshot["complete"] and all(level["complete"] for level in levels) else 4
         elif args.command == "reconcile":
             import json
+
             from .reconcile import run_reconcile
 
             try:
@@ -136,6 +139,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if result["passed"] else 4
         elif args.command == "reset":
             import httpx
+
             from .connect_api import ConnectClient
             from .reset import reset_source
 
@@ -150,8 +154,8 @@ def main(argv: list[str] | None = None) -> int:
             load_policy(args.policy)
             print("Configuration valid")
         elif args.command in {"preflight", "bootstrap"}:
-            from .source import inspect_source
             from .bootstrap import bootstrap_source
+            from .source import inspect_source
 
             settings, policy = load_settings(os.environ), load_policy(args.policy)
             from .registry import check_registry, make_client
@@ -171,10 +175,12 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if report.ok and all(c.ok for c in checks) else 2
         elif args.command in {"render", "register", "status", "wait-ready"}:
             import json
-            import httpx
             from dataclasses import asdict
-            from .connector import render_connector, register
+
+            import httpx
+
             from .connect_api import ConnectClient
+            from .connector import register, render_connector
             from .status import read_status, wait_ready
 
             settings = load_settings(os.environ, validate_password=args.command != "render")

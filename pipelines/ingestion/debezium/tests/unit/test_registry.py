@@ -1,5 +1,6 @@
 import httpx
 import pytest
+
 from tohaku_cdc import registry
 from tohaku_cdc.settings import CdcError
 

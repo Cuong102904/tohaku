@@ -1,6 +1,7 @@
 """AV-02 and AV-11: topics carry Avro in the Confluent wire format; bad input fails with public errors."""
 
 import pytest
+
 from tohaku_cdc.avro import read_raw_messages, wire_schema_id
 from tohaku_cdc.connector import output_topics
 from tohaku_cdc.settings import CdcError
@@ -41,7 +42,7 @@ def test_snapshot_and_stream_are_avro(streaming):
                 "Value is not Avro wire format"
             )
         # Every non-tombstone message decodes with the registry's schema.
-        for key, value in messages:
+        for _key, value in messages:
             if value is not None:
                 assert isinstance(cdc.decoder.decode(topic, value, is_key=False), dict)
     ops = {

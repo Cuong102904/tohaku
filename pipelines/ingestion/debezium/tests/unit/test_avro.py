@@ -1,6 +1,8 @@
 import io
+
 import fastavro
 import pytest
+
 from tohaku_cdc.avro import AvroDecoder
 from tohaku_cdc.settings import CdcError
 
@@ -24,8 +26,9 @@ class FakeClient:
     def get_schema(self, schema_id, *args, **kwargs):
         if self.error:
             raise self.error
-        from confluent_kafka.schema_registry import Schema
         import json
+
+        from confluent_kafka.schema_registry import Schema
 
         if schema_id not in self.schemas:
             from confluent_kafka.schema_registry.error import SchemaRegistryError

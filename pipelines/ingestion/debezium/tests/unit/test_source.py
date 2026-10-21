@@ -1,6 +1,9 @@
-from tohaku_cdc.source import evaluate_source
-from tohaku_cdc.policy import ColumnPolicy, ColumnRule
 import pytest
+
+from tohaku_cdc import bootstrap, source
+from tohaku_cdc.policy import ColumnPolicy, ColumnRule
+from tohaku_cdc.settings import CdcError, Settings
+from tohaku_cdc.source import evaluate_source
 
 POLICY = ColumnPolicy(
     {"public.payment_intent": (ColumnRule("id", "integer", False, True, "key"),)},
@@ -68,12 +71,6 @@ def test_new_column(kind):
         + (ColumnRule("new", kind, True, False, "unknown"),)
     }
     assert not evaluate_source(state, POLICY, phase="prepare").ok
-
-
-from dataclasses import replace
-from pathlib import Path
-from tohaku_cdc.settings import Settings, CdcError
-from tohaku_cdc import bootstrap, source
 
 
 def test_connection_uses_admin_before_runtime_exists(monkeypatch, tmp_path):
@@ -216,6 +213,7 @@ def test_each_heartbeat_privilege_is_required(missing):
 
 def test_bootstrap_emits_quoted_identifiers(monkeypatch, tmp_path):
     from contextlib import nullcontext
+
     from psycopg import sql
 
     class Result:

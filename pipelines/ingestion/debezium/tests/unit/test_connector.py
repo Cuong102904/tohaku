@@ -1,6 +1,9 @@
 from pathlib import Path
-from tohaku_cdc.settings import Settings
-from tohaku_cdc.connector import render_connector
+
+import pytest
+
+from tohaku_cdc.connector import register, render_connector
+from tohaku_cdc.settings import CdcError, Settings, SourceReport
 
 
 def test_connector_preserves_envelope(policy, tmp_path):
@@ -25,11 +28,6 @@ def test_connector_preserves_envelope(policy, tmp_path):
         }
     assert c["schema.name.adjustment.mode"] == "avro"
     assert not any(k.endswith("schemas.enable") for k in c)
-
-
-import pytest
-from tohaku_cdc.connector import register
-from tohaku_cdc.settings import CdcError, SourceReport
 
 
 def test_register_paths(policy, tmp_path, monkeypatch):
@@ -105,8 +103,8 @@ def test_secret_canary_is_never_read(policy, tmp_path):
 
 
 def test_cli_render_does_not_open_password(monkeypatch, tmp_path, capsys):
-    from tohaku_cdc.cli import main
     from tohaku_cdc import settings
+    from tohaku_cdc.cli import main
 
     for key, value in {
         "SOURCE_HOST": "source",
@@ -122,12 +120,13 @@ def test_cli_render_does_not_open_password(monkeypatch, tmp_path, capsys):
 
 def test_output_topics_match_runtime_topic_bootstrap():
     import re
+
     from tohaku_cdc.connector import output_topics
 
     script = (
         Path(__file__).resolve().parents[5] / "infra/services/kafka/init-topics.sh"
     ).read_text()
-    line = next(l for l in script.splitlines() if "tohaku.oltp.public.payment_intent" in l)
+    line = next(text for text in script.splitlines() if "tohaku.oltp.public.payment_intent" in text)
     bootstrapped = re.search(r"for topic in (.+?); do", line).group(1).split()
     assert sorted(output_topics("tohaku.oltp")) == sorted(bootstrapped)
     assert "__debezium-heartbeat.tohaku.oltp.r1" in output_topics("tohaku.oltp.r1")

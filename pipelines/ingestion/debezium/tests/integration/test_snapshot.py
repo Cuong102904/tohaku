@@ -1,7 +1,10 @@
 import time
+from datetime import UTC
 from urllib.parse import urlsplit
+
 import pytest
 from prometheus_client.parser import text_string_to_metric_families
+
 from tohaku_cdc.connector import register, render_connector
 from tohaku_cdc.status import wait_ready
 
@@ -22,8 +25,9 @@ def test_initial_snapshot_existing_rows(cdc, policy):
         assert all(e.after["amount"] == 9007199254740993 for e in rows)
         assert all(e.after["created_at"] == 1792454400123456 for e in rows)
         for event in rows:
+            from datetime import datetime
+
             from psycopg import sql
-            from datetime import datetime, timezone
 
             columns = [rule.name for rule in policy.tables["public." + table] if rule.include]
             row = cdc.db.execute(
@@ -37,11 +41,9 @@ def test_initial_snapshot_existing_rows(cdc, policy):
             for name, value in row.items():
                 if isinstance(value, datetime):
                     utc = (
-                        value.replace(tzinfo=timezone.utc)
-                        if value.tzinfo is None
-                        else value.astimezone(timezone.utc)
+                        value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
                     )
-                    delta = utc - datetime(1970, 1, 1, tzinfo=timezone.utc)
+                    delta = utc - datetime(1970, 1, 1, tzinfo=UTC)
                     value = (delta.days * 86400 + delta.seconds) * 1000000 + delta.microseconds
                 equal = event.after.get(name) == value
                 assert equal, "Retained snapshot projection differs from source"

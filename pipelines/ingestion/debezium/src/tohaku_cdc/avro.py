@@ -57,7 +57,9 @@ def read_raw_messages(bootstrap: str, topics: list[str], timeout_s: float = 600)
     """Yield (topic, key bytes, value bytes) of every committed message up to each high watermark."""
     import time
     import uuid
+
     from confluent_kafka import Consumer, KafkaException, TopicPartition
+
     from .events import consumer_config
 
     consumer = Consumer(consumer_config(bootstrap, "tohaku-raw-read-" + uuid.uuid4().hex))

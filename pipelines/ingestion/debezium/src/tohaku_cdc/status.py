@@ -1,16 +1,18 @@
 """Read live REST, core JMX and source LSN; RUNNING alone is never ready."""
 
-from dataclasses import replace
+import asyncio
 import math
 import time
+from dataclasses import replace
 from urllib.parse import urlsplit
-from prometheus_client.parser import text_string_to_metric_families
+
 import httpx
 import psycopg
-from .settings import CdcError, read_password
-from .connect_api import remaining_time
-import asyncio
+from prometheus_client.parser import text_string_to_metric_families
 from psycopg.rows import dict_row
+
+from .connect_api import remaining_time
+from .settings import CdcError, read_password
 from .source import connect_source
 
 

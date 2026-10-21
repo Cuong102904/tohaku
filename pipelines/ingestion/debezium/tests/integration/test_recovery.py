@@ -5,12 +5,8 @@ the service is stopped, then assert-recovered after restart. BLOCKED without han
 """
 
 import time
+
 import pytest
-from tohaku_cdc.bootstrap import bootstrap_source
-from tohaku_cdc.registry import make_client
-from tohaku_cdc.connector import register, render_connector
-from tohaku_cdc.settings import CdcError
-from tohaku_cdc.status import lsn_value, wait_ready
 from recovery import (
     check_fault,
     read_evidence,
@@ -19,6 +15,12 @@ from recovery import (
     snapshot_reads,
     write_evidence,
 )
+
+from tohaku_cdc.bootstrap import bootstrap_source
+from tohaku_cdc.connector import register, render_connector
+from tohaku_cdc.registry import make_client
+from tohaku_cdc.settings import CdcError
+from tohaku_cdc.status import lsn_value, wait_ready
 
 # Amounts are a deterministic sequence so every committed change maps to one event.
 AMOUNTS = list(range(1001, 1101))
@@ -178,6 +180,7 @@ def test_interrupted_initial_snapshot_converges(phased, policy):
 
 def wait_snapshot_running(cdc):
     from urllib.parse import urlsplit
+
     from prometheus_client.parser import text_string_to_metric_families
 
     host = urlsplit(cdc.settings.connect_url).hostname

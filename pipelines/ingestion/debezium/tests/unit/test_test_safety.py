@@ -1,8 +1,10 @@
 from dataclasses import replace
 from pathlib import Path
+
 import pytest
 from support import TestContext, validate_handoff
-from tohaku_cdc.settings import Settings, CdcError
+
+from tohaku_cdc.settings import CdcError, Settings
 
 
 def settings():
@@ -89,7 +91,8 @@ def test_cleanup_deletes_only_owned_keys():
 
 
 def test_wrapper_blocks_before_docker_without_handoff():
-    import os, subprocess
+    import os
+    import subprocess
 
     wrapper = Path(__file__).parents[2] / "scripts/test-stack.sh"
     env = {k: v for k, v in os.environ.items() if k != "TOHAKU_SOURCE_HANDOFF_FILE"}
@@ -114,7 +117,8 @@ def test_database_error_is_sanitized():
 
 
 def test_privacy_failure_subprocess_does_not_print_payload(tmp_path):
-    import os, subprocess, sys
+    import subprocess
+    import sys
 
     privacy = Path(__file__).parents[1] / "integration/test_privacy.py"
     test = tmp_path / "test_leak.py"
@@ -130,8 +134,7 @@ def test_leak():
     event=SimpleNamespace(raw_key={},raw_value={'data': 'SYNTHETIC_CANARY_'+sentinel})
     context=SimpleNamespace(run_id=sentinel,insert_pair=lambda *a:None,update_attempt=lambda *a,**k:None,events_until=lambda p:[event],decoder=None)
     module.test_excluded_canaries(context,None,SimpleNamespace(text=''))
-"""
-        % str(privacy)
+""".replace("%r", repr(str(privacy)))
     )
     result = subprocess.run(
         [sys.executable, "-m", "pytest", str(test), "-q"], capture_output=True, text=True
@@ -156,7 +159,8 @@ def test_wrapper_pins_endpoints_and_bounds_readiness():
 
 
 def test_database_subprocess_diagnostics_exclude_row(tmp_path):
-    import subprocess, sys
+    import subprocess
+    import sys
 
     support_dir = Path(__file__).parents[1]
     script = tmp_path / "database_error.py"
@@ -169,8 +173,7 @@ class DB:
         message='PRIVATE_'+'ROW_927'
         raise psycopg.DataError(message)
 SafeDatabase(DB()).execute('INSERT')
-"""
-        % str(support_dir)
+""".replace("%r", repr(str(support_dir)))
     )
     result = subprocess.run([sys.executable, str(script)], capture_output=True, text=True)
     output = result.stdout + result.stderr
@@ -181,7 +184,9 @@ SafeDatabase(DB()).execute('INSERT')
 
 
 def test_wrapper_uses_project_alias_despite_hostile_env(tmp_path):
-    import json, os, shutil, subprocess
+    import os
+    import shutil
+    import subprocess
 
     repository = Path(__file__).resolve().parents[5]
     wrapper = repository / "pipelines/ingestion/debezium/scripts/test-stack.sh"

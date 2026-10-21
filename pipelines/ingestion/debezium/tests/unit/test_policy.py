@@ -1,5 +1,6 @@
 from dataclasses import replace
-from tohaku_cdc.policy import validate_schema, column_include_list
+
+from tohaku_cdc.policy import column_include_list, validate_schema
 
 
 def test_manifest(policy):

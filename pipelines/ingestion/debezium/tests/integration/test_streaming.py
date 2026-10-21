@@ -1,7 +1,9 @@
 """Acceptance assertions use committed records from the real Kafka consumer."""
 
 import time
+
 import pytest
+
 from tohaku_cdc.status import lsn_value
 
 pytestmark = pytest.mark.source

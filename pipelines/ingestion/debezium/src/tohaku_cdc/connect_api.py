@@ -1,9 +1,11 @@
 """Bounded Connect REST protocol; never expose server bodies or stack traces."""
 
-import time
 import asyncio
+import time
 from urllib.parse import quote
+
 import httpx
+
 from .settings import CdcError, ConnectorStatus
 
 REBALANCE_RETRY_SECONDS = 30.0

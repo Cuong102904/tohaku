@@ -1,12 +1,14 @@
 import base64
 import json
-import httpx
-from tohaku_cdc.avro import read_raw_messages
-from tohaku_cdc.connector import output_topics
 import random
 import string
+
+import httpx
 import pytest
 from psycopg.types.json import Jsonb
+
+from tohaku_cdc.avro import read_raw_messages
+from tohaku_cdc.connector import output_topics
 
 pytestmark = pytest.mark.source
 

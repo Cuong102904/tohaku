@@ -1,5 +1,7 @@
 import json
+
 import httpx
+
 from tohaku_cdc import cli
 
 

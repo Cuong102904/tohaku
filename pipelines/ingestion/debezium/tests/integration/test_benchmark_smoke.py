@@ -2,10 +2,12 @@
 
 import os
 import uuid
+
 import pytest
+from support import validate_handoff
+
 from tohaku_cdc.benchmark import BenchmarkConfig, run_benchmark, run_namespace
 from tohaku_cdc.settings import load_settings
-from support import validate_handoff
 
 pytestmark = pytest.mark.source
 

@@ -5,10 +5,12 @@ All functions take an ``httpx.Client`` whose ``base_url`` is the registry root (
 
 import json
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote
+
 import httpx
+
 from .settings import CdcError, CheckResult, Settings
 
 REQUIRED_MODE = "FULL_TRANSITIVE"
@@ -131,7 +133,7 @@ def write_backup_meta(client: httpx.Client, path: Path) -> dict:
     meta = {
         "max_id": max_id,
         "versions": versions,
-        "taken_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "taken_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
     path.write_text(json.dumps(meta))
     return meta

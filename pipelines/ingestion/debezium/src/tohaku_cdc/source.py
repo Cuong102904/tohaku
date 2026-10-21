@@ -1,10 +1,12 @@
 """Read-only inspection of the handed-over PostgreSQL source."""
 
 from typing import Literal
+
 import psycopg
 from psycopg.rows import dict_row
-from .settings import Settings, SourceReport, CheckResult, CdcError, read_password
+
 from .policy import ColumnPolicy, ColumnRule, validate_schema
+from .settings import CdcError, CheckResult, Settings, SourceReport, read_password
 
 
 def connect_source(settings: Settings, *, admin=False, autocommit=False):

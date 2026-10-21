@@ -1,6 +1,9 @@
-from tohaku_cdc.status import lsn_value
-from tohaku_cdc.settings import CdcError
+import httpx
 import pytest
+
+from tohaku_cdc.connect_api import ConnectClient
+from tohaku_cdc.settings import CdcError, ConnectorStatus, Settings
+from tohaku_cdc.status import lsn_value, read_status, wait_ready
 
 
 def test_lsn_comparison():
@@ -10,12 +13,6 @@ def test_lsn_comparison():
 def test_invalid_lsn():
     with pytest.raises(CdcError):
         lsn_value("unknown")
-
-
-from tohaku_cdc.settings import Settings, ConnectorStatus
-from tohaku_cdc.connect_api import ConnectClient
-from tohaku_cdc.status import read_status, wait_ready
-import httpx
 
 
 def test_missing_metrics_never_ready(tmp_path):
@@ -130,9 +127,10 @@ def test_wait_passes_remaining_budget_to_dependencies(tmp_path, monkeypatch):
 
 
 def test_source_stalled_query_closes_before_cancelling(tmp_path, monkeypatch):
-    from tohaku_cdc import status
     import asyncio
     import time
+
+    from tohaku_cdc import status
 
     closed = []
 
@@ -164,9 +162,10 @@ def test_source_stalled_query_closes_before_cancelling(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("endpoint", ["rest", "metrics"])
 def test_wait_hard_deadline_cancels_trickling_http(endpoint, tmp_path, monkeypatch):
-    from tohaku_cdc import status
     import asyncio
     import time
+
+    from tohaku_cdc import status
 
     closed = []
 
@@ -200,9 +199,10 @@ def test_wait_hard_deadline_cancels_trickling_http(endpoint, tmp_path, monkeypat
 
 
 def test_source_uses_whole_global_budget_not_default_operation_cap(tmp_path, monkeypatch):
-    from tohaku_cdc import status
     import asyncio
     import time
+
+    from tohaku_cdc import status
 
     original = status.remaining_time
     observed = []

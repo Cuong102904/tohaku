@@ -2,7 +2,9 @@
 
 import time
 from collections.abc import Callable
+
 from confluent_kafka import Consumer, KafkaException
+
 from .settings import CdcError, Event
 
 

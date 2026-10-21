@@ -7,25 +7,27 @@ visible instead of being clamped or dropped.
 """
 
 import math
-import platform
 import os
+import platform
 import threading
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
+
 import httpx
 from confluent_kafka import Consumer
+from confluent_kafka.admin import AdminClient, NewTopic
 from prometheus_client.parser import text_string_to_metric_families
 from psycopg import sql
-from .connect_api import ConnectClient
-from confluent_kafka.admin import AdminClient, NewTopic
-from .bootstrap import bootstrap_source
-from .registry import make_client
-from .connector import output_topics, register, render_connector
+
 from .avro import AvroDecoder
+from .bootstrap import bootstrap_source
+from .connect_api import ConnectClient
+from .connector import output_topics, register, render_connector
 from .events import consumer_config, decode_event
+from .registry import make_client
 from .settings import CdcError, Settings, assert_test_target
 from .source import connect_source
 from .status import wait_ready
@@ -368,9 +370,12 @@ def run_benchmark(settings: Settings, config: BenchmarkConfig, output: Path, pol
                 collector.start()
                 started = time.monotonic()
                 register(settings, policy, api)
-                own = lambda es: [
-                    e for e in es if e.op == "r" and e.key.get("merchant_id") == run_id + "_m"
-                ]
+
+                def own(es):
+                    return [
+                        e for e in es if e.op == "r" and e.key.get("merchant_id") == run_id + "_m"
+                    ]
+
                 done = collector.wait_for(
                     lambda es: len(own(es)) >= 2 * len(ids), config.catchup_timeout_s
                 )
@@ -407,7 +412,8 @@ def run_benchmark(settings: Settings, config: BenchmarkConfig, output: Path, pol
                     )
                     last_commit = time.monotonic()
                     done = collector.wait_for(
-                        lambda es: match_changes(es, expected)[1] >= len(expected),
+                        lambda es, expected=expected: match_changes(es, expected)[1]
+                        >= len(expected),
                         config.catchup_timeout_s,
                     )
                     catchup = time.monotonic() - last_commit

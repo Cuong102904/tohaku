@@ -1,10 +1,10 @@
 """Validated local CDC configuration and shared result types."""
 
-from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Mapping
 import ipaddress
 import re
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
 
 
 class CdcError(Exception):

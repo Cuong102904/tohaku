@@ -3,6 +3,7 @@
 import httpx
 import psycopg
 from psycopg import sql
+
 from .registry import ensure_global_mode
 from .settings import CdcError, read_password
 from .source import connect_source, inspect_connection, inspect_source, publication_state

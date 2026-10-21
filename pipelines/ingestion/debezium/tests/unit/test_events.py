@@ -1,5 +1,6 @@
 import pytest
-from tohaku_cdc.events import decode_event, collect_events, consumer_config
+
+from tohaku_cdc.events import collect_events, consumer_config, decode_event
 from tohaku_cdc.settings import CdcError
 
 KEY_BYTES = b"key"

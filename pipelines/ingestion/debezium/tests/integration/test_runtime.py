@@ -1,9 +1,10 @@
 """Source independent runtime acceptance."""
 
 import subprocess
-from pathlib import Path
 import time
 import uuid
+from pathlib import Path
+
 import httpx
 import pytest
 from confluent_kafka import Consumer, Producer

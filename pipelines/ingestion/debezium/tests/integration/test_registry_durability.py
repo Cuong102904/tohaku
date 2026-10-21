@@ -5,14 +5,13 @@ between prepare and assert-recovered.
 """
 
 import pytest
-from confluent_kafka import Consumer
 from confluent_kafka.admin import AdminClient
+from recovery import read_evidence, write_evidence
+
 from tohaku_cdc import registry
 from tohaku_cdc.avro import AvroDecoder, scan_schema_ids
 from tohaku_cdc.connector import output_topics, register
-from tohaku_cdc.events import consumer_config
 from tohaku_cdc.status import wait_ready
-from recovery import read_evidence, write_evidence
 
 pytestmark = pytest.mark.fault
 

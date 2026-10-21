@@ -1,9 +1,9 @@
 """Source acceptance; BLOCKED until isolated Task 5 source handoff."""
 
 import pytest
+
 from tohaku_cdc.connector import register
 from tohaku_cdc.status import wait_ready
-from tohaku_cdc.settings import CdcError
 
 pytestmark = pytest.mark.source
 

@@ -1,9 +1,11 @@
 """Explicit reviewed column policy and read-only schema comparison."""
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
-import re
+
 import yaml
+
 from .settings import CdcError, CheckResult
 
 

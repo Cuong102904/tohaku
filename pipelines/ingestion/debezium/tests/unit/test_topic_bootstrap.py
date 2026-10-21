@@ -1,7 +1,7 @@
 """Exercise bootstrap against CLI output fixtures without changing Kafka topics."""
 
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 import pytest
 

@@ -5,10 +5,12 @@ small WAL budget; otherwise BLOCKED and excluded from the PASS suite.
 """
 
 import time
+
 import pytest
+from recovery import check_fault, read_evidence, read_timeline, recovery_report, write_evidence
+
 from tohaku_cdc.connector import register
 from tohaku_cdc.status import read_status, wait_ready
-from recovery import check_fault, read_evidence, read_timeline, recovery_report, write_evidence
 
 MIB = 1024 * 1024
 

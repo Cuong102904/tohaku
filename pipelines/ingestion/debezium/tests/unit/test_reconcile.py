@@ -178,6 +178,7 @@ def test_decimal_and_timestamp_digest_match():
 
 def test_read_topic_decodes_with_the_given_decoder(monkeypatch, policy):
     from types import SimpleNamespace
+
     from tohaku_cdc import reconcile
     from tohaku_cdc.settings import Settings
 
