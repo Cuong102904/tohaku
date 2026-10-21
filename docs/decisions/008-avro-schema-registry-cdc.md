@@ -1,0 +1,62 @@
+# 008 — CDC dùng Avro và Schema Registry thay cho JSON nhúng schema
+
+- **Trạng thái:** Đã chốt trong trao đổi thiết kế ngày 2026-10-21
+- **Ngày:** 2026-10-21
+- **Thay thế một phần:** mục converter ("JSON converter, bật schema `schemas.enable=true`, chưa thêm Schema Registry") trong spec `docs/superpowers/specs/2026-10-19-cdc-slice-2-design.md` và các dòng tương ứng trong plan `docs/superpowers/plans/2026-10-20-cdc-slice-2.md`. Quyết định `006` và các quyết định khác giữ nguyên.
+
+## Bối cảnh
+
+Lát 2 chọn JSON kèm schema trong từng message để người mới dễ đọc, và ghi rõ "chưa thêm Schema Registry". Lựa chọn đó chưa được khảo sát kỹ. Khi chạy CDC trên nguồn simulator, mỗi message nặng khoảng 17KB vì lặp lại toàn bộ schema, và một tháng dữ liệu không vừa ổ đĩa.
+
+Iceberg Kafka Connect sink (decision `006`) nhận record dạng struct hoặc map qua converter của Kafka Connect và không đòi schema nhúng trong message. `DebeziumTransform` của sink mong đợi record có kiểu và hiện còn ở mức thử nghiệm. Avro kèm registry cho record có kiểu mà message không phải mang schema.
+
+Spike bỏ đi ngày 2026-10-21 (Debezium 3.3.2, Apicurio 3.3.3, Kafka 4.1.1, schema Hyperswitch v1 đầy đủ, 6.446 đơn từ simulator) cho kết quả:
+
+- Debezium ghi Avro được cả snapshot lẫn streaming; Python đọc lại đúng kiểu qua API tương thích Confluent.
+- Giá trị trung bình 659 B (`payment_intent`) và 1.208 B (`payment_attempt`), so với khoảng 17KB: nhỏ hơn 14–26 lần.
+- Thêm cột nullable được đăng ký thành version mới. Đổi kiểu cột bị registry từ chối, task chuyển FAILED, không ghi gì sai vào Kafka.
+- Chế độ tương thích mặc định của registry là `NONE` (không chặn gì).
+
+## Quyết định
+
+1. Debezium ghi key và value bằng **Avro** qua `io.apicurio.registry.utils.converter.AvroConverter`, định dạng message kiểu Confluent (byte 0, 4 byte id, dữ liệu). Schema nằm trong registry, không nằm trong message.
+2. Registry là **Apicurio Registry**, ghim phiên bản, giấy phép Apache 2.0. Các công cụ Python đọc qua endpoint tương thích Confluent của nó.
+3. Registry **lưu schema trong một PostgreSQL riêng** trong Compose của CDC. Không đặt trong database nguồn, không đặt trong Kafka, không dùng kho trong bộ nhớ.
+4. Chế độ tương thích là **`FULL_TRANSITIVE`**, do bootstrap đặt và preflight kiểm tra. Registry ở chế độ khác thì không được đăng ký connector.
+5. Backup registry là điều kiện bắt buộc: dữ liệu Avro trong Kafka chỉ đọc được khi registry còn đúng các id. Khôi phục phải giữ nguyên id.
+6. Registry thuộc hạ tầng CDC. Không dùng chung Postgres với nguồn. Việc gộp Postgres của registry với Postgres của catalog Lakekeeper để dành cho lát lakehouse.
+7. Chuyển đổi sang Avro làm trên nguồn thử nghiệm bằng cách dựng lại topic từ trạng thái sạch (đường `reset` đã có). Quy trình chuyển đổi cho môi trường có dữ liệu thật cần quyết định riêng.
+
+## Các lựa chọn đã cân nhắc
+
+| Lựa chọn | Đánh giá |
+|---|---|
+| JSON với `schemas.enable=true` (giữ nguyên) | Chưa chọn: message nặng, lặp schema, không có kiểm tra tương thích khi ghi |
+| JSON không schema | Không chọn: mất thông tin kiểu; sink nhận map không kiểu |
+| Avro với Confluent Schema Registry | Không chọn: giấy phép Community License, và phải thêm hơn 20 file jar vào image Connect |
+| **Avro với Apicurio Registry** | **Chọn:** Apache 2.0; một gói converter; có API tương thích Confluent; Debezium có tài liệu hướng dẫn |
+| Protobuf hoặc JSON Schema | Chưa khảo sát trong lát này |
+
+Nơi lưu schema của registry:
+
+| Nơi lưu | Đánh giá |
+|---|---|
+| Database của simulator | Không chọn: registry bị ràng buộc với hệ thống nguồn; nguồn bị reset và dựng lại thường xuyên |
+| **Postgres riêng trong Compose CDC** | **Chọn:** tài liệu Apicurio khuyến nghị PostgreSQL; backup bằng `pg_dump`; độc lập với Kafka |
+| Kafka (`kafkasql`) | Không chọn: registry và dữ liệu cần nó cùng sống chết với Kafka; kịch bản mất Kafka làm hỏng cả hai |
+| Trong bộ nhớ | Không chọn: mất schema khi khởi động lại, message cũ không đọc được |
+
+## Hệ quả
+
+- Thêm hai container (registry và database của nó) và một bài toán backup mới.
+- Image Connect thêm gói converter khoảng 64MB (khoảng 105 jar).
+- Module Python CDC thêm thư viện schema registry và Avro; test đọc schema từ registry thay vì từ message.
+- Message nhỏ đi nhiều lần, nên chiến dịch kiểm thử một tháng dữ liệu có thể vừa ổ đĩa (cần đo, không phải cam kết).
+- Phần chưa kiểm: Iceberg sink đọc Avro; registry ngừng hoặc khởi động lại; Apicurio trên Postgres; tombstone với key Avro; exactly-once khi khởi động lại.
+
+## Nguồn
+
+- [006 — Kiến trúc lakehouse](006-tech-stack-lakehouse.md)
+- [Debezium: Avro serialization](https://debezium.io/documentation/reference/stable/configuration/avro.html)
+- [Apache Iceberg: Kafka Connect](https://iceberg.apache.org/docs/latest/kafka-connect/)
+- [Apicurio Registry](https://github.com/Apicurio/apicurio-registry)
