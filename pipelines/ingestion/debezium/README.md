@@ -159,6 +159,31 @@ event), nên task có thể `FAILED` muộn hơn lúc migration chạy.
 3. Sau khi xử lý: task `RUNNING`, độ trễ về bình thường, mode hiệu lực của mọi subject là
    `FULL_TRANSITIVE`, đã ghi finding.
 
+### Backup, registry ngừng và nâng cấp
+
+- **Backup:** `scripts/registry-backup.sh <project>` (pg_dump `registry-db` + file `.meta.json` ghi id lớn nhất
+  và số version) ra `.data/cdc/registry-backup/`. Lịch: hằng ngày; ngay trước mỗi migration của nguồn;
+  sau mỗi lần có version schema mới. `tohaku-cdc registry-freshness --meta <file>` thoát mã 2 khi registry có
+  version mới hơn bản backup (khôi phục từ bản cũ làm message mới nhất không đọc được).
+  **Khôi phục:** `scripts/registry-restore.sh <dump> <project>` vào `registry-db` **trống**, giữ nguyên id
+  (dựng lại schema bằng tay làm đổi id và biến message cũ thành vô nghĩa).
+- **Registry ngừng** (`test-stack.sh registry`, AV-09), đã thấy trên Debezium 3.3.2 / Apicurio 3.3.3:
+  - *Treo* (`docker pause`): task vẫn `RUNNING`. Schema đã nằm trong cache của converter nên các thay đổi
+    cùng schema vẫn tới Kafka; thay đổi cần schema chưa có trong cache, hoặc sau khi task khởi động lại
+    (cache nguội), đứng im cho tới khi registry quay lại. Quay lại thì tự chạy tiếp, không mất, không trùng.
+  - *Tắt hẳn* (connection refused): task chuyển `FAILED`; sau khi registry quay lại cần restart task.
+  - Cảnh báo: `CdcRegistryUnavailable` (registry không trả lời) và `CdcConnectorStalledWhileRunning`
+    (task `RUNNING` nhưng counter event đứng 2 phút; heartbeat khiến connector khỏe luôn có event).
+- **Nâng cấp Debezium hoặc Apicurio (AV-13).** Phong bì event (`Source`, `event.block`) có thể thêm trường ở
+  phiên bản mới; `FULL_TRANSITIVE` từ chối nếu trường mới không có default và connector `FAILED` ngay khi nâng
+  cấp. Trước khi nâng cấp ở môi trường có dữ liệu:
+  1. `registry-backup.sh` môi trường đó, rồi `registry-restore.sh` vào project `tohaku-cdc-test-*` mới;
+  2. đổi phiên bản trong `infra/services/kafka-connect/Dockerfile` (và checksum) chỉ trên stack test đó;
+  3. chạy `test-stack.sh source -k "avro_contract or registry_stack"` và đăng ký connector: schema envelope
+     mới phải qua kiểm tương thích với **mọi** version đã đăng ký; nếu bị chặn, xử lý theo runbook DDL trước
+     khi nâng cấp thật.
+  Chưa thực hiện ở lát này (chưa có phiên bản Debezium/Apicurio kế tiếp để thử).
+
 ## Runbook vận hành
 
 1. **Bàn giao nguồn.** Bên nguồn cung cấp external Docker network (`TOHAKU_SOURCE_NETWORK`), DNS
