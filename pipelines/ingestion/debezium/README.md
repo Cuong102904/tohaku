@@ -141,6 +141,18 @@ connector đứng mà task vẫn `RUNNING` (xem alert `CdcRegistryUnavailable`,
 Debezium chỉ phát hiện DDL ở lần DML đầu tiên đổi dữ liệu sau đó (UPDATE không đổi giá trị không phát
 event), nên task có thể `FAILED` muộn hơn lúc migration chạy.
 
+### Tên subject trong registry
+
+Mỗi topic bảng (`<prefix>.public.payment_intent`) sinh ba nhóm subject, do hai nơi khác nhau tạo ra:
+
+| Subject | Ai sinh | Chứa gì |
+|---|---|---|
+| `<topic>-key`, `<topic>-value` | Apicurio converter (tên theo topic) | envelope Debezium, chỉ tham chiếu tới các bản ghi con |
+| `<topic>.Value` | Debezium (tên bản ghi Avro) | schema của dòng dữ liệu, nơi cột thật sự nằm |
+| `io.debezium.connector.postgresql.Source`, `event.block` | Debezium, dùng chung mọi topic | metadata nguồn và khối giao dịch |
+
+Chế độ `FULL_TRANSITIVE` đặt toàn cục nên áp cho tất cả; schema tham chiếu được kiểm tương thích riêng. Vì vậy runbook phải đổi chế độ cho cả `<topic>.Value` và `<topic>-value`, và nâng cấp Debezium có thể bị chặn nếu envelope thêm trường không có default (AV-13). Iceberg sink sau này phải cấu hình converter khớp quy ước tên này, không giả định mọi subject có dạng `-value`.
+
 ### Runbook: DDL bị registry chặn
 
 1. **Đồng hồ.** Slot giữ WAL từ điểm lỗi, giới hạn bởi `max_slot_wal_keep_size` của chủ nguồn
@@ -176,6 +188,7 @@ event), nên task có thể `FAILED` muộn hơn lúc migration chạy.
   version mới hơn bản backup (khôi phục từ bản cũ làm message mới nhất không đọc được).
   **Khôi phục:** `scripts/registry-restore.sh <dump> <project>` vào `registry-db` **trống**, giữ nguyên id
   (dựng lại schema bằng tay làm đổi id và biến message cũ thành vô nghĩa).
+- **Ràng buộc cho môi trường thật:** `.data/cdc/registry-backup/` cùng máy với registry chỉ hợp lệ ở POC; bản backup là chìa khóa đọc toàn bộ Kafka nên phải lưu ở nơi khác máy chạy registry. Một registry cộng một `registry-db` là điểm lỗi duy nhất (HA không phải mục tiêu): hỏng cả máy thì CDC dừng và khôi phục phụ thuộc hoàn toàn vào bản backup.
 - **Registry ngừng** (`test-stack.sh registry`, AV-09), đã thấy trên Debezium 3.3.2 / Apicurio 3.3.3:
   - *Treo* (`docker pause`): task vẫn `RUNNING`. Schema đã nằm trong cache của converter nên các thay đổi
     cùng schema vẫn tới Kafka; thay đổi cần schema chưa có trong cache, hoặc sau khi task khởi động lại
