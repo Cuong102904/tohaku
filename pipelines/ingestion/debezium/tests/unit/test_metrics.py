@@ -114,7 +114,7 @@ def exported_metric_names():
         names |= {rule["name"] for rule in yaml.safe_load((REPO / path).read_text())["rules"]}
     pg = yaml.safe_load(render_pg_queries("tohaku_payments_cdc"))["tohaku_pg_slot"]["metrics"]
     names |= {"tohaku_pg_slot_" + name for metric in pg for name, spec in metric.items() if spec["usage"] != "LABEL"}
-    return names | {"tohaku_connect_state", "tohaku_connect_status_scrape_success", "tohaku_registry_up", "up", "pg_up", "pg_stat_database_numbackends"}
+    return names | {"tohaku_connect_state", "tohaku_connect_status_scrape_success", "tohaku_registry_up", "tohaku_registry_backup_lag_ids", "up", "pg_up", "pg_stat_database_numbackends"}
 
 
 def test_metric_contract_is_exported():
@@ -161,7 +161,7 @@ def test_alert_rules_use_only_exported_metrics():
     assert {r["alert"] for r in rules} == {"CdcTargetDown", "CdcTaskFailed", "CdcStatusUnavailable", "CdcSlotMissing",
                                           "CdcSlotWalLost", "CdcWalBudgetHigh", "CdcQueueHigh", "CdcSourceLagHigh",
                                           "CdcSourceUnreachable", "CdcSlotMetricsAbsent", "CdcRegistryUnavailable",
-                                          "CdcConnectorStalledWhileRunning"}
+                                          "CdcConnectorStalledWhileRunning", "CdcRegistryBackupStale"}
     used = set()
     for rule in rules:
         bare = re.sub(r"\b(by|on|without|ignoring)\s*\([^)]*\)", " ", rule["expr"])
@@ -201,3 +201,55 @@ def test_registry_metric_is_published_when_configured_even_if_connect_is_unreada
 def test_status_settings_read_the_registry_url():
     settings = load_status_settings({"TOHAKU_REGISTRY_URL": "http://registry:8080"})
     assert settings.registry_url == "http://registry:8080"
+
+
+def _registry_with_newest_id(newest):
+    def handler(request):
+        assert request.url.path == "/apis/registry/v3/search/versions"
+        return httpx.Response(200, json={"count": 3, "versions": [{"globalId": newest}] if newest else []})
+    return httpx.Client(base_url="http://registry:8080", transport=httpx.MockTransport(handler))
+
+
+def _meta(directory, name, max_id):
+    (directory / f"{name}.sql.meta.json").write_text(json.dumps({"max_id": max_id, "versions": 1}))
+
+
+def test_latest_backup_meta_picks_the_newest_backup_of_that_project_only(tmp_path):
+    from tohaku_cdc.registry import latest_backup_meta
+    _meta(tmp_path, "tohaku-cdc-20261001T000000Z", 10)
+    _meta(tmp_path, "tohaku-cdc-20261003T000000Z", 30)
+    _meta(tmp_path, "tohaku-cdc-test-x-20261009T000000Z", 99)   # another project sharing the prefix
+    assert latest_backup_meta(tmp_path, "tohaku-cdc")["max_id"] == 30
+    assert latest_backup_meta(tmp_path, "tohaku-cdc-none") is None
+    assert latest_backup_meta(tmp_path / "missing", "tohaku-cdc") is None
+
+
+def test_backup_lag_counts_schema_ids_missing_from_the_newest_backup(tmp_path):
+    from tohaku_cdc.metrics import backup_lag_ids
+    _meta(tmp_path, "tohaku-cdc-20261003T000000Z", 31)
+    assert backup_lag_ids(_registry_with_newest_id(40), tmp_path, "tohaku-cdc") == 9
+    assert backup_lag_ids(_registry_with_newest_id(31), tmp_path, "tohaku-cdc") == 0
+
+
+def test_backup_lag_is_every_id_when_no_backup_exists_and_unknown_when_registry_is_down(tmp_path):
+    from tohaku_cdc.metrics import backup_lag_ids
+    assert backup_lag_ids(_registry_with_newest_id(40), tmp_path, "tohaku-cdc") == 40
+    assert backup_lag_ids(_registry_with_newest_id(0), tmp_path, "tohaku-cdc") == 0
+
+    def refuse(request):
+        raise httpx.ConnectError("down")
+    down = httpx.Client(base_url="http://registry:8080", transport=httpx.MockTransport(refuse))
+    assert backup_lag_ids(down, tmp_path, "tohaku-cdc") is None
+
+
+def test_backup_lag_metric_is_rendered_only_when_known():
+    body = {"connector": {"state": "RUNNING"}, "tasks": [{"id": 0, "state": "RUNNING"}]}
+    ok = client_for(lambda r: httpx.Response(200, json=body))
+    assert "tohaku_registry_backup_lag_ids 9" in collect_status(SETTINGS, ok, registry_up=True, backup_lag=9)
+    assert "tohaku_registry_backup_lag_ids" not in collect_status(SETTINGS, ok, registry_up=True, backup_lag=None)
+
+
+def test_status_settings_read_the_backup_location():
+    settings = load_status_settings({"TOHAKU_REGISTRY_BACKUP_DIR": "/backups", "TOHAKU_REGISTRY_BACKUP_PROJECT": "p1"})
+    assert (settings.backup_dir, settings.backup_project) == ("/backups", "p1")
+    assert load_status_settings({}).backup_dir is None

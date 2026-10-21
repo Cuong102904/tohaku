@@ -50,7 +50,7 @@ def test_monitoring_profile_scrapes_rules_and_dashboard():
     assert {health.get(job) for job in ("connect", "kafka", "connect-status")} == {"up"}
     groups = httpx.get(PROMETHEUS + "/api/v1/rules", timeout=5).json()["data"]["groups"]
     rules = {r["name"] for g in groups if g["name"] == "tohaku-cdc" for r in g["rules"]}
-    assert len(rules) == 12 and {"CdcRegistryUnavailable", "CdcConnectorStalledWhileRunning"} <= rules
+    assert len(rules) == 13 and {"CdcRegistryUnavailable", "CdcConnectorStalledWhileRunning", "CdcRegistryBackupStale"} <= rules
     assert httpx.get(GRAFANA + "/api/health", timeout=5).json()["database"] == "ok"
     dashboard = httpx.get(GRAFANA + "/api/dashboards/uid/tohaku-cdc", auth=grafana_auth(), timeout=5).json()
     assert dashboard["meta"]["provisioned"] is True and dashboard["dashboard"]["panels"]

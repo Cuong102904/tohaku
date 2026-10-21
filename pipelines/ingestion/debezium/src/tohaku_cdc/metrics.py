@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import httpx
 import yaml
 from .connect_api import ConnectClient
+from .registry import latest_backup_meta, registry_stats
 from .settings import CdcError, ConnectorStatus, StatusSettings
 
 STATES = ("UNASSIGNED", "RUNNING", "PAUSED", "STOPPED", "FAILED", "RESTARTING", "UNKNOWN")
@@ -74,25 +75,42 @@ def probe_registry(registry_url: str, client: httpx.Client) -> bool:
         return False
 
 
-def _registry_lines(registry_up: bool | None) -> str:
+def backup_lag_ids(client: httpx.Client, backup_dir: str, project: str) -> int | None:
+    """Schema ids newer than the newest backup (0 = the backup covers every schema); None when the
+    registry cannot be read. No backup at all counts every id as missing."""
+    try:
+        newest = registry_stats(client)[0]
+        meta = latest_backup_meta(backup_dir, project)
+    except CdcError:
+        return None
+    return max(0, newest - (int(meta["max_id"]) if meta else 0))
+
+
+def _registry_lines(registry_up: bool | None, backup_lag: int | None = None) -> str:
     if registry_up is None:
         return ""
-    return ("# HELP tohaku_registry_up 1 when the schema registry answered in this scrape\n"
-            "# TYPE tohaku_registry_up gauge\n" + f"tohaku_registry_up {int(registry_up)}\n")
+    lag = ("" if backup_lag is None else
+           "# HELP tohaku_registry_backup_lag_ids Schema ids in the registry that the newest backup does not hold\n"
+           "# TYPE tohaku_registry_backup_lag_ids gauge\n" + f"tohaku_registry_backup_lag_ids {backup_lag}\n")
+    return lag + ("# HELP tohaku_registry_up 1 when the schema registry answered in this scrape\n"
+               "# TYPE tohaku_registry_up gauge\n" + f"tohaku_registry_up {int(registry_up)}\n")
 
 
-def collect_status(settings: StatusSettings, api: ConnectClient, registry_up: bool | None = None) -> str:
+def collect_status(settings: StatusSettings, api: ConnectClient, registry_up: bool | None = None,
+                   backup_lag: int | None = None) -> str:
     try:
         status = api.get_status(settings.connector_name, deadline=time.monotonic() + HTTP_TIMEOUT_S)
     except CdcError:
-        return render_status_metrics(None, False, connector_name=settings.connector_name) + _registry_lines(registry_up)
-    return render_status_metrics(status, True, connector_name=settings.connector_name) + _registry_lines(registry_up)
+        return render_status_metrics(None, False, connector_name=settings.connector_name) + _registry_lines(registry_up, backup_lag)
+    return render_status_metrics(status, True, connector_name=settings.connector_name) + _registry_lines(registry_up, backup_lag)
 
 
 def load_status_settings(env: Mapping[str, str]) -> StatusSettings:
     return StatusSettings(env.get("TOHAKU_CONNECT_URL") or "http://connect:8083",
                           _label(env.get("TOHAKU_CONNECTOR_NAME") or "tohaku-payments-cdc"),
-                          env.get("TOHAKU_REGISTRY_URL") or None)
+                          env.get("TOHAKU_REGISTRY_URL") or None,
+                          env.get("TOHAKU_REGISTRY_BACKUP_DIR") or None,
+                          _label(env.get("TOHAKU_REGISTRY_BACKUP_PROJECT") or "tohaku-cdc"))
 
 
 def serve_status(settings: StatusSettings, port: int = 9405) -> None:
@@ -103,7 +121,11 @@ def serve_status(settings: StatusSettings, port: int = 9405) -> None:
                 return
             with httpx.Client(timeout=HTTP_TIMEOUT_S, trust_env=False) as client:
                 registry_up = probe_registry(settings.registry_url, client) if settings.registry_url else None
-                body = collect_status(settings, ConnectClient(settings.connect_url, client), registry_up).encode()
+                lag = None
+                if registry_up and settings.backup_dir:
+                    lag = backup_lag_ids(httpx.Client(base_url=settings.registry_url, timeout=HTTP_TIMEOUT_S, trust_env=False),
+                                         settings.backup_dir, settings.backup_project)
+                body = collect_status(settings, ConnectClient(settings.connect_url, client), registry_up, lag).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; version=0.0.4")
             self.send_header("Content-Length", str(len(body)))

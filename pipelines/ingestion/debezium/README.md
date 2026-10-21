@@ -189,6 +189,11 @@ Chế độ `FULL_TRANSITIVE` đặt toàn cục nên áp cho tất cả; schema
   **Khôi phục:** `scripts/registry-restore.sh <dump> <project>` vào `registry-db` **trống**, giữ nguyên id
   (dựng lại schema bằng tay làm đổi id và biến message cũ thành vô nghĩa).
 - **Ràng buộc cho môi trường thật:** `.data/cdc/registry-backup/` cùng máy với registry chỉ hợp lệ ở POC; bản backup là chìa khóa đọc toàn bộ Kafka nên phải lưu ở nơi khác máy chạy registry. Một registry cộng một `registry-db` là điểm lỗi duy nhất (HA không phải mục tiêu): hỏng cả máy thì CDC dừng và khôi phục phụ thuộc hoàn toàn vào bản backup.
+- **Cảnh báo backup cũ:** exporter đọc metadata của bản backup mới nhất của project (`TOHAKU_REGISTRY_BACKUP_PROJECT`,
+  mặc định `tohaku-cdc`) và phơi `tohaku_registry_backup_lag_ids` = id schema mới nhất trong registry trừ `max_id`
+  trong metadata. `CdcRegistryBackupStale` (warning) bắn khi giá trị này lớn hơn 0 liên tục 24 giờ. Chưa có backup nào
+  thì mọi id đều tính là thiếu. Exporter chỉ báo, không tự backup; xử lý bằng `scripts/registry-backup.sh <project>`.
+  Thư mục backup được mount chỉ đọc vào exporter; ở môi trường thật (backup lưu máy khác) cần cách đưa metadata tới exporter.
 - **Registry ngừng** (`test-stack.sh registry`, AV-09), đã thấy trên Debezium 3.3.2 / Apicurio 3.3.3:
   - *Treo* (`docker pause`): task vẫn `RUNNING`. Schema đã nằm trong cache của converter nên các thay đổi
     cùng schema vẫn tới Kafka; thay đổi cần schema chưa có trong cache, hoặc sau khi task khởi động lại

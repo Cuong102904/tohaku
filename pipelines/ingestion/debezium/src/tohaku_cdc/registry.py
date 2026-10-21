@@ -3,6 +3,7 @@
 All functions take an ``httpx.Client`` whose ``base_url`` is the registry root (``make_client``).
 """
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
@@ -115,6 +116,16 @@ def read_backup_meta(path: Path) -> dict:
         return meta
     except (OSError, ValueError, KeyError, TypeError):
         raise CdcError("CONFIG", "Cannot read registry backup metadata") from None
+
+
+def latest_backup_meta(directory: Path | str, project: str) -> dict | None:
+    """Metadata of the newest backup of exactly this project (``<project>-<UTC time>.sql.meta.json``)."""
+    pattern = re.compile(re.escape(project) + r"-\d{8}T\d{6}Z\.sql\.meta\.json")
+    try:
+        names = sorted(n for n in (p.name for p in Path(directory).iterdir()) if pattern.fullmatch(n))
+    except OSError:
+        return None
+    return read_backup_meta(Path(directory) / names[-1]) if names else None
 
 
 def backup_is_stale(client: httpx.Client, meta_path: Path) -> bool:

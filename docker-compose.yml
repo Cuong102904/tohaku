@@ -86,6 +86,11 @@ services:
       TOHAKU_CONNECT_URL: http://connect:8083
       TOHAKU_REGISTRY_URL: http://registry:8080
       TOHAKU_CONNECTOR_NAME: ${TOHAKU_CONNECTOR_NAME:-tohaku-payments-cdc}
+      TOHAKU_REGISTRY_BACKUP_DIR: /registry-backup
+      TOHAKU_REGISTRY_BACKUP_PROJECT: ${TOHAKU_REGISTRY_BACKUP_PROJECT:-tohaku-cdc}
+    # Backup metadata only (read-only): the exporter compares its newest schema id with the registry's.
+    volumes:
+      - ${TOHAKU_BACKUP_DIR:-./.data/cdc/registry-backup}:/registry-backup:ro
     mem_limit: 256m
   prometheus:
     image: prom/prometheus:v3.5.0

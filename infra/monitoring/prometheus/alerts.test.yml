@@ -310,3 +310,23 @@ tests:
       - eval_time: 270s
         alertname: CdcConnectorStalledWhileRunning
         exp_alerts: []
+
+  # A backup that lacks newer schema ids is stale only after 24 hours; a covered backup never fires.
+  # Samples stay under the 5 minute lookback, so the series does not go stale between them.
+  - interval: 4m
+    input_series:
+      - series: 'tohaku_registry_backup_lag_ids{case="behind"}'
+        values: '0 0 3x400'
+      - series: 'tohaku_registry_backup_lag_ids{case="covered"}'
+        values: '0x402'
+    alert_rule_test:
+      - eval_time: 23h50m
+        alertname: CdcRegistryBackupStale
+        exp_alerts: []
+      - eval_time: 24h20m
+        alertname: CdcRegistryBackupStale
+        exp_alerts:
+          - exp_labels: {case: behind, severity: warning}
+            exp_annotations:
+              summary: 'Bản backup registry thiếu schema mới hơn 24 giờ'
+              runbook: 'Chạy scripts/registry-backup.sh cho project này; xem README mục backup registry'

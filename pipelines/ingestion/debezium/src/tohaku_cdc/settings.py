@@ -62,6 +62,8 @@ class StatusSettings:
     connect_url: str
     connector_name: str
     registry_url: str | None = None
+    backup_dir: str | None = None
+    backup_project: str = "tohaku-cdc"
 
 @dataclass(frozen=True)
 class Event:
