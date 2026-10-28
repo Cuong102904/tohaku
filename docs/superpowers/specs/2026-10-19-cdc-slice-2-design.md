@@ -4,7 +4,7 @@
 - **Trạng thái:** Người dùng yêu cầu chuyển sang writing-plans ngày 2026-10-20; implementation plan vẫn cần review trước khi triển khai code
 - **Branch thiết kế:** `feat/cdc-slice-2`
 - **Cập nhật phạm vi:** Người dùng xác nhận PostgreSQL/schema và bộ sinh dữ liệu đã được người khác triển khai trên máy khác; code chưa push về repo.
-- **Cập nhật giám sát 2026-10-28 (đã duyệt, xem `docs/decisions/009`):** metric slot lấy từ collector `replication_slot` có sẵn của `postgres_exporter`, không dùng query tùy chỉnh. Ảnh hưởng §9.
+- **Cập nhật giám sát 2026-10-28 (đã duyệt, xem `docs/decisions/009` và `010`):** metric slot lấy từ collector `replication_slot` có sẵn của `postgres_exporter`; trạng thái connector/task lấy từ JMX của Connect. Không viết exporter hay query tùy chỉnh. Ảnh hưởng §9.
 - **Môi trường test đã chốt ngày 2026-10-20:** PostgreSQL, Kafka và Connect chạy cùng một máy. Chọn PostgreSQL 17.11 làm phiên bản mục tiêu theo plan nguồn và release chính thức; đối chiếu phiên bản thực tế khi bàn giao, không tự nâng cấp nguồn đang có dữ liệu.
 - **Đọc trước:** `docs/03-data-sources.md`, `docs/04-oltp-schema-reference.md`, `docs/05-fake-data-rules.md`, decisions `006`, `007`, spec và plan simulator lát 1.
 
@@ -176,7 +176,7 @@ Profile `monitoring` bật Prometheus, Grafana và PostgreSQL exporter. Core CDC
 | PostgreSQL | Slot active, WAL status, dung lượng WAL còn an toàn (`safe_wal_size`), tiến độ confirmed_flush_lsn, connection |
 | Kafka | Broker health, bytes/records, storage sử dụng khi metric sẵn có |
 
-Metric status connector/task phải phản ánh Connect REST status. Profile monitoring có một status exporter nhỏ gọi REST, xuất trạng thái connector/task và lỗi thu thập; tooling đọc trạng thái dùng chung logic này. Exporter không cần credential PostgreSQL hoặc Kafka. Metrics hiệu năng lấy qua JMX. Prometheus scrape health không thay thế connector/task health.
+Trạng thái connector/task lấy từ chính JMX của Kafka Connect (`kafka.connect:type=connector-metrics` và `connector-task-metrics`, thuộc tính `status`) qua JMX exporter đã chạy trong worker; không viết exporter riêng gọi REST. Chuỗi trạng thái được đưa vào label, giá trị cố định 1. Worker chết thì mất scrape (`up=0`); connector hoặc task không còn series trạng thái thì phải cảnh báo, không giữ giá trị xanh cũ. Lệnh `status` và `wait-ready` của tooling vẫn dùng Connect REST. Metrics hiệu năng lấy qua JMX. Prometheus scrape health không thay thế connector/task health: phải có series trạng thái.
 
 Ngưỡng local khởi đầu: target scrape down hoặc connector FAILED liên tục 60 giây; WAL còn an toàn (`safe_wal_size`) dưới 30% ngân sách slot trong 60 giây (tương đương WAL retained trên 70%); queue trên 80% trong 60 giây. Source lag trên 30 giây trong 2 phút chỉ đánh giá ở streaming có tải, không áp vào initial snapshot. Slot mất WAL báo ngay khi metric phát hiện. Đây là ngưỡng vận hành POC có thể cấu hình, không phải SLA production.
 

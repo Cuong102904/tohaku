@@ -15,7 +15,7 @@ Giai đoạn 0: viết tài liệu nghiệp vụ (`docs/01`–`05`). **Chưa vi�
 - KPI có ID dạng `KPI-<NHÓM>-NN` (ví dụ `KPI-PERF-01`). Các tài liệu khác tham chiếu KPI bằng ID này.
 - Quyết định mới thì thêm file `docs/decisions/NNN-ten-ngan.md` theo mẫu của các file đã có. Không sửa nội dung quyết định cũ; nếu đổi quyết định thì viết file mới và ghi file nào thay thế file nào.
 - Spec kỹ thuật lưu ở `docs/superpowers/specs/`.
-- Trước khi sửa cách quản lý, đăng ký hoặc vận hành CDC (tooling `tohaku-cdc`, bootstrap, connector), đọc `docs/decisions/008-cdc-tooling-custom-cli.md` để biết đánh đổi hiện tại và các chốt an toàn không được làm mất.
+- Trước khi sửa cách quản lý, đăng ký hoặc vận hành CDC (tooling `tohaku-cdc`, bootstrap, connector), đọc `docs/decisions/008-cdc-tooling-custom-cli.md` để biết đánh đổi hiện tại và các chốt an toàn không được làm mất; `009` và `010` sửa đổi một phần phần giám sát của `008`.
 
 ## Quy ước code & git
 
