@@ -1,0 +1,105 @@
+import dataclasses
+
+import pytest
+
+from support import TestContext
+from tohaku_cdc.settings import CdcError, load_settings
+
+from fakes import FakeConn
+
+
+@pytest.fixture
+def env(valid_env, tmp_path):
+    admin = tmp_path / "admin-password"
+    admin.write_text("adm1n\n", encoding="utf-8")
+    return {
+        **valid_env,
+        "TOHAKU_SOURCE_DATABASE": "psp_test", "TOHAKU_ADMIN_USER": "boss",
+        "TOHAKU_ADMIN_PASSWORD_FILE": str(admin), "TOHAKU_TEST_RUN_ID": "r1",
+        "TOHAKU_SLOT_NAME": "tohaku_r1_cdc", "TOHAKU_PUBLICATION_NAME": "tohaku_r1_pub",
+        "TOHAKU_CONNECTOR_NAME": "tohaku-r1-cdc", "TOHAKU_TOPIC_PREFIX": "tohaku.r1",
+    }
+
+
+def make(env, policy, **overrides):
+    conn = FakeConn({}, strict=False)
+    ctx = TestContext(load_settings({**env, **overrides}), "r1", policy=policy, connect=lambda s, as_admin=False: conn)
+    return ctx, conn
+
+
+def writes(conn):
+    return [sql for sql, _ in conn.executed]
+
+
+def test_a_safe_namespace_passes(env, policy):
+    make(env, policy)[0].assert_safe()
+
+
+@pytest.mark.parametrize("override", [
+    {"TOHAKU_SOURCE_DATABASE": "psp"},
+    {"TOHAKU_SLOT_NAME": "tohaku_payments_cdc"},
+    {"TOHAKU_TOPIC_PREFIX": "tohaku.oltp"},
+])
+def test_nothing_is_written_outside_the_run_namespace(env, policy, override):
+    ctx, conn = make(env, policy, **override)
+    with pytest.raises(CdcError) as exc:
+        ctx.insert_pair("p1", "m1")
+    assert exc.value.code == "UNSAFE_TARGET" and conn.executed == []
+
+
+def test_insert_pair_writes_both_rows_with_bound_values_and_remembers_them(env, policy):
+    ctx, conn = make(env, policy)
+    ctx.insert_pair("p1", "m1", intent_extra={"description": "canary"}, attempt_extra={"error_message": "canary"})
+    text = "\n".join(writes(conn))
+    assert 'INSERT INTO "public"."payment_intent"' in text and 'INSERT INTO "public"."payment_attempt"' in text
+    assert '"description"' in text and "canary" not in text, "values must be bound, not inlined"
+    assert any(p and "p1_1" in p for _, p in conn.executed), "the attempt id is <payment_id>_1"
+    assert conn.closed
+
+
+def test_column_names_must_belong_to_the_reviewed_manifest(env, policy):
+    ctx, conn = make(env, policy)
+    with pytest.raises(CdcError) as exc:
+        ctx.insert_pair("p1", "m1", intent_extra={'x"; DROP TABLE payment_intent; --': "1"})
+    assert exc.value.code == "UNSAFE_TARGET" and conn.executed == []
+
+
+def test_only_rows_this_context_created_can_be_changed_or_deleted(env, policy):
+    ctx, conn = make(env, policy)
+    with pytest.raises(CdcError):
+        ctx.update_attempt("someone_elses_1", "m1", status="charged")
+    with pytest.raises(CdcError):
+        ctx.delete_pair("someone_else", "m1")
+    assert conn.executed == []
+
+
+def test_update_attempt_binds_values_and_scopes_by_the_full_key(env, policy):
+    ctx, conn = make(env, policy)
+    ctx.insert_pair("p1", "m1")
+    conn.executed.clear()
+    ctx.update_attempt("p1_1", "m1", status="charged")
+    sql, params = conn.executed[-1]
+    assert sql.startswith('UPDATE "public"."payment_attempt" SET "status" = %s') and 'WHERE "attempt_id" = %s AND "merchant_id" = %s' in sql
+    assert list(params)[-2:] == ["p1_1", "m1"]
+
+
+def test_cleanup_deletes_only_what_was_created_and_never_truncates_or_drops(env, policy):
+    ctx, conn = make(env, policy)
+    ctx.insert_pair("p1", "m1")
+    ctx.insert_pair("p1", "m2")
+    conn.executed.clear()
+    ctx.cleanup()
+    text = "\n".join(writes(conn)).upper()
+    assert text.count("DELETE FROM") == 4
+    assert "TRUNCATE" not in text and "DROP" not in text
+    conn.executed.clear()
+    ctx.cleanup()
+    assert conn.executed == [], "a second cleanup has nothing left to do"
+
+
+def test_read_only_queries_may_select_but_never_write(env, policy):
+    ctx, conn = make(env, policy)
+    ctx.read("SELECT 1", ())
+    with pytest.raises(CdcError):
+        ctx.read("DELETE FROM public.payment_intent", ())
+    assert [s for s, _ in conn.executed] == ["SELECT 1"]

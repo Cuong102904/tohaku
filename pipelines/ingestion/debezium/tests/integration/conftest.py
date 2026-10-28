@@ -27,3 +27,21 @@ def source_settings():
 def api(source_settings):
     with httpx.Client() as http:
         yield ConnectClient(source_settings.connect_url, http)
+
+
+@pytest.fixture
+def make_env():
+    """Factory for isolated CDC environments; each is torn down after the test."""
+    from support import CdcEnv
+
+    base = load_test_source_settings()
+    created = []
+
+    def factory():
+        env = CdcEnv(base)
+        created.append(env)
+        return env
+
+    yield factory
+    for env in reversed(created):
+        env.stop()
