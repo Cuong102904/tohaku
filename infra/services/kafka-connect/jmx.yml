@@ -1,0 +1,29 @@
+# Prometheus JMX exporter rules for the Connect worker. Only metrics the CDC dashboards and
+# alerts need are listed; anything not matched is not exported. JVM heap/GC come from the
+# agent's built-in JVM collectors (jvm_*).
+#
+# UNVERIFIED: the Debezium MBean key order below follows the Debezium documentation. It can only
+# be confirmed once a connector runs (Task 4 integration); if a metric is missing there, fix the
+# pattern against the real MBean names rather than widening it to a wildcard.
+rules:
+  - pattern: 'debezium.postgres<type=connector-metrics, context=snapshot, server=([^,>]+)(?:, task=([^,>]+))?><>SnapshotRunning'
+    name: tohaku_cdc_snapshot_running
+    type: GAUGE
+    labels: {server: "$1", task: "$2"}
+  - pattern: 'debezium.postgres<type=connector-metrics, context=snapshot, server=([^,>]+)(?:, task=([^,>]+))?><>SnapshotCompleted'
+    name: tohaku_cdc_snapshot_completed
+    type: GAUGE
+    labels: {server: "$1", task: "$2"}
+  - pattern: 'debezium.postgres<type=connector-metrics, context=snapshot, server=([^,>]+)(?:, task=([^,>]+))?><>SnapshotAborted'
+    name: tohaku_cdc_snapshot_aborted
+    type: GAUGE
+    labels: {server: "$1", task: "$2"}
+  - pattern: 'debezium.postgres<type=connector-metrics, context=streaming, server=([^,>]+)(?:, task=([^,>]+))?><>Connected'
+    name: tohaku_cdc_stream_connected
+    type: GAUGE
+    labels: {server: "$1", task: "$2"}
+  - pattern: 'debezium.postgres<type=connector-metrics, context=streaming, server=([^,>]+)(?:, task=([^,>]+))?><>MilliSecondsBehindSource'
+    name: tohaku_cdc_source_lag_seconds
+    type: GAUGE
+    valueFactor: 0.001
+    labels: {server: "$1", task: "$2"}

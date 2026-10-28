@@ -1,0 +1,16 @@
+# Prometheus JMX exporter rules for the broker. Only the MBeans the CDC dashboards and alerts
+# need are listed; anything not matched is not exported. JVM heap/GC come from the agent's
+# built-in JVM collectors (jvm_*), so they need no rule here.
+rules:
+  - pattern: 'kafka.server<type=BrokerTopicMetrics, name=BytesInPerSec><>Count'
+    name: tohaku_kafka_bytes_in_total
+    type: COUNTER
+  - pattern: 'kafka.server<type=BrokerTopicMetrics, name=MessagesInPerSec><>Count'
+    name: tohaku_kafka_messages_in_total
+    type: COUNTER
+  - pattern: 'kafka.log<type=Log, name=Size, topic=(.+), partition=(.+)><>Value'
+    name: tohaku_kafka_partition_size_bytes
+    type: GAUGE
+    labels:
+      topic: "$1"
+      partition: "$2"

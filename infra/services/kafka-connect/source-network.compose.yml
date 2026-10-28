@@ -1,0 +1,21 @@
+# Joins the source database's Docker network and mounts the source secrets.
+# Load it ONLY when integrating with the source; the core smoke tests do not need it:
+#   docker compose -f docker-compose.yml -f infra/services/kafka-connect/source-network.compose.yml up -d
+# Relative paths resolve against the project directory (the first -f file).
+services:
+  connect:
+    networks: [cdc, source]
+    volumes:
+      - ./.secrets/cdc.properties:/run/secrets/cdc.properties:ro
+  cdc-tools:
+    networks: [cdc, source]
+    environment:
+      TOHAKU_SOURCE_PASSWORD_FILE: /run/secrets/source-password
+      TOHAKU_ADMIN_PASSWORD_FILE: /run/secrets/admin-password
+    volumes:
+      - ./.secrets:/run/secrets:ro
+
+networks:
+  source:
+    external: true
+    name: ${TOHAKU_SOURCE_NETWORK:?set TOHAKU_SOURCE_NETWORK to the source Docker network}

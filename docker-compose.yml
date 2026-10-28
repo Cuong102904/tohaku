@@ -1,0 +1,95 @@
+# Core CDC runtime: Kafka (KRaft) and Kafka Connect with the Debezium PostgreSQL plugin.
+# PostgreSQL is NOT defined here: the source database belongs to its owner. To reach it, add
+# infra/services/kafka-connect/source-network.compose.yml (see README) when integrating.
+name: tohaku-cdc
+
+x-kafka-image: &kafka-image
+  image: tohaku-cdc/kafka:4.1.1
+  build:
+    context: .
+    dockerfile: infra/services/kafka/Dockerfile
+
+services:
+  kafka:
+    <<: *kafka-image
+    hostname: kafka
+    env_file: [infra/services/kafka/broker.env]
+    environment:
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://127.0.0.1:${TOHAKU_KAFKA_HOST_PORT:-19092}
+      KAFKA_HEAP_OPTS: -Xms512m -Xmx512m
+      KAFKA_OPTS: -javaagent:/opt/jmx/jmx_prometheus_javaagent.jar=9404:/opt/jmx/jmx.yml
+    ports:
+      - "127.0.0.1:${TOHAKU_KAFKA_HOST_PORT:-19092}:19092"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    mem_limit: 1g
+    healthcheck:
+      # KAFKA_OPTS carries the JMX agent; the probe JVM must not try to open port 9404 again.
+      test: ["CMD", "env", "-u", "KAFKA_OPTS", "/opt/kafka/bin/kafka-broker-api-versions.sh", "--bootstrap-server", "kafka:9092"]
+      interval: 10s
+      timeout: 20s
+      retries: 12
+      start_period: 30s
+    networks: [cdc]
+
+  kafka-init:
+    <<: *kafka-image
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "/opt/init/init-topics.sh"]
+    environment:
+      BOOTSTRAP_SERVERS: kafka:9092
+      TOPIC_PREFIX: ${TOHAKU_TOPIC_PREFIX:-tohaku.oltp}
+    restart: "no"
+    networks: [cdc]
+
+  connect:
+    image: tohaku-cdc/connect:4.1.1-debezium-3.3.2
+    build:
+      context: .
+      dockerfile: infra/services/kafka-connect/Dockerfile
+    hostname: connect
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    environment:
+      KAFKA_HEAP_OPTS: -Xms1g -Xmx1g
+      KAFKA_OPTS: -javaagent:/opt/jmx/jmx_prometheus_javaagent.jar=9404:/opt/jmx/jmx.yml
+    ports:
+      - "127.0.0.1:${TOHAKU_CONNECT_HOST_PORT:-18083}:8083"
+    mem_limit: 2g
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -c
+        - "exec 3<>/dev/tcp/127.0.0.1/8083 && printf 'GET /connectors HTTP/1.0\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -q ' 200 '"
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 30s
+    networks: [cdc]
+
+  cdc-tools:
+    image: tohaku-cdc/cdc-tools:0.1.0
+    build:
+      context: .
+      dockerfile: infra/services/cdc-tools/Dockerfile
+    profiles: [tools]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      TOHAKU_CONNECT_URL: http://connect:8083
+      TOHAKU_KAFKA_BOOTSTRAP: kafka:9092
+    volumes:
+      - ./pipelines/ingestion/debezium/tests:/app/tests:ro
+    mem_limit: 512m
+    networks: [cdc]
+
+volumes:
+  kafka-data: {}
+
+networks:
+  cdc: {}

@@ -1,0 +1,21 @@
+{
+  "note": "Audit snapshot of what the tags resolved to when first built. The Dockerfile ARGs and tags are the inputs; update both together when a pin changes.",
+  "images": {
+    "apache/kafka:4.1.1": "sha256:0bc1bb2478f45b6cea78864df86acdc11e8df2c5172477819a4d12942cbe5d40",
+    "python:3.12.12-slim-bookworm": "sha256:593bd06efe90efa80dc4eee3948be7c0fde4134606dd40d8dd8dbcade98e669c",
+    "alpine:3.20": "sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc",
+    "ghcr.io/astral-sh/uv:0.8.22": "sha256:9874eb7afe5ca16c363fe80b294fe700e460df29a55532bbfea234a0f12eddb1"
+  },
+  "artifacts": {
+    "debezium-connector-postgres-3.3.2.Final-plugin.tar.gz": {
+      "source": "https://repo1.maven.org/maven2/io/debezium/debezium-connector-postgres/3.3.2.Final/",
+      "sha256": "3664f6b2cb8e3f09ffad2f4e4d97749a3d4d5820efc83141c1e27956d1a0fcdd",
+      "checked_against": "sha256 and sha1 published by Maven Central (both matched)"
+    },
+    "jmx_prometheus_javaagent-1.4.0.jar": {
+      "source": "https://github.com/prometheus/jmx_exporter/releases/tag/1.4.0",
+      "sha256": "db1492e95a7ee95cd5e0a969875c0d4f0ef6413148d750351a41cc71d775f59a",
+      "checked_against": "none published upstream; not on Maven Central (latest there is 1.0.1)"
+    }
+  }
+}
