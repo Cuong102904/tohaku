@@ -1,0 +1,35 @@
+[project]
+name = "tohaku-cdc"
+version = "0.1.0"
+description = "Tooling for the Debezium CDC slice: preflight, bootstrap, connector registration, status"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "psycopg[binary]==3.2.10",
+    "httpx==0.28.1",
+    "confluent-kafka==2.11.1",
+    "PyYAML==6.0.2",
+]
+
+[project.scripts]
+tohaku-cdc = "tohaku_cdc.cli:main"
+
+[dependency-groups]
+test = ["pytest==8.4.2"]
+
+[build-system]
+requires = ["hatchling==1.27.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/tohaku_cdc"]
+
+[tool.uv]
+default-groups = ["test"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "runtime: needs the Kafka/Connect stack running",
+    "source: needs the handed-over source PostgreSQL",
+    "fault: injects faults and needs a dedicated test source instance",
+]
