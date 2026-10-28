@@ -17,7 +17,7 @@ FROM pg_roles
 WHERE rolname = current_user;
 
 -- name: slots
-SELECT slot_name, plugin, slot_type, database, active, wal_status
+SELECT slot_name, plugin, slot_type, database, active, wal_status, active_pid
 FROM pg_replication_slots
 ORDER BY slot_name;
 

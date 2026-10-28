@@ -82,5 +82,10 @@ def test_idle_source_heartbeat(live):  # CDC-13
     assert lsn_to_int(confirmed()) > lsn_to_int(first)
     heartbeat = read_topic(live.settings, f"{live.settings.topic_prefix}.cdc.heartbeat", lambda evs: len(evs) >= 1)
     assert heartbeat and all(e.key == {"id": 1} for e in heartbeat)
-    business = live.ctx.events_until(lambda evs: True, 1)
+    # Read the business topics from the start up to a real marker change: heartbeats were written
+    # during the sleep above, so if they were mixed in they would be seen before the marker.
+    marker = f"{live.run_id}_hb"
+    live.ctx.insert_pair(marker, "m1")
+    business = live.ctx.events_until(lambda evs: bool(_attempt(evs, f"{marker}_1")), 60)
+    assert any(e.key and e.key.get("attempt_id") == f"{marker}_1" for e in business), "the reader must have read something"
     assert not [e for e in business if e.source.get("table") == "heartbeat"]

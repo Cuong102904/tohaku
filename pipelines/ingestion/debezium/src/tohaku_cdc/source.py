@@ -36,6 +36,7 @@ class SlotInfo:
     database: str | None
     active: bool
     wal_status: str | None
+    active_pid: int | None = None  # the walsender process holding the slot, when it is active
 
 
 @dataclass(frozen=True)

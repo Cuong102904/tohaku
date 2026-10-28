@@ -133,3 +133,63 @@ def test_the_admin_connection_is_always_closed(admin_settings, policy):
     conn = fresh(policy, admin_settings)
     run(admin_settings, policy, conn)
     assert conn.closed
+
+
+def test_a_rerun_never_touches_tables_whose_replica_identity_is_already_full(admin_settings, policy):
+    # ALTER TABLE ... REPLICA IDENTITY takes ACCESS EXCLUSIVE on a payments table; a re-run must not.
+    conn = FakeConn(source_answers(policy, admin_settings, bootstrapped=True), strict=False,
+                    adhoc=lambda q, p: [(1,)] if "pg_roles" in q else [])
+    run(admin_settings, policy, conn)
+    assert not [s for s in statements(conn) if s.startswith("ALTER TABLE")]
+
+
+def test_only_the_tables_that_need_it_are_altered(admin_settings, policy):
+    answers = source_answers(policy, admin_settings, bootstrapped=True)
+    answers["replica_identity"] = [("public.payment_intent", "f"), ("public.payment_attempt", "d")]
+    conn = FakeConn(answers, strict=False, adhoc=lambda q, p: [(1,)] if "pg_roles" in q else [])
+    run(admin_settings, policy, conn)
+    altered = [s for s in statements(conn) if s.startswith("ALTER TABLE")]
+    assert altered == ['ALTER TABLE "public"."payment_attempt" REPLICA IDENTITY FULL']
+
+
+def test_ddl_gives_up_quickly_instead_of_queueing_behind_a_long_query(admin_settings, policy):
+    conn = fresh(policy, admin_settings)
+    run(admin_settings, policy, conn)
+    begin = conn.events.index("BEGIN")
+    first_three = conn.events[begin + 1:begin + 3]
+    assert "pg_advisory_xact_lock" in first_three[0]
+    assert first_three[1] == "SET LOCAL lock_timeout = '5s'"
+
+
+def _active_slot(admin_settings, policy, pid=4242):
+    answers = source_answers(policy, admin_settings, bootstrapped=True)
+    answers["slots"] = [(admin_settings.slot_name, "pgoutput", "logical", admin_settings.source_database, True,
+                         "reserved", pid)]
+    return answers
+
+
+def test_an_active_slot_held_by_another_login_is_refused_even_if_the_connector_is_registered(admin_settings, policy):
+    def adhoc(query, params):
+        if "pg_roles" in query:
+            return [(1,)]
+        if "pg_stat_activity" in query:
+            return [("someone_else",)]
+        return []
+
+    conn = FakeConn(_active_slot(admin_settings, policy), strict=False, adhoc=adhoc)
+    with pytest.raises(CdcError) as exc:
+        run(admin_settings, policy, conn, slot_owner_verified=lambda: True)
+    assert exc.value.code == "SLOT_IN_USE" and "different login" in exc.value.public_message
+
+
+def test_an_active_slot_held_by_our_own_login_is_kept(admin_settings, policy):
+    def adhoc(query, params):
+        if "pg_roles" in query:
+            return [(1,)]
+        if "pg_stat_activity" in query:
+            return [(admin_settings.source_user,)]
+        return []
+
+    conn = FakeConn(_active_slot(admin_settings, policy), strict=False, adhoc=adhoc)
+    assert run(admin_settings, policy, conn, slot_owner_verified=lambda: True).ok
+    assert any("pg_stat_activity" in s for s in statements(conn))
