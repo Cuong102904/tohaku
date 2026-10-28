@@ -1,26 +1,15 @@
 """Bootstrap against a handed-over TEST source. Without one these skip with a BLOCKED reason."""
 
 import dataclasses
-import os
 
 import pytest
 
 from tohaku_cdc.bootstrap import bootstrap_source
 from tohaku_cdc.policy import ColumnPolicy, ColumnRule
-from tohaku_cdc.settings import CdcError, assert_test_target, load_settings
+from tohaku_cdc.settings import CdcError
 from tohaku_cdc.source import connect_source
 
 pytestmark = pytest.mark.source
-
-
-@pytest.fixture
-def source_settings():
-    needed = ("TOHAKU_SOURCE_HOST", "TOHAKU_ADMIN_USER", "TOHAKU_TEST_RUN_ID")
-    if not all(os.environ.get(name) for name in needed):
-        pytest.skip("BLOCKED: no test source handed over (needs TOHAKU_SOURCE_*, TOHAKU_ADMIN_*, TOHAKU_TEST_RUN_ID)")
-    settings = load_settings(os.environ)
-    assert_test_target(settings, os.environ["TOHAKU_TEST_RUN_ID"])
-    return settings
 
 
 def _admin_query(settings, query, params):

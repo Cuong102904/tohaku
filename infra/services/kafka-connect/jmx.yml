@@ -2,9 +2,9 @@
 # alerts need are listed; anything not matched is not exported. JVM heap/GC come from the
 # agent's built-in JVM collectors (jvm_*).
 #
-# UNVERIFIED: the Debezium MBean key order below follows the Debezium documentation. It can only
-# be confirmed once a connector runs (Task 4 integration); if a metric is missing there, fix the
-# pattern against the real MBean names rather than widening it to a wildcard.
+# Verified against Debezium 3.3.2.Final with a running connector (dev check, Task 4): these MBeans
+# exist with a `server` label and no `task` key. The optional task group stays in case a later
+# Debezium version adds it. Do not widen these patterns to wildcards.
 rules:
   - pattern: 'debezium.postgres<type=connector-metrics, context=snapshot, server=([^,>]+)(?:, task=([^,>]+))?><>SnapshotRunning'
     name: tohaku_cdc_snapshot_running

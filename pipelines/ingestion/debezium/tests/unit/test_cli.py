@@ -78,7 +78,7 @@ def test_missing_configuration_exits_2_without_a_traceback(monkeypatch, capsys):
 
 def test_bootstrap_reports_the_ready_checks(source_env, monkeypatch, capsys):
     monkeypatch.setattr("tohaku_cdc.cli.bootstrap_source",
-                        lambda s, p: _report(("SLOT", True, "Slot exists")))
+                        lambda s, p, **kw: _report(("SLOT", True, "Slot exists")))
     assert main(["bootstrap"]) == 0
     assert "OK   SLOT" in capsys.readouterr().out
 
@@ -86,9 +86,97 @@ def test_bootstrap_reports_the_ready_checks(source_env, monkeypatch, capsys):
 def test_bootstrap_refusals_exit_2(source_env, monkeypatch, capsys):
     from tohaku_cdc.settings import CdcError
 
-    def refuse(s, p):
+    def refuse(s, p, **kw):
         raise CdcError("PREFLIGHT_FAILED", "Source is not ready for bootstrap; failing checks: WAL_LEVEL")
 
     monkeypatch.setattr("tohaku_cdc.cli.bootstrap_source", refuse)
     assert main(["bootstrap"]) == 2
     assert "PREFLIGHT_FAILED" in capsys.readouterr().err
+
+
+class FakeApi:
+    def __init__(self, current=None):
+        self.current = current
+
+    def get_config(self, name):
+        return self.current
+
+
+def _status(**overrides):
+    from tohaku_cdc.status import ConnectorStatus
+
+    base = dict(connector_state="RUNNING", task_states=("RUNNING",), snapshot_running=False,
+                stream_connected=True, source_lag_ms=120.0, caught_up=True, reason=None)
+    return ConnectorStatus(**{**base, **overrides})
+
+
+def test_render_prints_the_config_with_only_a_password_reference(source_env, capsys):
+    import json
+
+    assert main(["render"]) == 0
+    config = json.loads(capsys.readouterr().out)
+    assert config["database.password"] == "${file:/run/secrets/cdc.properties:password}"
+    assert config["slot.name"] == "tohaku_payments_cdc"
+
+
+def test_register_does_not_touch_connect_when_preflight_fails(source_env, monkeypatch, capsys):
+    monkeypatch.setattr("tohaku_cdc.cli.inspect_source", lambda s, p, *, phase: _report(("SLOT", False, "no slot")))
+    monkeypatch.setattr("tohaku_cdc.cli.make_client", lambda s: pytest.fail("must not reach Connect"))
+    assert main(["register"]) == 2
+    assert "FAIL SLOT" in capsys.readouterr().out
+
+
+def test_register_prints_the_outcome_after_a_ready_preflight(source_env, monkeypatch, capsys):
+    seen = {}
+    monkeypatch.setattr("tohaku_cdc.cli.inspect_source",
+                        lambda s, p, *, phase: seen.update(phase=phase) or _report(("SLOT", True, "ok")))
+    monkeypatch.setattr("tohaku_cdc.cli.make_client", lambda s: "api")
+    monkeypatch.setattr("tohaku_cdc.cli.register", lambda s, p, api: f"created via {api}")
+    assert main(["register"]) == 0
+    assert seen["phase"] == "ready" and "created via api" in capsys.readouterr().out
+
+
+def test_status_is_read_only_and_prints_the_state(source_env, monkeypatch, capsys):
+    monkeypatch.setattr("tohaku_cdc.cli.make_client", lambda s: "api")
+    monkeypatch.setattr("tohaku_cdc.cli.read_status", lambda s, api, **kw: _status(caught_up=None))
+    assert main(["status"]) == 0
+    out = capsys.readouterr().out
+    assert "connector: RUNNING" in out and "tasks: RUNNING" in out and "snapshot_running: False" in out
+    assert "caught_up: n/a" in out
+
+
+def test_wait_ready_passes_the_timeout_and_exits_0_when_ready(source_env, monkeypatch, capsys):
+    seen = {}
+    monkeypatch.setattr("tohaku_cdc.cli.make_client", lambda s: "api")
+    monkeypatch.setattr("tohaku_cdc.cli.wait_ready", lambda s, api, timeout_s: seen.update(t=timeout_s) or _status())
+    assert main(["wait-ready", "--timeout", "42"]) == 0
+    assert seen["t"] == 42 and "caught_up: True" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("code", "expected"), [
+    ("READY_TIMEOUT", 4), ("CONNECTOR_FAILED", 4), ("CONNECT_UNREACHABLE", 3), ("CONNECT_TIMEOUT", 3),
+    ("IDENTITY_CHANGED", 2),
+])
+def test_exit_codes_follow_the_documented_classes(source_env, monkeypatch, capsys, code, expected):
+    from tohaku_cdc.settings import CdcError
+
+    def fail(s, api, timeout_s):
+        raise CdcError(code, "x")
+
+    monkeypatch.setattr("tohaku_cdc.cli.make_client", lambda s: "api")
+    monkeypatch.setattr("tohaku_cdc.cli.wait_ready", fail)
+    assert main(["wait-ready"]) == expected
+
+
+def test_bootstrap_lets_a_registered_connector_keep_its_active_slot(source_env, monkeypatch):
+    captured = {}
+
+    def fake_bootstrap(s, p, *, slot_owner_verified):
+        captured["verify"] = slot_owner_verified
+        return _report(("SLOT", True, "ok"))
+
+    monkeypatch.setattr("tohaku_cdc.cli.bootstrap_source", fake_bootstrap)
+    monkeypatch.setattr("tohaku_cdc.cli.make_client", lambda s: FakeApi({
+        "slot.name": "tohaku_payments_cdc", "database.dbname": "psp", "database.hostname": "oltp"}))
+    assert main(["bootstrap"]) == 0
+    assert captured["verify"]() is True
