@@ -15,6 +15,12 @@ services:
     volumes:
       - ./.secrets:/run/secrets:ro
 
+  postgres-exporter:
+    networks: [cdc, source]
+    volumes:
+      - ./.secrets/monitor-user:/run/secrets/monitor-user:ro
+      - ./.secrets/monitor-password:/run/secrets/monitor-password:ro
+
 networks:
   source:
     external: true

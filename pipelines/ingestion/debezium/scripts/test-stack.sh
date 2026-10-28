@@ -7,6 +7,7 @@
 #   test-stack.sh source     the functional suite (CDC-01..05, 08..10, 13)
 #   test-stack.sh recovery   worker restart, broker outage, snapshot restarts, tooling re-run (CDC-06, 07, 11)
 #   test-stack.sh wal-loss   CDC-14; needs a dedicated instance, see below
+#   test-stack.sh monitoring CDC-12: the optional monitoring profile on, then off (core must keep working)
 #
 # Exit codes: 0 passed | 1 tests failed | 2 refused (unsafe target or bad usage) | 3 BLOCKED (no handoff)
 set -euo pipefail
@@ -31,10 +32,11 @@ case "$MODE" in
   source)   TESTS=(tests/integration/test_source_bootstrap.py tests/integration/test_registration.py \
                    tests/integration/test_snapshot.py tests/integration/test_streaming.py \
                    tests/integration/test_privacy.py) ;;
+  monitoring) TESTS=(tests/integration/test_monitoring.py) ;;
   recovery) SCENARIOS=(rerun_tooling restart_after_snapshot worker_restart snapshot_restart broker_outage)
             TEST_FILE=tests/integration/test_recovery.py ;;
   wal-loss) SCENARIOS=(wal_loss); TEST_FILE=tests/integration/test_wal_loss.py ;;
-  *) refuse "unknown mode '${MODE}' (expected: source, recovery or wal-loss)" ;;
+  *) refuse "unknown mode '${MODE}' (expected: source, recovery, wal-loss or monitoring)" ;;
 esac
 
 # TOHAKU_SCENARIOS="a b" re-runs only those scenarios of the chosen mode.
@@ -57,7 +59,9 @@ if [[ "$MODE" == "wal-loss" ]]; then
   [[ "${TOHAKU_ALLOW_WAL_FAULT:-}" == "1" && -n "${TOHAKU_WAL_FAULT_INSTANCE:-}" ]] \
     || blocked "CDC-14 needs a dedicated WAL-fault instance: set TOHAKU_ALLOW_WAL_FAULT=1 and TOHAKU_WAL_FAULT_INSTANCE=<id confirmed by the source owner>"
 fi
-for secret in source-password admin-password cdc.properties; do
+SECRETS=(source-password admin-password cdc.properties)
+[[ "$MODE" != "monitoring" ]] || SECRETS+=(grafana-password monitor-user monitor-password)
+for secret in "${SECRETS[@]}"; do
   [[ -f "$REPO/.secrets/$secret" ]] || blocked ".secrets/$secret is missing"
 done
 docker network inspect "$TOHAKU_SOURCE_NETWORK" >/dev/null 2>&1 \
@@ -70,8 +74,9 @@ export TOHAKU_CONNECTOR_NAME="${TOHAKU_CONNECTOR_NAME:-tohaku-${RUN_ID}-cdc}"
 export TOHAKU_TOPIC_PREFIX="${TOHAKU_TOPIC_PREFIX:-tohaku.${RUN_ID}}"
 export TOHAKU_UID="${TOHAKU_UID:-$(id -u)}" TOHAKU_GID="${TOHAKU_GID:-$(id -g)}"
 
-COMPOSE=(docker compose -p "$PROJECT" -f "$REPO/docker-compose.yml" \
-         -f "$REPO/infra/services/kafka-connect/source-network.compose.yml")
+COMPOSE=(docker compose -p "$PROJECT")
+[[ "$MODE" != "monitoring" ]] || COMPOSE+=(--profile monitoring)
+COMPOSE+=(-f "$REPO/docker-compose.yml" -f "$REPO/infra/services/kafka-connect/source-network.compose.yml")
 ENV_FLAGS=(-e TOHAKU_SOURCE_HOST -e TOHAKU_SOURCE_PORT -e TOHAKU_SOURCE_DATABASE -e TOHAKU_SOURCE_USER \
            -e TOHAKU_ADMIN_USER -e TOHAKU_TEST_RUN_ID -e TOHAKU_SLOT_NAME -e TOHAKU_PUBLICATION_NAME \
            -e TOHAKU_CONNECTOR_NAME -e TOHAKU_TOPIC_PREFIX -e TOHAKU_ALLOW_WAL_FAULT)
@@ -131,16 +136,25 @@ run_scenario() {
   phase assert
 }
 
-"${COMPOSE[@]}" up -d --build kafka kafka-init connect
+SERVICES=(kafka kafka-init connect)
+[[ "$MODE" != "monitoring" ]] || SERVICES+=(prometheus grafana postgres-exporter)
+"${COMPOSE[@]}" up -d --build "${SERVICES[@]}"
 "${COMPOSE[@]}" --profile tools build cdc-tools  # bakes the connector template and tooling under test
 wait_healthy connect
 
 failed=0
-if [[ "$MODE" == "source" ]]; then
+if [[ "$MODE" == "source" || "$MODE" == "monitoring" ]]; then
   set +e
   "${COMPOSE[@]}" --profile tools run --rm -T "${ENV_FLAGS[@]}" cdc-tools \
     pytest "${TESTS[@]}" -m source -rs -p no:cacheprovider 2>&1 | tee "$OUT/pytest.log"
   [[ ${PIPESTATUS[0]} -eq 0 ]] || failed=1
+  if [[ "$MODE" == "monitoring" ]]; then
+    # CDC-12: switch the profile off; the core must still capture changes.
+    "${COMPOSE[@]}" stop prometheus grafana postgres-exporter >/dev/null
+    "${COMPOSE[@]}" --profile tools run --rm -T "${ENV_FLAGS[@]}" cdc-tools \
+      pytest tests/integration/test_streaming.py -k tombstone -m source -rs -p no:cacheprovider 2>&1 | tee -a "$OUT/pytest.log"
+    [[ ${PIPESTATUS[0]} -eq 0 ]] || { echo "FAILED: core CDC does not work with monitoring off" >&2; failed=1; }
+  fi
   set -e
 else
   for scenario in "${SCENARIOS[@]}"; do

@@ -498,6 +498,37 @@
         },
         "overrides": []
       }
+    },
+    {
+      "id": 15,
+      "title": "Snapshot rows scanned per table",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 16,
+        "y": 28
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "debezium_postgres_connector_metrics_RowsScanned",
+          "legendFormat": "{{key}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          }
+        }
+      ],
+      "description": "Rows read per table by the initial snapshot. No completion percentage: there is no trustworthy denominator.",
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
     }
   ]
 }

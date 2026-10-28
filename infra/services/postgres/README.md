@@ -28,6 +28,13 @@ replication, theo tài liệu PostgreSQL 17).
 - Mật khẩu user CDC được gửi sang nguồn dưới dạng SCRAM verifier, không phải mật khẩu thô, nên log câu lệnh
   của nguồn không lộ mật khẩu. Bootstrap không đổi mật khẩu của role đã có.
 
+## Login giám sát (chỉ khi bật profile `monitoring`)
+
+`postgres_exporter` đọc slot bằng một login chỉ đọc do **bên nguồn cấp** (bootstrap không tạo): `LOGIN`, `CONNECT`
+vào database và `GRANT pg_monitor`. Không cấp `REPLICATION` hay superuser. Tên và mật khẩu để trong
+`.secrets/monitor-user` và `.secrets/monitor-password` (ngoài Git). Exporter dùng collector `replication_slot` có sẵn,
+không có query tùy chỉnh (decision 009).
+
 ## Thứ tự chạy
 
 ```bash

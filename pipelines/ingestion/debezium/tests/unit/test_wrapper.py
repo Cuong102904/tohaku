@@ -85,3 +85,8 @@ def test_a_scenario_that_does_not_exist_is_refused_before_docker_runs(run):
 def test_scenarios_of_another_mode_are_refused(run):
     result, docker_calls, _ = run("recovery", **FULL_HANDOFF, TOHAKU_SCENARIOS="wal_loss")
     assert result.returncode == 2 and docker_calls == ""
+
+
+def test_monitoring_mode_refuses_a_demo_project_before_docker_runs(run):
+    result, docker_calls, _ = run("monitoring", **{**FULL_HANDOFF, "TOHAKU_COMPOSE_PROJECT": "tohaku-cdc"})
+    assert result.returncode == 2 and docker_calls == ""

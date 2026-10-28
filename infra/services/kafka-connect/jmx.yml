@@ -58,3 +58,7 @@ rules:
     value: 1
     type: GAUGE
     labels: {connector: "$1", task: "$2", status: "$3"}
+
+  # Rows scanned per table during the snapshot. The MBean is a table, so the exporter's own naming is kept:
+  # debezium_postgres_connector_metrics_RowsScanned{server, key="<schema.table>"} (observed on 3.3.2.Final).
+  - pattern: 'debezium.postgres<type=connector-metrics, context=snapshot, server=.*><RowsScanned.*'

@@ -92,8 +92,57 @@ services:
     mem_limit: 512m
     networks: [cdc]
 
+  # --- Optional monitoring (docker compose --profile monitoring up). Core CDC runs without it. ---
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    profiles: [monitoring]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+      - --web.listen-address=:9090
+    ports:
+      - "127.0.0.1:${TOHAKU_PROMETHEUS_HOST_PORT:-19090}:9090"
+    volumes:
+      - ./infra/monitoring/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    mem_limit: 512m
+    networks: [cdc]
+
+  grafana:
+    image: grafana/grafana:12.2.0
+    profiles: [monitoring]
+    environment:
+      # The admin password is read from a file outside Git: .secrets/grafana-password must exist.
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana-password
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    ports:
+      - "127.0.0.1:${TOHAKU_GRAFANA_HOST_PORT:-13000}:3000"
+    volumes:
+      - ./.secrets/grafana-password:/run/secrets/grafana-password:ro
+      - ./infra/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    mem_limit: 512m
+    networks: [cdc]
+
+  # Reads the replication slot with a read-only login (CONNECT + pg_monitor, no REPLICATION). The source
+  # network and the login files come from source-network.compose.yml. The built-in replication_slot
+  # collector is on by default; there are no custom queries (decision 009).
+  postgres-exporter:
+    image: quay.io/prometheuscommunity/postgres-exporter:v0.17.1
+    profiles: [monitoring]
+    environment:
+      DATA_SOURCE_URI: "${TOHAKU_SOURCE_HOST:-}:${TOHAKU_SOURCE_PORT:-5432}/${TOHAKU_SOURCE_DATABASE:-}?sslmode=${TOHAKU_SOURCE_SSLMODE:-disable}"
+      DATA_SOURCE_USER_FILE: /run/secrets/monitor-user
+      DATA_SOURCE_PASS_FILE: /run/secrets/monitor-password
+    mem_limit: 256m
+    networks: [cdc]
+
 volumes:
   kafka-data: {}
+  prometheus-data: {}
+  grafana-data: {}
 
 networks:
   cdc: {}
