@@ -15,11 +15,13 @@ Giai đoạn 0: viết tài liệu nghiệp vụ (`docs/01`–`05`). **Chưa vi�
 - KPI có ID dạng `KPI-<NHÓM>-NN` (ví dụ `KPI-PERF-01`). Các tài liệu khác tham chiếu KPI bằng ID này.
 - Quyết định mới thì thêm file `docs/decisions/NNN-ten-ngan.md` theo mẫu của các file đã có. Không sửa nội dung quyết định cũ; nếu đổi quyết định thì viết file mới và ghi file nào thay thế file nào.
 - Spec kỹ thuật lưu ở `docs/superpowers/specs/`.
+- Trước khi sửa cách quản lý, đăng ký hoặc vận hành CDC (tooling `tohaku-cdc`, bootstrap, connector), đọc `docs/decisions/008-cdc-tooling-custom-cli.md` để biết đánh đổi hiện tại và các chốt an toàn không được làm mất.
 
 ## Quy ước code & git
 
 - Comment trong code, docstring, tên biến/hàm viết bằng **tiếng Anh**. Tài liệu trong `docs/` vẫn viết tiếng Việt.
 - Commit message **không** thêm dòng `Co-Authored-By` (hay bất kỳ dòng attribution nào cho AI). PR description cũng không thêm dòng "Generated with …".
+- Remote `origin` (`git@github.com:theinfitech/tohaku.git`) là repo của khách. **Không bao giờ** fetch, pull, push hay làm bất kỳ thao tác nào với `origin`. Remote làm việc là `customer`; luôn ghi rõ tên remote (`git push -u customer <nhánh>`), không dùng `git fetch --all` hay `git remote update`.
 
 ## Quy ước dữ liệu
 
