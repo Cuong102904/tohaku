@@ -24,6 +24,11 @@ EXPECTED_ALERTS = {"CdcTargetDown", "CdcTaskFailed", "CdcStatusUnavailable", "Cd
                    "CdcSlotSafeWalLow", "CdcQueueHigh", "CdcSourceLagHigh"}
 
 
+@pytest.fixture(autouse=True)
+def _needs_a_test_source():
+    load_test_source_settings()  # skips with "BLOCKED: ..." when no test source was handed over
+
+
 @pytest.fixture(scope="module")
 def live():
     env = CdcEnv(load_test_source_settings(), suffix="mon")
