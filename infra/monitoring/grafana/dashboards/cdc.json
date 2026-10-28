@@ -1,0 +1,503 @@
+{
+  "uid": "tohaku-cdc",
+  "title": "CDC (PostgreSQL to Kafka)",
+  "tags": [
+    "tohaku",
+    "cdc"
+  ],
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "refresh": "15s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Connector and task state (1 = current)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 0,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "tohaku_connect_connector_status",
+          "legendFormat": "connector {{status}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "tohaku_connect_task_status",
+          "legendFormat": "task {{task}} {{status}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "description": "From the worker's own JMX. A missing series means the worker or connector is gone, not that it is healthy."
+    },
+    {
+      "id": 2,
+      "title": "Snapshot running / completed / aborted",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 8,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "tohaku_cdc_snapshot_running",
+          "legendFormat": "running",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "tohaku_cdc_snapshot_completed",
+          "legendFormat": "completed",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          }
+        },
+        {
+          "refId": "C",
+          "expr": "tohaku_cdc_snapshot_aborted",
+          "legendFormat": "aborted",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 3,
+      "title": "Streaming connected",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 16,
+        "y": 0
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "tohaku_cdc_stream_connected",
+          "legendFormat": "connected",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 4,
+      "title": "Source lag (s)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 0,
+        "y": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "tohaku_cdc_source_lag_seconds",
+          "legendFormat": "lag",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "description": "Only meaningful while streaming under load; not applied to the initial snapshot."
+    },
+    {
+      "id": 5,
+      "title": "Events per second",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 8,
+        "y": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rate(tohaku_cdc_events_total[1m])",
+          "legendFormat": "events/s",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "description": "Includes heartbeat events, so a quiet source still shows a small rate."
+    },
+    {
+      "id": 6,
+      "title": "Debezium queue used",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 16,
+        "y": 7
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "1 - (tohaku_cdc_queue_remaining / tohaku_cdc_queue_capacity)",
+          "legendFormat": "used",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 7,
+      "title": "Slot active / WAL status",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 0,
+        "y": 14
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "pg_replication_slot_slot_is_active",
+          "legendFormat": "active {{slot_name}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "pg_replication_slot_wal_status",
+          "legendFormat": "{{wal_status}} {{slot_name}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 8,
+      "title": "WAL the slot can still use (bytes)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 8,
+        "y": 14
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "pg_replication_slot_safe_wal_size_bytes",
+          "legendFormat": "{{slot_name}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "description": "Alert below 300 MiB. No value means PostgreSQL has no finite max_slot_wal_keep_size or the slot is lost."
+    },
+    {
+      "id": 9,
+      "title": "Slot read lag (bytes)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 16,
+        "y": 14
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "pg_replication_slot_slot_current_wal_lsn - pg_replication_slot_slot_confirmed_flush_lsn",
+          "legendFormat": "{{slot_name}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "description": "N/A while the slot is inactive: confirmed_flush_lsn is only exported for active slots."
+    },
+    {
+      "id": 10,
+      "title": "PostgreSQL connections",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 0,
+        "y": 21
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "pg_stat_database_numbackends",
+          "legendFormat": "{{datname}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 11,
+      "title": "Kafka in (bytes/s, messages/s)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 8,
+        "y": 21
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rate(tohaku_kafka_bytes_in_total[1m])",
+          "legendFormat": "bytes/s",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "rate(tohaku_kafka_messages_in_total[1m])",
+          "legendFormat": "messages/s",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 12,
+      "title": "Kafka partition size (bytes)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 16,
+        "y": 21
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "tohaku_kafka_partition_size_bytes",
+          "legendFormat": "{{topic}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "description": "Log size per partition; not the free space of the filesystem."
+    },
+    {
+      "id": 13,
+      "title": "JVM heap used (bytes)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 0,
+        "y": 28
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "jvm_memory_used_bytes{area=\"heap\"}",
+          "legendFormat": "{{job}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 14,
+      "title": "GC time (s/s)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 8,
+        "y": 28
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "rate(jvm_gc_collection_seconds_sum[1m])",
+          "legendFormat": "{{job}} {{gc}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      }
+    }
+  ]
+}

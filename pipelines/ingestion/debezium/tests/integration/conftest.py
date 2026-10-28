@@ -45,3 +45,7 @@ def make_env():
     yield factory
     for env in reversed(created):
         env.stop()
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "recovery: runs in phases (prepare, during, assert) driven by scripts/test-stack.sh")

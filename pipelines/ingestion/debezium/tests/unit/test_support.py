@@ -103,3 +103,48 @@ def test_read_only_queries_may_select_but_never_write(env, policy):
     with pytest.raises(CdcError):
         ctx.read("DELETE FROM public.payment_intent", ())
     assert [s for s, _ in conn.executed] == ["SELECT 1"]
+
+
+def test_a_later_phase_can_adopt_rows_an_earlier_phase_created(env, policy):
+    ctx, conn = make(env, policy)
+    with pytest.raises(CdcError):
+        ctx.update_attempt("p1_1", "m1", status="charged")
+    ctx.adopt([("p1", "m1")])
+    ctx.update_attempt("p1_1", "m1", status="charged")
+    assert conn.executed
+
+
+def test_phase_state_survives_between_pytest_processes(tmp_path, monkeypatch):
+    from support import load_state, save_state
+
+    monkeypatch.setenv("TOHAKU_EVIDENCE_DIR", str(tmp_path))
+    save_state("r1", "worker_restart", {"pairs": [["p1", "m1"]], "n": 3})
+    assert load_state("r1", "worker_restart") == {"pairs": [["p1", "m1"]], "n": 3}
+    assert (tmp_path / "r1" / "worker_restart.json").is_file()
+
+
+def test_missing_phase_state_is_a_clear_error_not_a_guess(tmp_path, monkeypatch):
+    from support import load_state
+
+    monkeypatch.setenv("TOHAKU_EVIDENCE_DIR", str(tmp_path))
+    with pytest.raises(CdcError) as exc:
+        load_state("r1", "never_prepared")
+    assert exc.value.code == "CONFIG_INVALID" and "prepare" in exc.value.public_message
+
+
+def test_wal_generation_needs_the_explicit_fault_flag(env, policy, monkeypatch):
+    monkeypatch.delenv("TOHAKU_ALLOW_WAL_FAULT", raising=False)
+    ctx, conn = make(env, policy)
+    with pytest.raises(CdcError) as exc:
+        ctx.generate_wal(max_bytes=1024, timeout_s=1)
+    assert exc.value.code == "UNSAFE_TARGET" and "TOHAKU_ALLOW_WAL_FAULT" in exc.value.public_message
+    assert conn.executed == []
+
+
+def test_wal_generation_stops_at_its_byte_budget_and_never_touches_tables(env, policy, monkeypatch):
+    monkeypatch.setenv("TOHAKU_ALLOW_WAL_FAULT", "1")
+    ctx, conn = make(env, policy)
+    written = ctx.generate_wal(max_bytes=3_000_000, timeout_s=30, chunk_bytes=1_000_000)
+    assert written >= 3_000_000
+    statements = " ".join(s for s, _ in conn.executed).upper()
+    assert "PG_LOGICAL_EMIT_MESSAGE" in statements and "PAYMENT_" not in statements

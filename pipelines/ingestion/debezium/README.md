@@ -42,3 +42,47 @@ password=cdc-s3cret#\:\=\\x
 - Không xóa rồi tạo lại **cùng một tên connector** liên tiếp. Với exactly-once, Kafka Connect có thể để hỏng trạng
   thái fencing của tên đó (task `FAILED`: "Failed to perform zombie fencing"); đã tái hiện trên Connect 4.1.1.
 - Chạy với nguồn thật cần network của nguồn: xem `infra/services/kafka-connect/source-network.compose.yml`.
+
+## Kiểm thử phục hồi (Task 6)
+
+Lỗi (dừng Connect hoặc Kafka) chỉ host gây được, nên `scripts/test-stack.sh` điều phối theo pha. Mỗi kịch bản
+chạy `prepare` → wrapper gây lỗi → `during` → wrapper khôi phục → `assert`, rồi dọn đúng thứ nó tạo.
+
+```bash
+# Dùng một TOHAKU_TEST_RUN_ID mới cho mỗi lần chạy (tên connector cũ không nên tạo lại ngay).
+TOHAKU_COMPOSE_PROJECT=tohaku-cdc-test-<tên> TOHAKU_TEST_RUN_ID=<mã> TOHAKU_SOURCE_NETWORK=... \
+TOHAKU_SOURCE_HOST=... TOHAKU_SOURCE_DATABASE=<tên>_test TOHAKU_ADMIN_USER=... \
+bash pipelines/ingestion/debezium/scripts/test-stack.sh recovery
+```
+
+| Kịch bản | Lỗi gây ra | Điều phải đúng sau khi phục hồi |
+|---|---|---|
+| `worker_restart` (CDC-06) | dừng Connect, ghi thay đổi, bật lại | đủ mọi transition đã commit, đúng thứ tự từng key, không snapshot lại |
+| `broker_outage` (CDC-07) | dừng Kafka 60 giây trong lúc nguồn đổi 100 lần | đủ 100 thay đổi, không bỏ sót; ghi WAL giữ lại trước/sau |
+| `snapshot_restart` | dừng Connect giữa initial snapshot (100.000 dòng) | snapshot chạy lại đủ mọi dòng; ghi số event lặp |
+| `rerun_tooling` (CDC-11) | không (chạy lại bootstrap và register) | slot và offset giữ nguyên, không có READ mới |
+| `restart_after_snapshot` | dừng/bật Connect sau snapshot xong | không có READ mới, streaming vẫn bắt được thay đổi mới |
+
+Wrapper chỉ gây lỗi trên `kafka` và `connect` của project `tohaku-cdc-test-*`, không bao giờ đụng PostgreSQL nguồn.
+Dịch vụ bị dừng luôn được bật lại khi thoát. Bằng chứng nằm ở `.data/cdc/tests/<mã>/` (`faults.log` có timestamp,
+`<kịch bản>.json` có số liệu như số event lặp và WAL giữ lại).
+
+### CDC-14: slot mất WAL
+
+`test-stack.sh wal-loss` chỉ chạy khi bên nguồn bàn giao một instance **riêng** có `max_slot_wal_keep_size` nhỏ, và
+bạn đặt `TOHAKU_ALLOW_WAL_FAULT=1` cùng `TOHAKU_WAL_FAULT_INSTANCE=<định danh bên nguồn xác nhận>`. Thiếu một trong hai
+thì wrapper thoát mã 3 và ghi `BLOCKED` vào `STATUS`; case này khi đó **chưa được nghiệm thu**, không tính là đạt.
+Test sinh WAL tổng hợp có giới hạn (không đụng bảng nào), rồi xác nhận: connector **không bao giờ READY**, slot vẫn là
+slot cũ ở trạng thái `lost` (không bị thay), và không có snapshot nào chạy để "cứu" khoảng trống.
+
+Hành vi thật của Debezium 3.3.2: nó **không tự dừng** khi slot mất WAL. Nó log "Cannot obtain valid replication slot
+... attempt N out of 900" và thử lại mỗi 2 giây (hằng số cứng, khoảng 30 phút) trong khi task vẫn `RUNNING`. Vì vậy
+phát hiện dựa vào `wal_status="lost"` (cảnh báo `CdcSlotWalLost`) và `wait-ready` quá hạn, không dựa vào `FAILED`.
+
+Một snapshot chạy lại **không** phục hồi lịch sử đã mất.
+
+### Sau khi Kafka tắt
+
+Kafka Connect mặc định chờ `scheduled.rebalance.max.delay.ms=300000` (5 phút) trước khi giao lại connector cho
+worker vừa mất kết nối. Với một worker duy nhất việc chờ đó vô nghĩa (connector nằm `UNASSIGNED` 5 phút sau mỗi
+lần Kafka tắt), nên `worker.properties` đặt `10000`. Nếu sau này thêm worker thì nâng giá trị này lên lại.

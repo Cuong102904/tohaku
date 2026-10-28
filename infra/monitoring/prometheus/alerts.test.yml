@@ -1,0 +1,160 @@
+# promtool unit tests for alerts.yml. Run:
+#   docker run --rm --entrypoint promtool -v "$PWD/infra/monitoring/prometheus:/rules:ro" \
+#     prom/prometheus:v3.5.0 test rules /rules/alerts.test.yml
+rule_files: [alerts.yml]
+evaluation_interval: 15s
+
+tests:
+  - name: a target that is down for 60 seconds
+    interval: 15s
+    input_series:
+      - series: 'up{job="connect"}'
+        values: '0x8'
+    alert_rule_test:
+      - eval_time: 45s
+        alertname: CdcTargetDown
+        exp_alerts: []
+      - eval_time: 75s
+        alertname: CdcTargetDown
+        exp_alerts:
+          - exp_labels: {job: connect, severity: warning}
+            exp_annotations: {summary: 'Target connect không scrape được trong 60 giây'}
+
+  - name: a failed task for 60 seconds, and one that recovers in time
+    interval: 15s
+    input_series:
+      - series: 'tohaku_connect_task_status{connector="c1",task="0",status="failed"}'
+        values: '1x8'
+      - series: 'tohaku_connect_task_status{connector="c2",task="0",status="failed"}'
+        values: '1 1 0 0 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 75s
+        alertname: CdcTaskFailed
+        exp_alerts:
+          - exp_labels: {connector: c1, task: "0", status: failed, severity: critical}
+            exp_annotations: {summary: 'Task 0 của connector c1 đang FAILED. Xem log Connect và docs/superpowers/plans (Task 6 phục hồi)'}
+
+  - name: the status series of the expected connector disappears
+    interval: 15s
+    input_series:
+      - series: 'tohaku_connect_task_status{connector="tohaku-payments-cdc",task="0",status="running"}'
+        values: '1 1 1 stale stale stale stale stale stale stale stale'  # a vanished series is marked stale
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: CdcStatusUnavailable
+        exp_alerts: []
+      - eval_time: 150s
+        alertname: CdcStatusUnavailable
+        exp_alerts:
+          - exp_labels: {connector: tohaku-payments-cdc, severity: warning}
+            exp_annotations: {summary: 'Không còn trạng thái của connector tohaku-payments-cdc: worker hoặc connector đã biến mất'}
+
+  - name: a slot that vanished after the connector was registered, but not before
+    interval: 15s
+    input_series:
+      - series: 'tohaku_connect_connector_status{connector="tohaku-payments-cdc",status="running"}'
+        values: '1x14'
+      - series: 'pg_replication_slot_slot_is_active{slot_name="tohaku_payments_cdc"}'
+        values: '1 1 1 stale stale stale stale stale stale stale stale stale stale stale stale'
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: CdcSlotMissing
+        exp_alerts: []
+      - eval_time: 200s
+        alertname: CdcSlotMissing
+        exp_alerts:
+          - exp_labels: {slot_name: tohaku_payments_cdc, severity: critical}
+            exp_annotations: {summary: 'Slot tohaku_payments_cdc không còn trên nguồn trong khi connector đã đăng ký'}
+
+  - name: bootstrap not done yet is not a missing slot
+    interval: 15s
+    input_series:
+      - series: 'up{job="connect"}'
+        values: '1x14'
+    alert_rule_test:
+      - eval_time: 200s
+        alertname: CdcSlotMissing
+        exp_alerts: []
+
+  - name: WAL that the slot can still use, around 300 MiB
+    interval: 15s
+    input_series:
+      - series: 'pg_replication_slot_safe_wal_size_bytes{slot_name="s1"}'
+        values: '325058560x8'   # 310 MiB
+      - series: 'pg_replication_slot_safe_wal_size_bytes{slot_name="s2"}'
+        values: '304087040x8'   # 290 MiB
+    alert_rule_test:
+      - eval_time: 120s
+        alertname: CdcSlotSafeWalLow
+        exp_alerts:
+          - exp_labels: {slot_name: s2, severity: warning}
+            exp_annotations: {summary: 'Slot s2 còn dưới 300 MiB WAL an toàn: nguy cơ mất WAL, kiểm tra connector và ngân sách max_slot_wal_keep_size'}
+
+  - name: a slot that lost its WAL alerts at once
+    interval: 15s
+    input_series:
+      - series: 'pg_replication_slot_wal_status{slot_name="s1",wal_status="lost"}'
+        values: '1x4'
+      - series: 'pg_replication_slot_wal_status{slot_name="s2",wal_status="reserved"}'
+        values: '1x4'
+    alert_rule_test:
+      - eval_time: 0s
+        alertname: CdcSlotWalLost
+        exp_alerts:
+          - exp_labels: {slot_name: s1, wal_status: lost, severity: critical}
+            exp_annotations: {summary: 'Slot s1 đã mất WAL: connector không đọc tiếp được, cần kế hoạch tạo lại baseline (không tự reset)'}
+
+  - name: the queue above 80 percent for a minute
+    interval: 15s
+    input_series:
+      - series: 'tohaku_cdc_queue_capacity{server="p"}'
+        values: '8192x8'
+      - series: 'tohaku_cdc_queue_remaining{server="p"}'
+        values: '1720x8'     # 79 percent used
+      - series: 'tohaku_cdc_queue_capacity{server="q"}'
+        values: '8192x8'
+      - series: 'tohaku_cdc_queue_remaining{server="q"}'
+        values: '1556x8'     # 81 percent used
+    alert_rule_test:
+      - eval_time: 120s
+        alertname: CdcQueueHigh
+        exp_alerts:
+          - exp_labels: {server: q, severity: warning}
+            exp_annotations: {summary: 'Hàng đợi Debezium của q đầy trên 80%: Kafka hoặc consumer đang chậm'}
+
+  - name: source lag counts only while streaming under load
+    interval: 15s
+    input_series:
+      # busy and streaming: lag 31 s for the whole window
+      - series: 'tohaku_cdc_source_lag_seconds{server="busy"}'
+        values: '31x12'
+      - series: 'tohaku_cdc_stream_connected{server="busy"}'
+        values: '1x12'
+      - series: 'tohaku_cdc_snapshot_running{server="busy"}'
+        values: '0x12'
+      - series: 'tohaku_cdc_events_total{server="busy"}'
+        values: '0+10x12'
+      # snapshot running: same lag must not fire
+      - series: 'tohaku_cdc_source_lag_seconds{server="snap"}'
+        values: '31x12'
+      - series: 'tohaku_cdc_stream_connected{server="snap"}'
+        values: '1x12'
+      - series: 'tohaku_cdc_snapshot_running{server="snap"}'
+        values: '1x12'
+      - series: 'tohaku_cdc_events_total{server="snap"}'
+        values: '0+10x12'
+      # idle: no events flowing
+      - series: 'tohaku_cdc_source_lag_seconds{server="idle"}'
+        values: '31x12'
+      - series: 'tohaku_cdc_stream_connected{server="idle"}'
+        values: '1x12'
+      - series: 'tohaku_cdc_snapshot_running{server="idle"}'
+        values: '0x12'
+      - series: 'tohaku_cdc_events_total{server="idle"}'
+        values: '5x12'
+    alert_rule_test:
+      - eval_time: 165s
+        alertname: CdcSourceLagHigh
+        exp_alerts:
+          - exp_labels: {server: busy, severity: warning}
+            exp_annotations: {summary: 'Độ trễ nguồn của busy trên 30 giây khi đang streaming có tải'}

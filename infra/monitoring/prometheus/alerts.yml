@@ -1,0 +1,71 @@
+# Alert rules for the CDC slice (spec 9). They show in Prometheus/Grafana only; nothing is routed
+# to email or chat yet. Thresholds are local POC values, not SLAs. Messages carry names and
+# directions, never row payloads. Metric names are mapped in the plan, section 4.
+groups:
+  - name: tohaku-cdc
+    rules:
+      - alert: CdcTargetDown
+        expr: up{job=~"kafka|connect|postgres-exporter"} == 0
+        for: 60s
+        labels: {severity: warning}
+        annotations:
+          summary: 'Target {{ $labels.job }} không scrape được trong 60 giây'
+
+      - alert: CdcTaskFailed
+        expr: tohaku_connect_task_status{status="failed"} == 1
+        for: 60s
+        labels: {severity: critical}
+        annotations:
+          summary: 'Task {{ $labels.task }} của connector {{ $labels.connector }} đang FAILED. Xem log Connect và docs/superpowers/plans (Task 6 phục hồi)'
+
+      # Connect status comes from the worker's own JMX (decision 010). If the series is gone the
+      # worker or the connector is gone; never keep showing the last green value.
+      - alert: CdcStatusUnavailable
+        expr: absent(tohaku_connect_task_status{connector="tohaku-payments-cdc"})
+        for: 60s
+        labels: {severity: warning}
+        annotations:
+          summary: 'Không còn trạng thái của connector {{ $labels.connector }}: worker hoặc connector đã biến mất'
+
+      # Only judged once the connector exists, so "bootstrap not run yet" is not reported as a lost slot.
+      - alert: CdcSlotMissing
+        expr: |
+          absent(pg_replication_slot_slot_is_active{slot_name="tohaku_payments_cdc"})
+          and on() (count(tohaku_connect_connector_status{connector="tohaku-payments-cdc"}) > 0)
+        for: 60s
+        labels: {severity: critical}
+        annotations:
+          summary: 'Slot {{ $labels.slot_name }} không còn trên nguồn trong khi connector đã đăng ký'
+
+      - alert: CdcSlotWalLost
+        expr: pg_replication_slot_wal_status{wal_status="lost"} == 1
+        labels: {severity: critical}
+        annotations:
+          summary: 'Slot {{ $labels.slot_name }} đã mất WAL: connector không đọc tiếp được, cần kế hoạch tạo lại baseline (không tự reset)'
+
+      # 300 MiB is 30% of the initial 1 GiB max_slot_wal_keep_size, the same as "70% of the budget used".
+      - alert: CdcSlotSafeWalLow
+        expr: pg_replication_slot_safe_wal_size_bytes < 314572800
+        for: 60s
+        labels: {severity: warning}
+        annotations:
+          summary: 'Slot {{ $labels.slot_name }} còn dưới 300 MiB WAL an toàn: nguy cơ mất WAL, kiểm tra connector và ngân sách max_slot_wal_keep_size'
+
+      - alert: CdcQueueHigh
+        expr: 1 - (tohaku_cdc_queue_remaining / tohaku_cdc_queue_capacity) > 0.8
+        for: 60s
+        labels: {severity: warning}
+        annotations:
+          summary: 'Hàng đợi Debezium của {{ $labels.server }} đầy trên 80%: Kafka hoặc consumer đang chậm'
+
+      # Lag only means something while streaming under load: not during the snapshot, not when idle.
+      - alert: CdcSourceLagHigh
+        expr: |
+          tohaku_cdc_source_lag_seconds > 30
+          and on(server) tohaku_cdc_stream_connected == 1
+          and on(server) tohaku_cdc_snapshot_running == 0
+          and on(server) rate(tohaku_cdc_events_total[1m]) > 0
+        for: 120s
+        labels: {severity: warning}
+        annotations:
+          summary: 'Độ trễ nguồn của {{ $labels.server }} trên 30 giây khi đang streaming có tải'

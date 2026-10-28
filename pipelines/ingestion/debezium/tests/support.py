@@ -7,6 +7,8 @@ changed or deleted. Column names are checked against the reviewed manifest and v
 from __future__ import annotations
 
 import dataclasses
+import json
+import os
 import re
 import time
 import uuid
@@ -33,6 +35,25 @@ INTENT, ATTEMPT = "public.payment_intent", "public.payment_attempt"
 
 class _Rollback(Exception):
     pass
+
+
+def _state_path(run_id: str, scenario: str) -> Path:
+    base = Path(os.environ.get("TOHAKU_EVIDENCE_DIR", "/app/.data/cdc/tests"))
+    return base / run_id / f"{scenario}.json"
+
+
+def save_state(run_id: str, scenario: str, data: dict) -> None:
+    """Remember what an earlier phase did, so a later pytest process can check the outcome."""
+    path = _state_path(run_id, scenario)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
+
+
+def load_state(run_id: str, scenario: str) -> dict:
+    path = _state_path(run_id, scenario)
+    if not path.is_file():
+        raise CdcError("CONFIG_INVALID", f"No saved state for {scenario}: run its prepare phase first")
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def _fixture_queries() -> dict[str, str]:
@@ -108,6 +129,40 @@ class TestContext:
         self._check_columns(INTENT, intent)
         self._check_columns(ATTEMPT, attempt)
         return [self._insert(INTENT, intent), self._insert(ATTEMPT, attempt)]
+
+    def adopt(self, pairs) -> None:
+        """Take over rows a previous phase created, so this phase may change and clean them up."""
+        self._created.update((p, m) for p, m in pairs)
+
+    def adopt_bulk(self, prefix: str) -> None:
+        self._bulk_prefixes.append(prefix)
+
+    def _require_wal_fault_flag(self) -> None:
+        self.assert_safe()
+        if os.environ.get("TOHAKU_ALLOW_WAL_FAULT") != "1":
+            raise CdcError("UNSAFE_TARGET", "TOHAKU_ALLOW_WAL_FAULT=1 is required: this fills the WAL of a dedicated test instance")
+
+    def generate_wal(self, *, max_bytes: int, timeout_s: float = 120, chunk_bytes: int = 1_000_000) -> int:
+        """Write WAL without touching any table, until max_bytes or timeout. Returns the bytes requested."""
+        self._require_wal_fault_flag()
+        conn = self._connect(self.settings, as_admin=True)
+        written, deadline = 0, time.monotonic() + timeout_s
+        try:
+            while written < max_bytes and time.monotonic() < deadline:
+                conn.execute("SELECT pg_logical_emit_message(true, 'tohaku_test', repeat('x', %s))", (chunk_bytes,))
+                written += chunk_bytes
+        finally:
+            conn.close()
+        return written
+
+    def checkpoint(self) -> None:
+        """Let the source recycle old WAL now (needs a login allowed to run CHECKPOINT)."""
+        self._require_wal_fault_flag()
+        conn = self._connect(self.settings, as_admin=True)
+        try:
+            conn.execute("CHECKPOINT")
+        finally:
+            conn.close()
 
     def insert_pair(self, payment_id: str, merchant_id: str, *, intent_extra=None, attempt_extra=None) -> None:
         self.assert_safe()
@@ -258,8 +313,9 @@ def read_topic(settings: Settings, topic: str, predicate, timeout_s: float = 60)
 class CdcEnv:
     """One isolated CDC pipeline for a single test: its own role, slot, publication, connector and topics."""
 
-    def __init__(self, base: Settings, *, policy: ColumnPolicy | None = None) -> None:
-        run_id = f"{base.test_run_id}_{uuid.uuid4().hex[:5]}"[:24]
+    def __init__(self, base: Settings, *, policy: ColumnPolicy | None = None, suffix: str | None = None) -> None:
+        # A suffix gives a stable name so a later pytest process can attach to the same environment.
+        run_id = f"{base.test_run_id}_{suffix or uuid.uuid4().hex[:5]}"[:24]
         self.run_id = run_id
         self.settings = dataclasses.replace(
             base, source_user=f"tohaku_{run_id}", slot_name=f"tohaku_{run_id}_cdc",
@@ -272,6 +328,10 @@ class CdcEnv:
         self.ctx = TestContext(self.settings, run_id, policy=self.policy)
         self.ctx.assert_safe()
         self._started = False
+
+    def attach(self) -> None:
+        """Adopt an environment a previous phase started, so stop() can clean it up."""
+        self._started = True
 
     def start(self, overrides: dict[str, str] | None = None) -> None:
         create_output_topics(self.settings)

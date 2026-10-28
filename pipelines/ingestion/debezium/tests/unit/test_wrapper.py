@@ -52,3 +52,36 @@ def test_a_database_that_is_not_a_test_database_is_refused(run, tmp_path):
            "TOHAKU_SOURCE_HOST": "oltp", "TOHAKU_SOURCE_DATABASE": "psp", "TOHAKU_ADMIN_USER": "boss"}
     result, docker_calls, _ = run("source", **env)
     assert result.returncode == 2 and "_test" in result.stderr and docker_calls == ""
+
+
+FULL_HANDOFF = {"TOHAKU_COMPOSE_PROJECT": "tohaku-cdc-test-x", "TOHAKU_TEST_RUN_ID": "r1", "TOHAKU_SOURCE_NETWORK": "n",
+                "TOHAKU_SOURCE_HOST": "oltp", "TOHAKU_SOURCE_DATABASE": "psp_test", "TOHAKU_ADMIN_USER": "boss"}
+
+
+@pytest.mark.parametrize("mode", ["recovery", "wal-loss"])
+def test_fault_modes_also_refuse_a_demo_project_before_docker_runs(run, mode):
+    result, docker_calls, _ = run(mode, **{**FULL_HANDOFF, "TOHAKU_COMPOSE_PROJECT": "tohaku-cdc"})
+    assert result.returncode == 2 and docker_calls == ""
+
+
+def test_wal_loss_without_a_dedicated_instance_is_blocked_not_passed(run):
+    result, docker_calls, evidence = run("wal-loss", **FULL_HANDOFF)
+    assert result.returncode == 3 and "CDC-14" in result.stderr
+    assert docker_calls == ""
+    assert "BLOCKED" in (evidence / "r1" / "STATUS").read_text()
+
+
+def test_wal_loss_needs_both_the_flag_and_the_instance_identifier(run):
+    only_flag = run("wal-loss", **FULL_HANDOFF, TOHAKU_ALLOW_WAL_FAULT="1")[0]
+    only_id = run("wal-loss", **FULL_HANDOFF, TOHAKU_WAL_FAULT_INSTANCE="pg-fault-1")[0]
+    assert only_flag.returncode == 3 and only_id.returncode == 3
+
+
+def test_a_scenario_that_does_not_exist_is_refused_before_docker_runs(run):
+    result, docker_calls, _ = run("recovery", **FULL_HANDOFF, TOHAKU_SCENARIOS="broker_outage bogus")
+    assert result.returncode == 2 and "bogus" in result.stderr and docker_calls == ""
+
+
+def test_scenarios_of_another_mode_are_refused(run):
+    result, docker_calls, _ = run("recovery", **FULL_HANDOFF, TOHAKU_SCENARIOS="wal_loss")
+    assert result.returncode == 2 and docker_calls == ""

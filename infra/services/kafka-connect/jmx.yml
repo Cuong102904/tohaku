@@ -27,3 +27,34 @@ rules:
     type: GAUGE
     valueFactor: 0.001
     labels: {server: "$1", task: "$2"}
+
+  # Remaining Debezium metrics (plan section 4). Same MBean shape as above.
+  - pattern: 'debezium.postgres<type=connector-metrics, context=snapshot, server=([^,>]+)(?:, task=([^,>]+))?><>SnapshotDurationInSeconds'
+    name: tohaku_cdc_snapshot_duration_seconds
+    type: GAUGE
+    labels: {server: "$1", task: "$2"}
+  - pattern: 'debezium.postgres<type=connector-metrics, context=streaming, server=([^,>]+)(?:, task=([^,>]+))?><>TotalNumberOfEventsSeen'
+    name: tohaku_cdc_events_total
+    type: COUNTER
+    labels: {server: "$1", task: "$2"}
+  - pattern: 'debezium.postgres<type=connector-metrics, context=streaming, server=([^,>]+)(?:, task=([^,>]+))?><>QueueTotalCapacity'
+    name: tohaku_cdc_queue_capacity
+    type: GAUGE
+    labels: {server: "$1", task: "$2"}
+  - pattern: 'debezium.postgres<type=connector-metrics, context=streaming, server=([^,>]+)(?:, task=([^,>]+))?><>QueueRemainingCapacity'
+    name: tohaku_cdc_queue_remaining
+    type: GAUGE
+    labels: {server: "$1", task: "$2"}
+
+  # Connector and task status come from Kafka Connect itself (decision 010). The attribute is a string:
+  # the rule keeps the text as a label and gives the series the constant value 1.
+  - pattern: 'kafka.connect<type=connector-metrics, connector=(.+)><>status: (.+)'
+    name: tohaku_connect_connector_status
+    value: 1
+    type: GAUGE
+    labels: {connector: "$1", status: "$2"}
+  - pattern: 'kafka.connect<type=connector-task-metrics, connector=(.+), task=(.+)><>status: (.+)'
+    name: tohaku_connect_task_status
+    value: 1
+    type: GAUGE
+    labels: {connector: "$1", task: "$2", status: "$3"}

@@ -80,11 +80,15 @@ services:
     env_file:
       - path: .env
         required: false
+    # Run as the host user so evidence written under .data/ stays deletable by that user.
+    user: "${TOHAKU_UID:-1000}:${TOHAKU_GID:-1000}"
     environment:
       TOHAKU_CONNECT_URL: http://connect:8083
       TOHAKU_KAFKA_BOOTSTRAP: kafka:9092
+      TOHAKU_EVIDENCE_DIR: /app/.data/cdc/tests
     volumes:
       - ./pipelines/ingestion/debezium/tests:/app/tests:ro
+      - ./.data:/app/.data
     mem_limit: 512m
     networks: [cdc]
 
