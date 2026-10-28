@@ -6,6 +6,7 @@ WORKDIR /app
 COPY pipelines/ingestion/debezium/pyproject.toml pipelines/ingestion/debezium/uv.lock pipelines/ingestion/debezium/.python-version ./
 COPY pipelines/ingestion/debezium/src ./src
 COPY pipelines/ingestion/debezium/connectors ./connectors
+COPY pipelines/ingestion/debezium/postgres ./postgres
 # Frozen: the image must match the committed lockfile exactly. Editable, so the manifest next to
 # the package stays discoverable. Tests are mounted at run time, not baked in.
 RUN uv sync --frozen

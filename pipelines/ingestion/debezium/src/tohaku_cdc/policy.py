@@ -10,10 +10,12 @@ import yaml
 
 from tohaku_cdc.settings import CdcError, CheckResult
 
+HEARTBEAT_TABLE = "cdc.heartbeat"
 _NEVER_EXPORTED = {"bytea", "json", "jsonb", "jsonb[]"}
 _ALIASES = {
     "character varying": "varchar",
     "timestamp without time zone": "timestamp",
+    "timestamp with time zone": "timestamptz",
     "int4": "integer",
 }
 
@@ -31,6 +33,14 @@ class ColumnRule:
 class ColumnPolicy:
     tables: dict[str, tuple[ColumnRule, ...]]
     keys: dict[str, tuple[str, ...]]
+
+
+def business_policy(policy: ColumnPolicy) -> ColumnPolicy:
+    """The policy without the technical heartbeat table, which bootstrap creates later."""
+    return ColumnPolicy(
+        tables={t: r for t, r in policy.tables.items() if t != HEARTBEAT_TABLE},
+        keys={t: k for t, k in policy.keys.items() if t != HEARTBEAT_TABLE},
+    )
 
 
 def normalize_pg_type(raw: str) -> str:

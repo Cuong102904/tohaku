@@ -115,11 +115,13 @@ def test_postgres_type_spellings_are_not_drift(policy, actual_schema):
         "varchar(64)": "character varying(64)",
         "timestamp": "timestamp without time zone",
         "integer": "int4",
+        "timestamptz": "timestamp with time zone",
     }
-    actual_schema[INTENT] = tuple(
-        dataclasses.replace(c, pg_type=spelled.get(c.pg_type, c.pg_type))
-        for c in actual_schema[INTENT]
-    )
+    actual_schema = {
+        table: tuple(dataclasses.replace(c, pg_type=spelled.get(c.pg_type, c.pg_type)) for c in columns)
+        for table, columns in actual_schema.items()
+    }
+    assert "timestamp with time zone" in {c.pg_type for c in actual_schema["cdc.heartbeat"]}
     assert all(r.ok for r in validate_schema(actual_schema, policy))
 
 
