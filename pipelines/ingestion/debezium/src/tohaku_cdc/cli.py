@@ -10,6 +10,7 @@ from pathlib import Path
 
 import httpx
 
+from tohaku_cdc.benchmark import BenchmarkConfig, run_benchmark
 from tohaku_cdc.bootstrap import bootstrap_source
 from tohaku_cdc.connect_api import ConnectClient
 from tohaku_cdc.connector import connector_owns_slot, register, render_connector
@@ -85,6 +86,13 @@ def main(argv: list[str] | None = None) -> int:
     add("status", "show connector, task and snapshot state (read-only)")
     wait = add("wait-ready", "wait until the connector has caught up with the source")
     wait.add_argument("--timeout", type=float, default=300)
+    bench = add("benchmark", "measure snapshot or streaming speed on a TEST source (writes only to its own rows)")
+    bench.add_argument("--mode", choices=["snapshot", "stream"], required=True)
+    bench.add_argument("--output", type=Path, default=None)
+    bench.add_argument("--rates", default="10,100,500", help="comma-separated changes per second")
+    bench.add_argument("--warmup", type=int, default=30)
+    bench.add_argument("--duration", type=int, default=120)
+    bench.add_argument("--catchup-timeout", type=int, default=300)
 
     args = parser.parse_args(argv)
     try:
@@ -109,6 +117,14 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "status":
             return _print_status(read_status(settings, make_client(settings)))
+        if args.command == "benchmark":
+            config = BenchmarkConfig(mode=args.mode, rates=tuple(int(r) for r in args.rates.split(",")),
+                                     warmup_s=args.warmup, duration_s=args.duration, catchup_timeout_s=args.catchup_timeout)
+            output = args.output or Path(".data/cdc/benchmarks") / (settings.test_run_id or "run")
+            result = run_benchmark(settings, config, output)
+            for level in result["levels"]:
+                print(" ".join(f"{k}={v}" for k, v in level.items() if not isinstance(v, (dict, list))))
+            return 0 if all(level.get("complete", True) for level in result["levels"]) else EXIT_CONFIG
         if args.command == "wait-ready":
             return _print_status(wait_ready(settings, make_client(settings), timeout_s=args.timeout))
     except CdcError as error:

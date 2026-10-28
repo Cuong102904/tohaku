@@ -90,3 +90,35 @@ def test_scenarios_of_another_mode_are_refused(run):
 def test_monitoring_mode_refuses_a_demo_project_before_docker_runs(run):
     result, docker_calls, _ = run("monitoring", **{**FULL_HANDOFF, "TOHAKU_COMPOSE_PROJECT": "tohaku-cdc"})
     assert result.returncode == 2 and docker_calls == ""
+
+
+BENCH = Path(__file__).resolve().parents[2] / "scripts" / "benchmark.sh"
+
+
+@pytest.fixture
+def bench(run, tmp_path):
+    def invoke(*args, **env):
+        base = {"PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "HOME": str(tmp_path),
+                "TOHAKU_EVIDENCE_DIR": str(tmp_path / "evidence")}
+        result = subprocess.run(["bash", str(BENCH), *args], env={**base, **env}, capture_output=True, text=True)
+        log = tmp_path / "docker.log"
+        return result, (log.read_text() if log.exists() else ""), tmp_path / "evidence"
+
+    return invoke
+
+
+def test_benchmark_refuses_unknown_modes_and_non_test_projects_before_docker(bench):
+    assert bench("nonsense", **FULL_HANDOFF)[0].returncode == 2
+    result, docker_calls, _ = bench("stream", **{**FULL_HANDOFF, "TOHAKU_COMPOSE_PROJECT": "tohaku-cdc"})
+    assert result.returncode == 2 and docker_calls == ""
+
+
+def test_benchmark_without_a_handoff_is_blocked(bench):
+    result, docker_calls, evidence = bench("stream", TOHAKU_COMPOSE_PROJECT="tohaku-cdc-test-x", TOHAKU_TEST_RUN_ID="r1")
+    assert result.returncode == 3 and "BLOCKED" in result.stderr and docker_calls == ""
+    assert "BLOCKED" in (evidence / "r1" / "STATUS").read_text()
+
+
+def test_benchmark_refuses_a_database_that_is_not_a_test_database(bench):
+    result, docker_calls, _ = bench("snapshot", **{**FULL_HANDOFF, "TOHAKU_SOURCE_DATABASE": "psp"})
+    assert result.returncode == 2 and "_test" in result.stderr and docker_calls == ""

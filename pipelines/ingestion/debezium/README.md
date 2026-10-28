@@ -86,3 +86,30 @@ Một snapshot chạy lại **không** phục hồi lịch sử đã mất.
 Kafka Connect mặc định chờ `scheduled.rebalance.max.delay.ms=300000` (5 phút) trước khi giao lại connector cho
 worker vừa mất kết nối. Với một worker duy nhất việc chờ đó vô nghĩa (connector nằm `UNASSIGNED` 5 phút sau mỗi
 lần Kafka tắt), nên `worker.properties` đặt `10000`. Nếu sau này thêm worker thì nâng giá trị này lên lại.
+
+## Benchmark (Task 9)
+
+```bash
+# Cùng điều kiện như test-stack.sh; mã chạy khác nhau cho hai lệnh.
+TOHAKU_BENCH_PROVENANCE="nguồn số liệu" TOHAKU_BENCH_TOPOLOGY="phần cứng và topology" \
+TOHAKU_TEST_RUN_ID=b1s bash pipelines/ingestion/debezium/scripts/benchmark.sh snapshot
+TOHAKU_TEST_RUN_ID=b1t bash pipelines/ingestion/debezium/scripts/benchmark.sh stream
+# Tùy chọn: TOHAKU_BENCH_ARGS="--rates 10 --warmup 2 --duration 10"
+```
+
+Chỉ ghi vào các dòng của chính lần chạy (merchant `m_bench`, tiền tố theo mã chạy) và dọn lại khi xong. Kết quả thô
+nằm ở `.data/cdc/benchmarks/<mã>/<chế độ>/` (`result.json`, `report.md`). Số liệu đã đo và giới hạn của chúng:
+`docs/research/2026-10-20-cdc-benchmark.md`. Chưa có số đo trên nguồn do bên nguồn bàn giao.
+
+## Những điều cần nhớ khi vận hành
+
+- Snapshot chạy lại **không** phục hồi lịch sử đã mất (trạng thái bị ghi đè trước lúc bật capture không dựng lại được).
+- Tắt/bật dịch vụ không xóa volume; không bao giờ chạy `down -v` tự động.
+- Cột JSON/JSONB/BYTEA và các cột text tự do bị loại khỏi Kafka (`connectors/column-policy.yaml`), nên chưa có BIN/issuer
+  hay thông báo lỗi; các KPI cần chúng chưa được nghiệm thu ở lát này.
+- Một task streaming duy nhất cho mỗi connector PostgreSQL: tăng `tasks.max` không giúp.
+- `LSN` không dùng để khử trùng. `transaction.id` có phần đuôi là LSN thay đổi theo từng event, nên định danh giao dịch ổn
+  định là `source.txId` (xem `docs/research/2026-10-28-cdc-slice-2-findings.md`).
+- Khi có code nguồn, chỉ ghép vào deployment của nó qua overlay nối mạng; không tạo service hay volume PostgreSQL thứ hai.
+
+Phát hiện khi chạy thật, quyết định tạm và việc còn mở: `docs/research/2026-10-28-cdc-slice-2-findings.md`.

@@ -6,7 +6,9 @@ Dự án thật: nền tảng dữ liệu cho một PSP / payment orchestrator. 
 
 ## Giai đoạn hiện tại
 
-Giai đoạn 0: viết tài liệu nghiệp vụ (`docs/01`–`05`). **Chưa viết code** cho tới khi `docs/05-fake-data-rules.md` được duyệt.
+Giai đoạn 1 (POC). Tài liệu nghiệp vụ `docs/01`–`05` đã xong. Lát 2 (CDC PostgreSQL → Kafka) đã có code ở `pipelines/` và
+`infra/`; nguồn dữ liệu (PostgreSQL, schema, bộ sinh dữ liệu) do bên khác làm và chưa nằm trong repo. Bằng chứng chạy hiện
+có là trên PostgreSQL tạm, chưa nghiệm thu trên nguồn bàn giao: xem `pipelines/ingestion/debezium/README.md`.
 
 ## Quy ước tài liệu
 

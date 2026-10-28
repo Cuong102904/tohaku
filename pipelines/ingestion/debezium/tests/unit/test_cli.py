@@ -180,3 +180,26 @@ def test_bootstrap_lets_a_registered_connector_keep_its_active_slot(source_env, 
         "slot.name": "tohaku_payments_cdc", "database.dbname": "psp", "database.hostname": "oltp"}))
     assert main(["bootstrap"]) == 0
     assert captured["verify"]() is True
+
+
+def test_benchmark_passes_the_chosen_levels_and_output(source_env, monkeypatch, tmp_path, capsys):
+    seen = {}
+
+    def fake(settings, config, output):
+        seen.update(config=config, output=output)
+        return {"mode": config.mode, "levels": [{"rate": 10, "p50_ms": 5.0, "complete": True}]}
+
+    monkeypatch.setattr("tohaku_cdc.cli.run_benchmark", fake)
+    out = tmp_path / "bench"
+    assert main(["benchmark", "--mode", "stream", "--rates", "10,50", "--warmup", "2", "--duration", "10",
+                 "--output", str(out)]) == 0
+    config = seen["config"]
+    assert config.mode == "stream" and config.rates == (10, 50) and config.warmup_s == 2 and config.duration_s == 10
+    assert seen["output"] == out
+    assert "rate=10" in capsys.readouterr().out
+
+
+def test_benchmark_requires_a_mode(source_env):
+    with pytest.raises(SystemExit) as exc:
+        main(["benchmark"])
+    assert exc.value.code == 2

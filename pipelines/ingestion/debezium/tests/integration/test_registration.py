@@ -2,7 +2,7 @@
 
 The connector is created ONCE for the whole module and removed once at the end. Deleting and
 re-creating the same connector name in quick succession can leave Kafka Connect's exactly-once
-fencing state for that name broken (see the Task 4 ruling in the plan ledger), so tests here
+fencing state for that name broken (see docs/research/2026-10-28-cdc-slice-2-findings.md), so tests here
 never do that.
 """
 

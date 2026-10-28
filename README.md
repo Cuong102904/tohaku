@@ -17,7 +17,26 @@ Nền tảng dữ liệu cho một **PSP / payment gateway / payment orchestrato
 
 ## Trạng thái
 
-Đang ở **giai đoạn 0: nghiệp vụ**. Chưa có code.
+Giai đoạn 0 (nghiệp vụ) đã xong; đang ở **giai đoạn 1: POC**. Mới có **lát 2: CDC từ PostgreSQL sang Kafka**.
+Nguồn dữ liệu (PostgreSQL, schema, bộ sinh dữ liệu) do bên khác làm, chưa nằm trong repo này.
+
+```text
+PostgreSQL nguồn ──WAL──▶ Kafka Connect + Debezium ──▶ Kafka (2 topic nghiệp vụ + heartbeat + transaction)
+ (bên nguồn quản lý)        (tohaku-cdc điều khiển)       │
+                                                           └── (tùy chọn) Prometheus + Grafana + postgres_exporter
+```
+
+| Thành phần | Trạng thái | Ở đâu |
+|---|---|---|
+| Kafka (KRaft, 1 broker) và Kafka Connect + Debezium PostgreSQL | Có code, đã chạy thử | `docker-compose.yml`, `infra/services/` |
+| `tohaku-cdc` (preflight, bootstrap, đăng ký connector, trạng thái, benchmark) | Có code, có unit test | `pipelines/ingestion/debezium/` |
+| Test tích hợp và test phục hồi (CDC-01…14) | Có code; **chưa nghiệm thu trên nguồn bàn giao** | `pipelines/ingestion/debezium/tests/` |
+| Giám sát tùy chọn (profile `monitoring`) | Có code, đã chạy thử | `infra/monitoring/`, `docker-compose.yml` |
+| Benchmark snapshot và streaming | Có công cụ; số liệu đo trên môi trường tạm | `docs/research/2026-10-20-cdc-benchmark.md` |
+| Iceberg sink, RustFS, Lakekeeper, dbt, Dagster, nạp CSV, simulator, Kubernetes | **Chưa làm** | - |
+
+Mọi bằng chứng chạy hiện có là trên một PostgreSQL 17.11 **tạm** (bảng dựng từ manifest cột), không phải nguồn do bên
+nguồn bàn giao. Các case cần nguồn thật báo `BLOCKED`, không tính là đạt. Xem `pipelines/ingestion/debezium/README.md`.
 
 ## Đọc gì trước
 
