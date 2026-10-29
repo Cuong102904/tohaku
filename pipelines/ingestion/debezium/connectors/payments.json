@@ -23,7 +23,5 @@
   "heartbeat.interval.ms": "10000",
   "heartbeat.action.query": "INSERT INTO cdc.heartbeat (id, updated_at) VALUES (1, clock_timestamp()) ON CONFLICT (id) DO UPDATE SET updated_at = EXCLUDED.updated_at",
   "time.precision.mode": "adaptive",
-  "decimal.handling.mode": "precise",
-  "exactly.once.support": "required",
-  "transaction.boundary": "poll"
+  "decimal.handling.mode": "precise"
 }

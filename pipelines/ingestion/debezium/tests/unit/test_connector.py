@@ -29,12 +29,16 @@ def test_connector_preserves_envelope(settings, policy):
     ("provide.transaction.metadata", "true"),
     ("tasks.max", "1"),
     ("plugin.name", "pgoutput"),
-    ("exactly.once.support", "required"),
-    ("transaction.boundary", "poll"),
     ("decimal.handling.mode", "precise"),
 ])
 def test_protective_settings_follow_the_spec(settings, policy, key, value):
     assert render_connector(settings, policy)[key] == value
+
+
+@pytest.mark.parametrize("key", ["exactly.once.support", "transaction.boundary"])
+def test_exactly_once_is_not_requested(settings, policy, key):
+    # Decision 011: delivery is at-least-once; Bronze deduplicates.
+    assert key not in render_connector(settings, policy)
 
 
 def test_identity_and_endpoint_come_from_settings(settings, policy):

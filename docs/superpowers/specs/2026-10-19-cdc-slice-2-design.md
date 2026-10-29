@@ -132,7 +132,7 @@ Hệ quả cần người dùng review: `payment_method_data` bị loại cả c
 
 ### 6.3 Event lặp và nhận dạng
 
-Giữ toàn bộ event, chấp nhận delivery lặp khi recovery; correctness không phụ thuộc exactly-once. Tương thích và lựa chọn bật exactly-once được ghi rõ trong plan theo phiên bản, không coi cờ bật là bằng chứng end-to-end exactly-once.
+Giữ toàn bộ event, chấp nhận delivery lặp khi recovery; delivery là at-least-once và Bronze phải khử trùng, kể cả READ trùng khi snapshot bị ngắt chạy lại. Exactly-once của Connect không được bật (decision `011`).
 
 Consumer kiểm tra ghi lại `(topic, partition, offset)` để nhận dạng bản ghi Kafka. Tọa độ này không phải khóa khử trùng source event qua replay. Không giả định LSN đơn lẻ là ID duy nhất của mọi event, đặc biệt snapshot hoặc nhiều thay đổi trong transaction.
 
@@ -162,7 +162,7 @@ Các thao tác phải có giao diện CLI/script được mô tả trong README 
 
 Secret lấy từ file local ngoài Git, mount chỉ đọc và tham chiếu qua Kafka Connect ConfigProvider; template commit không chứa password thực. `.env.example` chỉ ghi biến mẫu không có credential dùng thật. API/UI local bind loopback khi publish ra host. Không thêm production ACL/TLS/secret manager trong lát local này.
 
-Khi Kafka không sẵn sàng, chấp nhận backpressure và theo dõi WAL. Event processing lỗi dùng `fail`; không dùng `warn/skip` để giữ luồng xanh. Khi slot mất WAL cần thiết, dừng và báo cần kế hoạch tái tạo baseline; không tự reset hoặc giả vờ đã thu đủ lịch sử gián đoạn.
+Khi Kafka không sẵn sàng, chấp nhận backpressure và theo dõi WAL. Event processing lỗi dùng `fail`; không dùng `warn/skip` để giữ luồng xanh. Khi slot mất WAL cần thiết, không tự reset hoặc giả vờ đã thu đủ lịch sử gián đoạn: Debezium không tạo lại slot và không snapshot, nhưng cũng không tự dừng (thử lại 900 lần x 2 s, task vẫn `RUNNING`). Phát hiện bằng cảnh báo `CdcSlotWalLost` và `wait-ready` quá hạn; người vận hành dừng connector và lập kế hoạch tái tạo baseline. Chưa có watchdog tự dừng (decision `011`).
 
 ## 9. Monitoring tùy chọn
 

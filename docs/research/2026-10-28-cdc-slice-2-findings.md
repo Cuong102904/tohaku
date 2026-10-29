@@ -8,6 +8,8 @@
 
 ## 1. Cần người quyết định
 
+> **Đã quyết ngày 2026-10-29:** bỏ exactly-once (#1), chấp nhận slot mất WAL không watchdog (#2), ghi nhận #3 và #4 làm ràng buộc cho Bronze. Xem `docs/decisions/011-drop-exactly-once-accept-lost-slot-no-watchdog.md`. Bảng dưới giữ nguyên làm bằng chứng.
+
 | # | Phát hiện | Bằng chứng | Gợi ý |
 |---|---|---|---|
 | 1 | **Exactly-once có chế độ lỗi:** xóa rồi tạo lại *cùng tên* connector ngay (đang rebalance) làm tên đó hỏng vĩnh viễn: task `FAILED`, "Failed to perform zombie fencing" (`IllegalStateException`, `NullPointerException connProps is null`). Tên mới, hoặc xóa rồi chờ 8 giây mới tạo lại, đều chạy được. | Tái hiện trên Connect 4.1.1 (Task 4) | `register` không bao giờ xóa nên luồng thường không dính. Spec §6.3 nói tính đúng đắn không phụ thuộc EOS, nên cân nhắc bỏ `exactly.once.*` bằng một decision mới. |

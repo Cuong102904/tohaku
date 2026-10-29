@@ -1,9 +1,8 @@
 """Register the connector against the handed-over TEST source and a running Connect.
 
-The connector is created ONCE for the whole module and removed once at the end. Deleting and
-re-creating the same connector name in quick succession can leave Kafka Connect's exactly-once
-fencing state for that name broken (see docs/research/2026-10-28-cdc-slice-2-findings.md), so tests here
-never do that.
+The connector is created ONCE for the whole module and removed once at the end. Exactly-once was
+dropped (decision 011); the old reason for never re-creating the same name quickly (zombie fencing)
+no longer applies, but one registration per module is still cheaper.
 """
 
 import time

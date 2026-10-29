@@ -39,8 +39,9 @@ password=cdc-s3cret#\:\=\\x
 
 - `register` không bao giờ xóa hay tạo lại connector. Đổi tên connector, database, slot, publication hay topic prefix
   bị từ chối (`IDENTITY_CHANGED`).
-- Không xóa rồi tạo lại **cùng một tên connector** liên tiếp. Với exactly-once, Kafka Connect có thể để hỏng trạng
-  thái fencing của tên đó (task `FAILED`: "Failed to perform zombie fencing"); đã tái hiện trên Connect 4.1.1.
+- Delivery là at-least-once (exactly-once đã tắt, decision `011`): sau sự cố topic có thể chứa event trùng; Bronze phải
+  khử trùng. Lỗi "Failed to perform zombie fencing" khi xóa rồi tạo lại cùng tên connector là của exactly-once và không
+  còn áp dụng.
 - Chạy với nguồn thật cần network của nguồn: xem `infra/services/kafka-connect/source-network.compose.yml`.
 
 ## Kiểm thử phục hồi (Task 6)
