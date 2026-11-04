@@ -6,7 +6,7 @@ Dự án thật: nền tảng dữ liệu cho một PSP / payment orchestrator. 
 
 ## Giai đoạn hiện tại
 
-Giai đoạn 0: viết tài liệu nghiệp vụ (`docs/01`–`05`). **Chưa viết code** cho tới khi `docs/05-fake-data-rules.md` được duyệt.
+Giai đoạn 1: POC, xây từng lát cắt theo `docs/decisions/006`. `docs/05-fake-data-rules.md` đã duyệt. Generator dữ liệu giả nằm ở `simulator/` (đóng vai PSP và acquirer, chỉ ghi vào Postgres OLTP và `.data/`); nền tảng dữ liệu sẽ nằm ở `platform/`. Hai bên không import lẫn nhau.
 
 ## Quy ước tài liệu
 
@@ -20,6 +20,14 @@ Giai đoạn 0: viết tài liệu nghiệp vụ (`docs/01`–`05`). **Chưa vi�
 
 - Comment trong code, docstring, tên biến/hàm viết bằng **tiếng Anh**. Tài liệu trong `docs/` vẫn viết tiếng Việt.
 - Commit message **không** thêm dòng `Co-Authored-By` (hay bất kỳ dòng attribution nào cho AI). PR description cũng không thêm dòng "Generated with …".
+
+## Phối hợp nhiều agent
+
+- Remote: **không đụng `origin`** (repo của khách, push đã bị khoá). Chỉ push lên `customer`.
+- Không commit hay push khi chưa được yêu cầu.
+- Mỗi tác vụ có thay đổi code dùng branch/worktree riêng. Trước khi sửa, xem `git status`; không ghi đè thay đổi có sẵn.
+- Không reset, clean, stash, `push --force` hay xoá worktree/branch khi chưa được yêu cầu.
+- Khi bàn giao, ghi rõ file đã đổi, test đã chạy và phần còn blocked (trong PR hoặc plan ở `docs/superpowers/plans/`). Không giả định agent khác đọc được lịch sử hội thoại.
 
 ## Quy ước dữ liệu
 
