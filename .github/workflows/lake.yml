@@ -1,0 +1,86 @@
+name: lake
+
+# Offline checks of the bronze lake slice (Iceberg sink template, dbt project, Dagster code).
+# Integration tests need Kafka/Connect, RustFS, Lakekeeper and Trino (~12 minutes), so they stay
+# manual: see pipelines/orchestration/dagster/README.md. Alert rules are tested by cdc.yml.
+on:
+  pull_request:
+    paths:
+      - "pipelines/orchestration/dagster/**"
+      - "pipelines/transform/dbt/**"
+      - "pipelines/ingestion/iceberg-sink/**"
+      - "infra/**"
+      - "docker-compose.yml"
+      - ".github/workflows/lake.yml"
+  push:
+    branches: [main]
+    paths:
+      - "pipelines/orchestration/dagster/**"
+      - "pipelines/transform/dbt/**"
+      - "pipelines/ingestion/iceberg-sink/**"
+      - "infra/**"
+      - "docker-compose.yml"
+      - ".github/workflows/lake.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lake-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.11.22"
+          enable-cache: true
+          cache-dependency-glob: pipelines/orchestration/dagster/uv.lock
+      - run: uv sync --locked --only-group lint --project pipelines/orchestration/dagster
+      - run: uv run --no-sync --project pipelines/orchestration/dagster ruff check --output-format github pipelines/orchestration/dagster
+      - run: uv run --no-sync --project pipelines/orchestration/dagster ruff format --check --diff pipelines/orchestration/dagster
+
+  # Paths in the tests are repo-relative (render.sh, dbt project, compose file), so run from the root.
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.11.22"
+          enable-cache: true
+          cache-dependency-glob: pipelines/orchestration/dagster/uv.lock
+      - run: uv sync --locked --project pipelines/orchestration/dagster
+      - run: uv run --no-sync --project pipelines/orchestration/dagster pytest pipelines/orchestration/dagster/tests/unit -q
+
+  # dbt parse renders the profile but opens no connection; port 1 makes any connection attempt fail
+  # loudly instead of reaching a real Trino.
+  dbt-parse:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
+      TOHAKU_TRINO_PORT: "1"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.11.22"
+          enable-cache: true
+          cache-dependency-glob: pipelines/orchestration/dagster/uv.lock
+      - run: uv sync --locked --project pipelines/orchestration/dagster
+      - name: Example profile
+        run: |
+          mkdir -p "$RUNNER_TEMP/dbt-profiles"
+          cp pipelines/transform/dbt/profiles.yml.example "$RUNNER_TEMP/dbt-profiles/profiles.yml"
+      - name: dbt parse
+        run: >
+          uv run --no-sync --project pipelines/orchestration/dagster
+          dbt parse --project-dir pipelines/transform/dbt
+          --profiles-dir "$RUNNER_TEMP/dbt-profiles"
+          --target-path "$RUNNER_TEMP/dbt-target" --no-partial-parse

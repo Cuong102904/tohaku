@@ -2,6 +2,8 @@
 
 Image `tohaku-cdc-connect:4.1.1-3.3.2-iceberg1.9.2`: Kafka 4.1.1, Debezium Postgres 3.3.2, Apicurio converter 3.3.3 và Iceberg sink 1.9.2 (một worker, hai loại connector).
 
+JMX agent (`:9404`) dùng `jmx.yml`, được **copy vào image**: sửa file này phải build lại (`docker compose build connect`) rồi tạo lại `connect` kèm overlay bên dưới. Ngoài metric Debezium và JVM, file xuất metric sink task (`tohaku_sink_*`, `tohaku_connect_task_record_errors_total`); ý nghĩa và giới hạn xem `pipelines/ingestion/iceberg-sink/README.md` mục Monitoring.
+
 ## Overlay compose
 
 | File | Dùng khi | Mount vào `connect` |

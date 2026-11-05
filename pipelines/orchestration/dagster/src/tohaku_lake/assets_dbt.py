@@ -127,7 +127,13 @@ bronze_dbt_job = define_asset_job(
 # private).
 RANGE_START_TAG = "dagster/asset_partition_range_start"
 RANGE_END_TAG = "dagster/asset_partition_range_end"
-_IN_FLIGHT = (DagsterRunStatus.QUEUED, DagsterRunStatus.STARTING, DagsterRunStatus.STARTED)
+# CANCELING counts as in flight: dbt may still be writing until the run's process stops.
+_IN_FLIGHT = (
+    DagsterRunStatus.QUEUED,
+    DagsterRunStatus.STARTING,
+    DagsterRunStatus.STARTED,
+    DagsterRunStatus.CANCELING,
+)
 
 
 def schedule_partition_keys(now: datetime) -> tuple[str, str]:

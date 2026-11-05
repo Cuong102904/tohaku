@@ -57,3 +57,17 @@ Tên namespace chỉ nhận `[a-z0-9_]`. Script chạy trong image `curlimages/c
 `lakekeeper` và `lakekeeper-db` là một instance duy nhất: catalog chết thì sink và Trino không ghi/đọc được bảng
 (dữ liệu trên RustFS vẫn còn). Mất `lakekeeper-db-data` là mất con trỏ metadata của mọi bảng. Backup Postgres này
 thuộc giai đoạn production.
+
+**Việc còn lại (chưa có script):** backup `lakekeeper-db` hằng ngày bằng `pg_dump`, theo cùng mẫu
+`pipelines/ingestion/debezium/scripts/registry-backup.sh` của `registry-db` (file mode 600 trong `.data/`, gitignored):
+
+```bash
+docker compose exec -T lakekeeper-db pg_dump -U lakekeeper -d lakekeeper --clean --if-exists --no-owner > <file>.sql
+```
+
+Bản dump chỉ dùng được cùng `LAKEKEEPER__PG_ENCRYPTION_KEY` lúc dump (credential warehouse được mã hoá bằng key đó).
+Khôi phục chưa được thử: catalog sau khôi phục không biết các commit sau thời điểm dump, và metadata cũ mà nó trỏ
+tới có thể đã bị xoá (`delete-after-commit`, `previous-versions-max=20`), nên cần thử trước khi coi đây là phương án.
+
+Monitoring: Prometheus scrape `lakekeeper:9000/metrics` (cổng metrics riêng của Lakekeeper, không publish ra host);
+alert `LakekeeperDown` khi target down 2 phút.

@@ -311,6 +311,109 @@ tests:
         alertname: CdcConnectorStalledWhileRunning
         exp_alerts: []
 
+  # Lake: sink task FAILED fires after 5 minutes; the connector member stays RUNNING and silent.
+  - interval: 1m
+    input_series:
+      - series: 'tohaku_lake_sink_state{job="connect-status-lake",connector="tohaku-iceberg-cdc",task="0",state="RUNNING"}'
+        values: '0x10'
+      - series: 'tohaku_lake_sink_state{job="connect-status-lake",connector="tohaku-iceberg-cdc",task="0",state="FAILED"}'
+        values: '1x10'
+      - series: 'tohaku_lake_sink_state{job="connect-status-lake",connector="tohaku-iceberg-cdc",task="connector",state="RUNNING"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: LakeSinkTaskNotRunning
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: LakeSinkTaskNotRunning
+        exp_alerts:
+          - exp_labels: {connector: tohaku-iceberg-cdc, task: '0', severity: critical, reason: not_running}
+            exp_annotations:
+              summary: 'Sink tohaku-iceberg-cdc (0) không RUNNING trong 5 phút'
+              runbook: 'Chạy pipelines/ingestion/iceberg-sink/scripts/status.sh; xem README iceberg-sink mục vận hành'
+
+  # Lake: sink not registered (status read fails) is not silent.
+  - interval: 1m
+    input_series:
+      - series: 'tohaku_lake_sink_status_scrape_success{job="connect-status-lake"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: LakeSinkTaskNotRunning
+        exp_alerts:
+          - exp_labels: {job: connect-status-lake, severity: critical, reason: status_unavailable}
+            exp_annotations:
+              summary: 'Không đọc được trạng thái sink Iceberg qua Connect REST trong 5 phút'
+              runbook: 'Sink chưa đăng ký (register.sh) hoặc Connect không trả lời; xem README iceberg-sink'
+
+  # Lake: unread records (lag > 0 from 1m) and a flat read counter fire 20 minutes later.
+  - interval: 1m
+    input_series:
+      - series: 'tohaku_sink_records_lag{connector="tohaku-iceberg-cdc",task="0",topic="tohaku.oltp.public.payment_attempt",partition="0"}'
+        values: '0+10x40'
+      - series: 'tohaku_sink_records_read_total{connector="tohaku-iceberg-cdc",task="0"}'
+        values: '500x40'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LakeSinkNoCommit
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: LakeSinkNoCommit
+        exp_alerts:
+          - exp_labels: {connector: tohaku-iceberg-cdc, severity: critical}
+            exp_annotations:
+              summary: 'Sink tohaku-iceberg-cdc còn 250 bản ghi chưa đọc và không đọc gì trong 20 phút'
+              runbook: 'Xem log Connect, RustFS và Lakekeeper; Dagster check sink_lag đo lag theo offset đã commit'
+
+  # Lake: a sink that keeps reading never fires, whatever its lag.
+  - interval: 1m
+    input_series:
+      - series: 'tohaku_sink_records_lag{connector="tohaku-iceberg-cdc",task="0",topic="tohaku.oltp.public.payment_attempt",partition="0"}'
+        values: '100x40'
+      - series: 'tohaku_sink_records_read_total{connector="tohaku-iceberg-cdc",task="0"}'
+        values: '0+50x40'
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: LakeSinkNoCommit
+        exp_alerts: []
+
+  # Lake: idle sink (no lag, no reads) never fires.
+  - interval: 1m
+    input_series:
+      - series: 'tohaku_sink_records_lag{connector="tohaku-iceberg-cdc",task="0",topic="tohaku.oltp.public.payment_attempt",partition="0"}'
+        values: '0x40'
+      - series: 'tohaku_sink_records_read_total{connector="tohaku-iceberg-cdc",task="0"}'
+        values: '7x40'
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: LakeSinkNoCommit
+        exp_alerts: []
+
+  - interval: 15s
+    input_series:
+      - series: 'up{job="lakekeeper"}'
+        values: '0x12'
+      - series: 'up{job="trino"}'
+        values: '0x12'
+    alert_rule_test:
+      - eval_time: 90s
+        alertname: LakekeeperDown
+        exp_alerts: []
+      - eval_time: 150s
+        alertname: LakekeeperDown
+        exp_alerts:
+          - exp_labels: {job: lakekeeper, severity: critical}
+            exp_annotations:
+              summary: 'Lakekeeper (catalog Iceberg) không scrape được trong 2 phút'
+              runbook: 'Sink không commit được khi catalog ngừng; xem infra/services/lakekeeper/README.md'
+      - eval_time: 150s
+        alertname: TrinoDown
+        exp_alerts:
+          - exp_labels: {job: trino, severity: critical}
+            exp_annotations:
+              summary: 'Trino không scrape được trong 2 phút'
+              runbook: 'dbt và job bảo trì Dagster không chạy được; xem infra/services/trino/README.md'
+
   # A backup that lacks newer schema ids is stale only after 24 hours; a covered backup never fires.
   # Samples stay under the 5 minute lookback, so the series does not go stale between them.
   - interval: 4m

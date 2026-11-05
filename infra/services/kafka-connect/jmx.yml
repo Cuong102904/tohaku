@@ -43,6 +43,34 @@ rules:
     name: tohaku_cdc_queue_remaining
     type: GAUGE
     labels: {server: "$1", connector: "tohaku-payments-cdc"}
+  # Sink tasks (Iceberg sink). The Iceberg sink 1.9.2 registers no MBean of its own, so these are
+  # Connect framework and consumer metrics. records-lag is the fetch lag of the task's consumer
+  # (end offset minus fetch position), not the lag of the committed group offsets: data read but
+  # not yet committed to Iceberg does not show here (Dagster check `sink_lag` covers that).
+  - pattern: 'kafka.connect<type=sink-task-metrics, connector=(.+), task=(.+)><>sink-record-read-total'
+    name: tohaku_sink_records_read_total
+    type: COUNTER
+    labels: {connector: "$1", task: "$2"}
+  - pattern: 'kafka.connect<type=sink-task-metrics, connector=(.+), task=(.+)><>sink-record-send-total'
+    name: tohaku_sink_records_sent_total
+    type: COUNTER
+    labels: {connector: "$1", task: "$2"}
+  - pattern: 'kafka.connect<type=sink-task-metrics, connector=(.+), task=(.+)><>partition-count'
+    name: tohaku_sink_partitions
+    type: GAUGE
+    labels: {connector: "$1", task: "$2"}
+  - pattern: 'kafka.connect<type=task-error-metrics, connector=(.+), task=(.+)><>total-record-errors'
+    name: tohaku_connect_task_record_errors_total
+    type: COUNTER
+    labels: {connector: "$1", task: "$2"}
+  # Sink task consumers are named connector-consumer-<connector>-<task>. Kafka registers each
+  # per-topic fetch metric twice, the second time with '.' replaced by '_' (legacy name); the topic
+  # group requires a dot so only the real topic name is kept (CDC topics are <prefix>.<schema>.<table>).
+  # The matched text is `...><>attribute: value`, so the trailing ':' keeps records-lag-avg/-max out.
+  - pattern: 'kafka.consumer<type=consumer-fetch-manager-metrics, client-id=connector-consumer-(.+)-(\d+), topic=([^,]*\.[^,]*), partition=([^>]+)><>records-lag:'
+    name: tohaku_sink_records_lag
+    type: GAUGE
+    labels: {connector: "$1", task: "$2", topic: "$3", partition: "$4"}
   - pattern: 'java.lang<type=Memory><HeapMemoryUsage>used'
     name: tohaku_jvm_heap_used_bytes
     type: GAUGE

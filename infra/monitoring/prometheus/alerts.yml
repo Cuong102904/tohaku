@@ -125,3 +125,58 @@ groups:
         annotations:
           summary: 'Connector {{ $labels.connector }} RUNNING nhưng không có event nào trong 2 phút'
           runbook: 'Heartbeat luôn tạo event; nếu counter đứng thì kiểm tra registry (treo?) và Kafka'
+
+  # Lake slice (bronze Iceberg), spec 2026-11-06-bronze-iceberg-ingest section 5.
+  - name: tohaku-lake
+    rules:
+      # From the second connect-status exporter (job connect-status-lake, series renamed in
+      # prometheus.yml). Covers FAILED/PAUSED/UNASSIGNED tasks and a STOPPED connector (replay.sh
+      # stops it for seconds only).
+      - alert: LakeSinkTaskNotRunning
+        expr: max by (connector, task) (tohaku_lake_sink_state{state="RUNNING"}) == 0
+        for: 5m
+        labels: {severity: critical, reason: not_running}
+        annotations:
+          summary: 'Sink {{ $labels.connector }} ({{ $labels.task }}) không RUNNING trong 5 phút'
+          runbook: 'Chạy pipelines/ingestion/iceberg-sink/scripts/status.sh; xem README iceberg-sink mục vận hành'
+
+      # Not registered (REST 404) or Connect not answering: no state series exist, so the rule
+      # above would stay silent.
+      - alert: LakeSinkTaskNotRunning
+        expr: tohaku_lake_sink_status_scrape_success == 0
+        for: 5m
+        labels: {severity: critical, reason: status_unavailable}
+        annotations:
+          summary: 'Không đọc được trạng thái sink Iceberg qua Connect REST trong 5 phút'
+          runbook: 'Sink chưa đăng ký (register.sh) hoặc Connect không trả lời; xem README iceberg-sink'
+
+      # The Iceberg sink 1.9.2 exposes no commit metric over JMX, and no exporter here scrapes the
+      # committed offsets of group connect-tohaku-iceberg-cdc. Proxy: the task's consumer has
+      # unread records but reads nothing for 20 minutes. A sink that reads but cannot commit
+      # (catalog down) is NOT seen here: LakekeeperDown and the Dagster check sink_lag cover it.
+      - alert: LakeSinkNoCommit
+        expr: |
+          sum by (connector) (tohaku_sink_records_lag{connector="tohaku-iceberg-cdc"}) > 0
+            and on(connector)
+          sum by (connector) (increase(tohaku_sink_records_read_total{connector="tohaku-iceberg-cdc"}[5m])) == 0
+        for: 20m
+        labels: {severity: critical}
+        annotations:
+          summary: 'Sink {{ $labels.connector }} còn {{ $value }} bản ghi chưa đọc và không đọc gì trong 20 phút'
+          runbook: 'Xem log Connect, RustFS và Lakekeeper; Dagster check sink_lag đo lag theo offset đã commit'
+
+      - alert: LakekeeperDown
+        expr: up{job="lakekeeper"} == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: 'Lakekeeper (catalog Iceberg) không scrape được trong 2 phút'
+          runbook: 'Sink không commit được khi catalog ngừng; xem infra/services/lakekeeper/README.md'
+
+      - alert: TrinoDown
+        expr: up{job="trino"} == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: 'Trino không scrape được trong 2 phút'
+          runbook: 'dbt và job bảo trì Dagster không chạy được; xem infra/services/trino/README.md'

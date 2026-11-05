@@ -1,0 +1,242 @@
+{
+  "uid": "tohaku-lake",
+  "title": "Tohaku Lake (bronze)",
+  "editable": false,
+  "schemaVersion": 41,
+  "version": 1,
+  "refresh": "15s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "tags": [
+    "lake"
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Iceberg sink state",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 7
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          },
+          "expr": "max by (task, state) (tohaku_lake_sink_state == 1)",
+          "legendFormat": "{{task}} {{state}}",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          },
+          "expr": "tohaku_lake_sink_status_scrape_success",
+          "legendFormat": "status read ok",
+          "refId": "B"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "textMode": "value_and_name"
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Lake scrape targets up",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 7
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          },
+          "expr": "up{job=~\"connect|connect-status-lake|lakekeeper|trino\"}",
+          "legendFormat": "{{job}}",
+          "refId": "A"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "textMode": "value_and_name"
+      }
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Sink consumer lag (records, fetch position)",
+      "description": "records-lag of the sink task consumer. Not the committed group lag: rows read but not yet committed to Iceberg are not counted (Dagster check sink_lag measures that).",
+      "gridPos": {
+        "x": 0,
+        "y": 7,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          },
+          "expr": "tohaku_sink_records_lag{connector=\"tohaku-iceberg-cdc\"}",
+          "legendFormat": "{{topic}} p{{partition}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Sink records read / sent to put() per second",
+      "gridPos": {
+        "x": 12,
+        "y": 7,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          },
+          "expr": "rate(tohaku_sink_records_read_total{connector=\"tohaku-iceberg-cdc\"}[1m])",
+          "legendFormat": "read task {{task}}",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          },
+          "expr": "rate(tohaku_sink_records_sent_total{connector=\"tohaku-iceberg-cdc\"}[1m])",
+          "legendFormat": "sent task {{task}}",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Sink record errors",
+      "gridPos": {
+        "x": 0,
+        "y": 15,
+        "w": 12,
+        "h": 7
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          },
+          "expr": "increase(tohaku_connect_task_record_errors_total{connector=\"tohaku-iceberg-cdc\"}[5m])",
+          "legendFormat": "task {{task}}",
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Trino queries",
+      "gridPos": {
+        "x": 12,
+        "y": 15,
+        "w": 12,
+        "h": 7
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          },
+          "expr": "trino_execution_name_QueryManager_RunningQueries",
+          "legendFormat": "running",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          },
+          "expr": "trino_execution_name_QueryManager_QueuedQueries",
+          "legendFormat": "queued",
+          "refId": "B"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "alertlist",
+      "title": "Lake alerts",
+      "gridPos": {
+        "x": 0,
+        "y": 22,
+        "w": 24,
+        "h": 7
+      },
+      "description": "Rule tohaku-lake từ Prometheus; chưa route email/chat.",
+      "options": {
+        "alertInstanceLabelFilter": "",
+        "groupMode": "default",
+        "maxItems": 20,
+        "sortOrder": 1,
+        "stateFilter": {
+          "firing": true,
+          "pending": true,
+          "normal": false
+        },
+        "viewMode": "list",
+        "datasource": "tohaku-prometheus"
+      }
+    }
+  ]
+}

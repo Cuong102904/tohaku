@@ -92,6 +92,16 @@ services:
     volumes:
       - ${TOHAKU_BACKUP_DIR:-./.data/cdc/registry-backup}:/registry-backup:ro
     mem_limit: 256m
+  # Same exporter bound to the Iceberg sink (lake slice); one exporter reads one connector.
+  # No registry URL: registry metrics come from the exporter above only.
+  connect-status-exporter-lake:
+    image: tohaku-cdc-tools:0.1.0
+    profiles: [monitoring]
+    command: ["metrics", "--port", "9405"]
+    environment:
+      TOHAKU_CONNECT_URL: http://connect:8083
+      TOHAKU_CONNECTOR_NAME: ${TOHAKU_SINK_CONNECTOR:-tohaku-iceberg-cdc}
+    mem_limit: 128m
   prometheus:
     image: prom/prometheus:v3.5.0
     profiles: [monitoring]

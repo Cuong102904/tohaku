@@ -76,7 +76,13 @@ def test_schedule_requests_one_ranged_run_when_idle():
     assert request.tags[RANGE_START_TAG] == "2026-11-05"
     assert request.tags[RANGE_END_TAG] == "2026-11-06"
     assert instance.filters.job_name == "bronze_dbt_job"
-    assert {s.value for s in instance.filters.statuses} == {"QUEUED", "STARTING", "STARTED"}
+    # CANCELING: the run may still be writing until its process stops.
+    assert {s.value for s in instance.filters.statuses} == {
+        "QUEUED",
+        "STARTING",
+        "STARTED",
+        "CANCELING",
+    }
 
 
 def test_schedule_skips_while_a_run_is_in_flight():

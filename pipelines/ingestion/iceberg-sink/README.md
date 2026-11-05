@@ -4,6 +4,12 @@
 
 Đưa envelope CDC của Debezium từ Kafka vào bảng Iceberg `bronze.cdc_<bảng>_raw` (append-only, nguyên văn) bằng **Apache Iceberg Kafka Connect sink 1.9.2**, chạy chung cụm Connect với Debezium. Bảng sạch `bronze.cdc_<bảng>` do dbt dựng từ `_raw` (xem spec `docs/superpowers/specs/2026-11-06-bronze-iceberg-ingest-design.md`, mục 4 và 5). Module này chỉ chứa cấu hình connector và script vòng đời; không có `pyproject.toml`, test nằm trong `pipelines/orchestration/dagster/tests/`.
 
+## Phụ thuộc
+
+- Kafka + Connect + Apicurio của stack lõi (`docker-compose.yml`), image Connect có plugin sink (`infra/services/kafka-connect/`), overlay `lake.compose.yml` để mount secret.
+- Profile `lake`: RustFS (dữ liệu), Lakekeeper (catalog, warehouse `tohaku`, namespace `bronze`). Sink **không** cần Trino.
+- Script cần `bash`, `curl`, `python3`, `docker compose` trên host.
+
 ## Đầu vào và đầu ra
 
 - Vào: hai topic bảng `tohaku.oltp.public.payment_intent`, `tohaku.oltp.public.payment_attempt` (Avro, Apicurio, `as-confluent`). Heartbeat, `transaction` và topic nội bộ **không** nằm trong `topics`.
@@ -30,16 +36,41 @@ bash pipelines/ingestion/iceberg-sink/scripts/status.sh tohaku-iceberg-cdc
 - `scripts/replay.sh <connector> <topic> <partition> <offset>`: runbook nạp lại từ Kafka (dừng connector, `PATCH /connectors/<c>/offsets`, resume). Xem `pipelines/orchestration/dagster/README.md` mục Runbook; kiểm ở IC-14.
 - Control topic `tohaku-iceberg-control` do `infra/services/kafka/init-topics.sh` tạo (broker tắt auto-create), policy `delete`. Đổi script này phải build lại image Kafka (`docker compose build kafka`) rồi chạy lại `kafka-init`.
 
-Test (cần stack chạy):
+Test (chạy từ gốc repo):
 
 ```bash
-uv run --project pipelines/orchestration/dagster pytest tests/unit -q          # không cần stack
-uv run --project pipelines/orchestration/dagster pytest tests/integration/test_sink.py -v   # ~8 phút, commit 60 s mỗi test
+uv run --project pipelines/orchestration/dagster pytest pipelines/orchestration/dagster/tests/unit -q   # không cần stack; CI chạy (.github/workflows/lake.yml)
+uv run --project pipelines/orchestration/dagster pytest pipelines/orchestration/dagster/tests/integration/test_sink.py -v   # cần stack, ~7 phút, commit 60 s mỗi test
 ```
+
+## Monitoring
+
+Bật cùng profile `monitoring` (`docker compose -f docker-compose.yml -f infra/services/kafka-connect/lake.compose.yml --profile monitoring --profile lake up -d`). Dashboard Grafana **Tohaku Lake (bronze)** (`infra/monitoring/grafana/dashboards/lake.json`).
+
+| Nguồn | Metric | Ghi chú |
+|---|---|---|
+| `connect-status-exporter-lake` (job `connect-status-lake`) | `tohaku_lake_sink_state{connector,task,state}`, `tohaku_lake_sink_status_scrape_success` | Cùng exporter REST với Debezium, chạy một instance riêng cho `tohaku-iceberg-cdc` (một exporter chỉ đọc một connector). Prometheus đổi tên series để rule và dashboard CDC không lẫn connector sink. |
+| JMX Connect (`:9404`, `infra/services/kafka-connect/jmx.yml`) | `tohaku_sink_records_lag{topic,partition}`, `tohaku_sink_records_read_total`, `tohaku_sink_records_sent_total`, `tohaku_sink_partitions`, `tohaku_connect_task_record_errors_total` | Metric framework Connect và consumer. Sink Iceberg 1.9.2 **không** đăng ký MBean riêng nào (đã liệt kê toàn bộ MBean của worker), nên không có metric "commit Iceberg". |
+
+| Alert | Điều kiện |
+|---|---|
+| `LakeSinkTaskNotRunning` | connector hoặc task không `RUNNING` 5 phút (`reason=not_running`), hoặc không đọc được trạng thái qua REST 5 phút, ví dụ sink chưa đăng ký (`reason=status_unavailable`) |
+| `LakeSinkNoCommit` | lag fetch của consumer sink > 0 và không đọc record nào trong 20 phút |
+| `LakekeeperDown`, `TrinoDown` | target scrape `lakekeeper:9000/metrics`, `trino:8080/metrics` down 2 phút |
+
+**Giới hạn của `LakeSinkNoCommit`:** `records-lag` là khoảng cách giữa end offset và vị trí fetch của consumer, không phải offset đã commit của group `connect-tohaku-iceberg-cdc`. Sink vẫn đọc nhưng không commit được (ví dụ Lakekeeper ngừng) thì lag fetch vẫn 0 và alert này im; trường hợp đó do `LakekeeperDown` và asset check Dagster `sink_lag` (đọc offset đã commit qua admin API) bắt. Chưa có exporter nào scrape lag theo offset đã commit của group.
+
+## Vận hành
+
+- **Xem trạng thái:** `scripts/status.sh tohaku-iceberg-cdc` (state, trace lỗi đầu tiên, lag của group theo offset đã commit).
+- **Task `FAILED`:** sửa nguyên nhân (trace trong `status.sh`), rồi `curl -X POST "http://127.0.0.1:18083/connectors/tohaku-iceberg-cdc/restart?includeTasks=true&onlyFailed=true"`. Offset chỉ được commit cùng snapshot Iceberg, nên record chưa commit được đọc lại; trùng (nếu có) bị dbt insert-only chặn.
+- **Lakekeeper hoặc RustFS ngừng:** sink không commit được; Kafka giữ record (retention 7 ngày). Khi dịch vụ quay lại, kiểm `status.sh`; task `FAILED` thì restart như trên. Đã kiểm: restart Lakekeeper ngắn (IC-12), sink vẫn `RUNNING` và commit tiếp. **Chưa kiểm** ngừng dài hay RustFS ngừng; không suy diễn thời gian retry của sink.
+- **Nạp lại từ Kafka:** `scripts/replay.sh`, runbook ở `pipelines/orchestration/dagster/README.md`.
+- **Điểm lỗi duy nhất:** một Lakekeeper (+ một `lakekeeper-db`) và một RustFS, không HA. Mất volume `lakekeeper-db-data` là mất catalog (con trỏ metadata của mọi bảng) dù file còn trên RustFS; mất `rustfs-data` là mất dữ liệu, chỉ dựng lại được phần Kafka còn giữ (7 ngày). Backup `lakekeeper-db` theo `infra/services/lakekeeper/README.md` (chưa có script).
 
 ## Trạng thái và phát hiện
 
-- Đã chạy xanh: IC-01 (kiểu và partition), IC-02 (Trino đọc file), IC-03 (chỉ topic bảng), IC-05 (tombstone bị bỏ, task vẫn `RUNNING`), IC-15 (`read_committed` loại record của transaction bị abort).
+- Đã chạy xanh: IC-01 (kiểu và partition), IC-02 (Trino đọc file), IC-03 (chỉ topic bảng), IC-05 (tombstone bị bỏ, task vẫn `RUNNING`), IC-13 (không có secret literal), IC-15 (`read_committed` loại record của transaction bị abort). IC-07, IC-09, IC-12, IC-14 chạy trong `test_dagster_lake.py`. Tất cả bằng fixture Avro; **chưa có nguồn Postgres thật** (nghiệm thu CDC với nguồn thật vẫn BLOCKED).
 - **`iceberg.tables.default-partition-by=days(received_at)` được sink nhận** khi auto-create: `$partitions` có `received_at_day`. Không cần `ALTER TABLE` bù trong `register.sh`. `auto-create-props.*` cũng được áp dụng (kiểm qua REST catalog).
 - Image Connect `tohaku-cdc-connect:4.1.1-3.3.2-iceberg1.9.2`; zip sink tải bằng `ADD --checksum` (sha256 trong `infra/services/versions.lock.json`). Debezium vẫn chạy chung worker; chưa có connector nguồn đăng ký trên stack lõi nên sink sản xuất `tohaku-iceberg-cdc` ở trạng thái `RUNNING` nhưng rỗng.
 - `tests/support/sink.py`: `kill_connect_task` SIGKILL cả worker Connect rồi `up -d` và chờ connector chạy lại (crash thật, dùng cho IC-07); `restart_connector` restart mềm qua REST; `restart_connect` restart mềm cả container.

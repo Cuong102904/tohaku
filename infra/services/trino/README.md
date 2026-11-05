@@ -40,3 +40,7 @@ Trino chờ `lakekeeper-init` xong (warehouse và `bronze` đã có) rồi mới
 ## Điểm lỗi duy nhất
 
 Một node, không HA: Trino chết thì dbt và truy vấn dừng, nhưng việc nạp vào Iceberg (sink) không phụ thuộc Trino.
+
+Monitoring: Prometheus scrape `trino:8080/metrics` với header `X-Trino-User` (không có xác thực, thiếu header thì
+401) và chỉ giữ `RunningQueries`/`QueuedQueries` (endpoint có khoảng 8.500 dòng metric); alert `TrinoDown` khi
+target down 2 phút.
