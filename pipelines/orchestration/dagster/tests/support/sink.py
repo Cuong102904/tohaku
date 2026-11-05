@@ -21,6 +21,15 @@ REPO = Path(__file__).resolve().parents[5]
 RENDER = REPO / "pipelines" / "ingestion" / "iceberg-sink" / "scripts" / "render.sh"
 COMMIT_MS = 60000  # test connectors commit every minute; production uses 300000
 _CONNECT_CONTAINER_SERVICE = "connect"
+# The overlay mounts the sink secret; every compose call touching connect must include it.
+_COMPOSE = [
+    "docker",
+    "compose",
+    "-f",
+    "docker-compose.yml",
+    "-f",
+    "infra/services/kafka-connect/lake.compose.yml",
+]
 
 
 class SinkFixture:
@@ -181,8 +190,11 @@ class SinkFixture:
 
     # -- fault injection (used by later slices) -------------------------------------------------
 
-    def kill_connect_task(self, name: str | None = None) -> None:
-        """Stop and restart the connector's task(s) through the Connect REST API."""
+    def restart_connector(self, name: str | None = None) -> None:
+        """Graceful stop and start of the connector and its tasks through the Connect REST API.
+
+        No in-flight commit is interrupted; use ``kill_connect_task`` to test crash recovery.
+        """
         response = httpx.post(
             f"{self._connect}/connectors/{name or self.name}/restart",
             params={"includeTasks": "true", "onlyFailed": "false"},
@@ -190,10 +202,46 @@ class SinkFixture:
         )
         response.raise_for_status()
 
+    def kill_connect_task(self, name: str | None = None, timeout_s: float = 240) -> None:
+        """SIGKILL the whole Connect worker, restart it and wait until ``name`` runs again.
+
+        A real crash: in-flight commits are cut off, uncommitted offsets and control-topic
+        state must be recovered. It kills every connector on the worker, not only ``name``.
+        """
+        name = name or self.name
+        subprocess.run(
+            [*_COMPOSE, "kill", "-s", "SIGKILL", _CONNECT_CONTAINER_SERVICE],
+            cwd=REPO,
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            [*_COMPOSE, "up", "-d", _CONNECT_CONTAINER_SERVICE],
+            cwd=REPO,
+            check=True,
+            capture_output=True,
+        )
+        deadline = time.monotonic() + timeout_s
+        states: list[str] = []
+        while time.monotonic() < deadline:
+            try:
+                response = httpx.get(f"{self._connect}/connectors/{name}/status", timeout=5)
+                if response.status_code == 200:
+                    status = response.json()
+                    states = [status["connector"]["state"]] + [
+                        task["state"] for task in status.get("tasks", [])
+                    ]
+                    if len(states) > 1 and all(s == "RUNNING" for s in states):
+                        return
+            except httpx.HTTPError:
+                pass  # REST not up yet
+            time.sleep(3)
+        raise TimeoutError(f"{name} not RUNNING {timeout_s}s after SIGKILL: {states}")
+
     def restart_connect(self, timeout_s: float = 180) -> None:
         """Restart the whole Connect worker (container) and wait for its REST API."""
         subprocess.run(
-            ["docker", "compose", "restart", _CONNECT_CONTAINER_SERVICE],
+            [*_COMPOSE, "restart", _CONNECT_CONTAINER_SERVICE],
             cwd=REPO,
             check=True,
             capture_output=True,
