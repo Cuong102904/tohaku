@@ -24,6 +24,16 @@ def _partitions(admin: AdminClient, topics: list[str]) -> list[TopicPartition]:
     return partitions
 
 
+def existing_topics(topics: list[str], bootstrap: str | None = None) -> set[str]:
+    """The subset of ``topics`` the broker knows (the lag helpers skip missing topics)."""
+    metadata = _admin(bootstrap).list_topics(timeout=_TIMEOUT_S)
+    return {
+        topic
+        for topic in topics
+        if (described := metadata.topics.get(topic)) is not None and described.error is None
+    }
+
+
 def _offsets(admin: AdminClient, partitions: list[TopicPartition], spec) -> dict:
     if not partitions:
         return {}

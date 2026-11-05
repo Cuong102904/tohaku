@@ -61,7 +61,7 @@ Năm check, mỗi check gắn vào cả hai asset (UI: 5 check, 10 kết quả):
 | `delete_has_payload` | không có dòng `is_deleted` mà cột khoá null |
 | `raw_to_bronze_lag` | `max(received_at)` của `_raw` trừ của `cdc_<bảng>` < 20 phút |
 | `raw_unloaded` | không có dòng `_raw` nào nhận (`received_at`) hơn 1 giờ trước mà `(pk, source_lsn)` chưa có trong `cdc_<bảng>` (anti-join, mọi ngày còn trong `_raw`, không chỉ 3 ngày của lịch). Đỏ thì mô tả ghi số dòng và `received_at` cũ nhất: backfill partition các ngày đó |
-| `sink_lag` | lag của consumer group `connect-<connector>` (admin API, `read_committed`) ≤ 1.000 message mỗi partition, và offset lớn nhất trong `_raw` của mỗi partition ≥ end offset − 1 − 1.000 (so offset, không đếm, vì marker transaction để lại khoảng trống) |
+| `sink_lag` | (0) topic tồn tại khi bảng `_raw` đã có (topic bị xoá thì đỏ, không coi là "không lag"); (1) lag của consumer group `connect-<connector>` (admin API, `read_committed`) ≤ 1.000 message mỗi partition; (2) chỉ khi group còn lag (> 0): offset mới nhất sink đã ghi ≥ end offset − 1 − 1.000 (so offset, không đếm, vì marker transaction để lại khoảng trống). "Offset đã ghi" là max của `_raw._kafka.offset` (3 ngày) và `cdc_<bảng>.kafka_offset` (vĩnh viễn; chỉ dùng khi topic có 1 partition, vì `cdc_` không có cột partition), nên bảng nhàn rỗi mà retention đã làm rỗng `_raw` không bị báo đỏ oan |
 
 Bảng chưa tồn tại thì check đạt kèm ghi chú.
 

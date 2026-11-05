@@ -77,28 +77,60 @@ def raw_offsets_sql(source: str, schema: str = "bronze") -> str:
     )
 
 
+def clean_offset_sql(source: str, schema: str = "bronze") -> str:
+    """Newest Kafka offset loaded into ``cdc_<table>`` (kept forever, unlike ``_raw``)."""
+    _key_columns(source)
+    return f"SELECT max(kafka_offset) FROM {qualified(clean_table(source), schema)}"
+
+
+def newest_consumed(
+    raw_offsets: dict[int, int], clean_offset: int | None, partitions: list[int]
+) -> dict[int, int]:
+    """Newest offset the sink is known to have written, per partition: max over ``_raw`` (3 days)
+    and ``cdc_`` (forever), so an idle table whose ``_raw`` was emptied by retention still has
+    one. ``cdc_`` has no partition column, so its offset only counts for a single-partition
+    topic (the fixed topology, infra/services/kafka/init-topics.sh)."""
+    consumed = dict(raw_offsets)
+    if clean_offset is not None and len(partitions) == 1:
+        partition = partitions[0]
+        consumed[partition] = max(consumed.get(partition, -1), clean_offset)
+    return consumed
+
+
 def sink_lag_violations(
     lag: dict[tuple[str, int], int],
     ends: dict[tuple[str, int], int],
-    raw_offsets: dict[int, int],
+    consumed: dict[int, int],
     threshold: int = SINK_LAG_THRESHOLD,
+    *,
+    topic: str | None = None,
+    topic_exists: bool = True,
+    raw_exists: bool = False,
 ) -> list[str]:
-    """Both rules of ``sink_lag``: the group's lag, and how far ``_raw`` is behind the end.
+    """The rules of ``sink_lag``.
 
-    The second rule compares offsets, not counts: transaction markers leave gaps in offsets.
+    0. The topic is gone while its ``_raw`` table exists: the sink has nothing to read, which
+       must not look like "no lag".
+    1. The group's committed lag is above ``threshold``.
+    2. Only while the group still lags: the newest offset written (``consumed``, see
+       ``newest_consumed``) is more than ``threshold`` behind the end. Compares offsets, not
+       counts: transaction markers leave gaps in offsets. Skipped at lag 0, where the group has
+       committed everything (an idle table after ``_raw`` retention).
     """
+    if not topic_exists:
+        return [f"{topic}: topic does not exist but its _raw table does"] if raw_exists else []
     violations = []
-    for (topic, partition), end in sorted(ends.items()):
-        name = f"{topic}[{partition}]"
-        group_lag = lag.get((topic, partition), 0)
+    for (name_topic, partition), end in sorted(ends.items()):
+        name = f"{name_topic}[{partition}]"
+        group_lag = lag.get((name_topic, partition), 0)
         if group_lag > threshold:
             violations.append(f"{name}: consumer lag {group_lag} > {threshold}")
-        if end == 0:
-            continue  # empty partition
-        newest = raw_offsets.get(partition, -1)
+        if group_lag == 0 or end == 0:
+            continue  # all committed, or an empty partition
+        newest = consumed.get(partition, -1)
         if newest < end - 1 - threshold:
             violations.append(
-                f"{name}: newest offset in _raw {newest} < end {end} - 1 - {threshold}"
+                f"{name}: newest offset written {newest} < end {end} - 1 - {threshold}"
             )
     return violations
 
@@ -251,19 +283,32 @@ def raw_unloaded(
 
 
 @multi_asset_check(
-    specs=_specs("sink_lag", "sink consumer lag and _raw offsets within 1000 messages of the end"),
+    specs=_specs(
+        "sink_lag",
+        "topic present; sink consumer lag, and newest offset written while lagging, within 1000 "
+        "messages of the end",
+    ),
 )
 def sink_lag(context: AssetCheckExecutionContext, lake: LakeResource) -> Iterator[AssetCheckResult]:
     existing = _existing(lake)
     for source in SOURCE_TABLES:
         topic = lake.topic(source)
+        raw_exists = raw_table(source) in existing
+        topic_exists = topic in kafka_admin.existing_topics([topic], lake.kafka_bootstrap)
         lag = kafka_admin.consumer_lag(lake.sink_group, [topic], lake.kafka_bootstrap)
         ends = kafka_admin.end_offsets([topic], lake.kafka_bootstrap)
         raw_offsets: dict[int, int] = {}
-        if raw_table(source) in existing:
+        if raw_exists:
             rows = trino.query(raw_offsets_sql(source, lake.schema_name), lake.trino_url)
             raw_offsets = {int(partition): int(offset) for partition, offset in rows}
-        violations = sink_lag_violations(lag, ends, raw_offsets)
+        clean_offset = None
+        if clean_table(source) in existing:
+            value = trino.query(clean_offset_sql(source, lake.schema_name), lake.trino_url)[0][0]
+            clean_offset = None if value is None else int(value)
+        consumed = newest_consumed(raw_offsets, clean_offset, [p for _, p in ends])
+        violations = sink_lag_violations(
+            lag, ends, consumed, topic=topic, topic_exists=topic_exists, raw_exists=raw_exists
+        )
         yield AssetCheckResult(
             asset_key=_asset(source),
             check_name="sink_lag",
@@ -272,9 +317,11 @@ def sink_lag(context: AssetCheckExecutionContext, lake: LakeResource) -> Iterato
             metadata={
                 "group": lake.sink_group,
                 "topic": topic,
+                "topic_exists": topic_exists,
                 "consumer_lag": sum(lag.values()),
                 "end_offsets": str({p: e for (_, p), e in ends.items()}),
                 "raw_max_offsets": str(raw_offsets),
+                "clean_max_offset": "none" if clean_offset is None else clean_offset,
                 "violations": "; ".join(violations) or "none",
             },
         )
