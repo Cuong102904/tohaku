@@ -79,6 +79,14 @@ Script dừng connector (`PUT /connectors/<c>/stop`), chờ `STOPPED`, `PATCH /c
 
 ### Test tích hợp (`tests/integration/test_dagster_lake.py`, ~12 phút)
 
+> **Cảnh báo: chạy trên stack dùng chung, có test gây gián đoạn.** Test dùng namespace, topic và connector riêng theo `run_id`, nhưng chung worker Connect, Lakekeeper, Trino với sink production và Debezium. IC-07 SIGKILL cả worker Connect (mọi connector dừng tới khi worker lên lại), IC-12 restart Lakekeeper (mọi commit Iceberg của sink production lỗi trong lúc đó). Hai test này **bị skip** trừ khi `TOHAKU_ALLOW_DISRUPTIVE_TESTS=1`; helper trong `tests/support/sink.py` cũng tự từ chối. Chỉ bật khi chấp nhận ngắt Connect/Lakekeeper (không có nguồn thật đang chạy, không có demo):
+>
+> ```bash
+> TOHAKU_ALLOW_DISRUPTIVE_TESTS=1 uv run --project pipelines/orchestration/dagster pytest pipelines/orchestration/dagster/tests/integration/test_dagster_lake.py -v
+> ```
+>
+> Sau SIGKILL, worker được bật lại bằng `docker compose ... start connect` (không `up`), nên container không bị tạo lại từ bộ file compose khác (ví dụ thiếu overlay nối network nguồn).
+
 Chạy asset, check và job ngay trong tiến trình (`materialize`, `execute_in_process`), resource trỏ `127.0.0.1` và namespace `test_<run_id>`; không cần container dagster. IC-07 (SIGKILL worker Connect giữa batch 1.000 event, `_raw` = 1.000 offset khác nhau, `cdc_` = 1.000), IC-11 (tự ghi dòng riêng; 10 kết quả check đạt; chèn tay một dòng trùng thì `no_duplicate_key` đỏ; xoá và chạy lại partition thì xanh lại), `test_late_commit_not_dropped` (dòng nhận 2 ngày trước, commit bây giờ: `raw_unloaded` đỏ, run của lịch nạp nó, check xanh lại), IC-09 (3 commit, optimize còn 1 file, expire còn 1 snapshot, số dòng không đổi; ca multipart), IC-12 (restart Lakekeeper), IC-14 (`replay.sh` về offset 0), `test_raw_retention_blocked_when_dbt_stale`. `TOHAKU_EVIDENCE_DIR` giữ transcript replay và danh sách file của ca multipart.
 
 ### Phát hiện khi dựng

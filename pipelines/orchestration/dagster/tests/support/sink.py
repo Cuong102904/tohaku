@@ -15,6 +15,7 @@ import httpx
 from tohaku_lake import trino
 from tohaku_lake.settings import Settings
 
+from . import disruptive
 from .runid import require_run_id
 
 REPO = Path(__file__).resolve().parents[5]
@@ -210,8 +211,12 @@ class SinkFixture:
         """SIGKILL the whole Connect worker, restart it and wait until ``name`` runs again.
 
         A real crash: in-flight commits are cut off, uncommitted offsets and control-topic
-        state must be recovered. It kills every connector on the worker, not only ``name``.
+        state must be recovered. It kills every connector on the worker, not only ``name``
+        (production Debezium and sink included), so it needs ``TOHAKU_ALLOW_DISRUPTIVE_TESTS=1``.
+        The container is started again as it was (``start``, never ``up``): ``up`` could
+        recreate it from a different set of compose files (e.g. without the source overlay).
         """
+        disruptive.require("SIGKILL the shared Connect worker")
         name = name or self.name
         subprocess.run(
             [*_COMPOSE, "kill", "-s", "SIGKILL", _CONNECT_CONTAINER_SERVICE],
@@ -220,7 +225,7 @@ class SinkFixture:
             capture_output=True,
         )
         subprocess.run(
-            [*_COMPOSE, "up", "-d", _CONNECT_CONTAINER_SERVICE],
+            [*_COMPOSE, "start", _CONNECT_CONTAINER_SERVICE],
             cwd=REPO,
             check=True,
             capture_output=True,
@@ -243,7 +248,9 @@ class SinkFixture:
         raise TimeoutError(f"{name} not RUNNING {timeout_s}s after SIGKILL: {states}")
 
     def restart_connect(self, timeout_s: float = 180) -> None:
-        """Restart the whole Connect worker (container) and wait for its REST API."""
+        """Restart the whole Connect worker (container) and wait for its REST API. Disruptive:
+        needs ``TOHAKU_ALLOW_DISRUPTIVE_TESTS=1``."""
+        disruptive.require("restart the shared Connect worker")
         subprocess.run(
             [*_COMPOSE, "restart", _CONNECT_CONTAINER_SERVICE],
             cwd=REPO,
