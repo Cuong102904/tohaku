@@ -25,6 +25,13 @@ default-groups = ["test", "lint"]
 packages = ["src/tohaku_lake"]
 [tool.pytest.ini_options]
 pythonpath = ["tests"]
+# Third-party notices with nothing to act on here: sqlglot (pulled in by dagster-dbt), dagster-dbt
+# calling its own deprecated AssetExecutionContext.op, a regex string inside jinja2.
+filterwarnings = [
+  "ignore:sqlglotrs is deprecated:DeprecationWarning",
+  "ignore:AssetExecutionContext.op is deprecated:DeprecationWarning:dagster_dbt",
+  "ignore:invalid escape sequence:DeprecationWarning:jinja2",
+]
 markers = [
   "runtime: requires Kafka and the schema registry",
   "lake: requires the lake stack (RustFS, Lakekeeper, Trino)",

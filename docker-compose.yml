@@ -230,7 +230,37 @@ services:
       timeout: 5s
       retries: 18
       start_period: 30s
+  # Dagster (dbt bronze assets, Iceberg maintenance, asset checks). No secret is mounted: Trino
+  # has no authentication and Kafka needs none. The dbt project is mounted read-write because dbt
+  # writes its manifest and run artefacts under target/ (gitignored); the container runs as the
+  # repo owner so those files stay editable.
+  dagster:
+    image: tohaku-lake-dagster:0.1.0
+    profiles: [lake]
+    build:
+      context: .
+      dockerfile: pipelines/orchestration/dagster/Dockerfile
+    user: "${TOHAKU_SECRET_UID:-1000}"
+    depends_on:
+      trino: {condition: service_healthy}
+    environment:
+      TOHAKU_TRINO_URL: http://trino:8080
+      TOHAKU_TRINO_HOST: trino
+      TOHAKU_TRINO_PORT: "8080"
+      TOHAKU_KAFKA_BOOTSTRAP: kafka:9092
+      TOHAKU_REGISTRY_URL: http://registry:8080
+      TOHAKU_CONNECT_URL: http://connect:8083
+      TOHAKU_LAKEKEEPER_URL: http://lakekeeper:8181
+      TOHAKU_SINK_CONNECTOR: ${TOHAKU_SINK_CONNECTOR:-tohaku-iceberg-cdc}
+      TOHAKU_DAGSTER_SCHEDULES: ${TOHAKU_DAGSTER_SCHEDULES:-stopped}
+      DBT_LOG_PATH: /opt/dagster/home/dbt-logs
+    volumes:
+      - ./pipelines/transform/dbt:/opt/tohaku/dbt
+      - dagster-home:/opt/dagster/home
+    ports: ["127.0.0.1:${TOHAKU_DAGSTER_PORT:-13000}:3000"]
+    mem_limit: 2g
 volumes:
+  dagster-home:
   rustfs-data:
   lakekeeper-db-data:
   kafka-data:

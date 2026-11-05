@@ -38,10 +38,14 @@ class SinkFixture:
         run_id: str,
         settings: Settings | None = None,
         commit_ms: int = COMMIT_MS,
+        overrides: dict[str, str] | None = None,
     ) -> None:
+        """``overrides``: connector properties set on top of the rendered template (tests only,
+        e.g. smaller S3 multipart parts)."""
         self.run_id = require_run_id(run_id)
         self._settings = settings or Settings.from_env()
         self._commit_ms = commit_ms
+        self._overrides = dict(overrides or {})
         self._connect = self._settings.connect_url.rstrip("/")
 
     # -- naming ---------------------------------------------------------------------------------
@@ -88,7 +92,7 @@ class SinkFixture:
             check=True,
             env=env,
         )
-        return json.loads(result.stdout)
+        return {**json.loads(result.stdout), **self._overrides}
 
     def _admin(self):
         from confluent_kafka.admin import AdminClient

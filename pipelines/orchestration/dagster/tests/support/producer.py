@@ -211,12 +211,20 @@ class DebeziumFixtureProducer:
         txid: int,
         ts_ms: int,
         snapshot: str = "false",
+        timestamp_ms: int | None = None,
     ) -> None:
+        """``timestamp_ms``: Kafka record timestamp (default: now). The sink copies it into
+        ``received_at``, so an old value models a record the sink commits late."""
         key_bytes, value_bytes = self._encode(
             table, op, key, before, after, lsn, txid, ts_ms, snapshot
         )
+        extra = {} if timestamp_ms is None else {"timestamp": timestamp_ms}
         self._kafka().produce(
-            self.topic(table), key=key_bytes, value=value_bytes, on_delivery=self._on_delivery
+            self.topic(table),
+            key=key_bytes,
+            value=value_bytes,
+            on_delivery=self._on_delivery,
+            **extra,
         )
 
     def emit_tombstone(self, table: str, key: dict) -> None:
