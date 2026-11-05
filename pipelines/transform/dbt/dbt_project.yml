@@ -1,0 +1,27 @@
+name: tohaku_bronze
+version: "0.1.0"
+config-version: 2
+profile: tohaku
+
+# type_maps/ holds property files only (one per table, generated from Avro by
+# pipelines/orchestration/dagster/scripts/gen-type-map.py); dbt attaches each to its model as meta.
+model-paths: ["models", "type_maps"]
+macro-paths: ["macros"]
+seed-paths: ["seeds"]
+target-path: "target"
+clean-targets: ["target", "dbt_packages"]
+
+vars:
+  # Optional overrides, all unset by default:
+  #   schema: namespace of both the raw source and the target (tests use test_<run_id>);
+  #           unset means the profile schema.
+  #   received_window_start / received_window_end: ISO-8601 bounds over _raw.received_at.
+  # Overlap behind max(received_at) of the target when no explicit start is given.
+  received_window_overlap_hours: 1
+
+models:
+  tohaku_bronze:
+    bronze:
+      +materialized: incremental
+      +incremental_strategy: append
+      +on_schema_change: fail
