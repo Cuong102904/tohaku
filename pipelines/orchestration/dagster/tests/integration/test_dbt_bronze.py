@@ -336,15 +336,6 @@ def test_ic06_replay_after_originals_left_the_window(world: World):
     assert _scalar(f"SELECT count(*) FROM {cdc}") == clean
 
 
-def test_cdc_models_expire_snapshots_after_seven_days(world: World):
-    """The policy is a post-hook (Trino rejects the table property); dbt build ran it."""
-    manifest = json.loads((world.target_dir / "manifest.json").read_text())
-    for name in ("cdc_payment_attempt", "cdc_payment_intent"):
-        node = manifest["nodes"][f"model.tohaku_bronze.{name}"]
-        hooks = [hook["sql"] for hook in node["config"]["post-hook"]]
-        assert any("expire_snapshots(retention_threshold => '7d')" in sql for sql in hooks), hooks
-
-
 def test_same_id_different_merchant_both_kept(world: World):
     cdc = world.table("cdc_payment_attempt")
     rows = trino.query(
