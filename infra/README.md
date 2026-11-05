@@ -19,6 +19,23 @@ docker compose -f docker-compose.yml -f infra/services/kafka-connect/lake.compos
   --profile lake --profile monitoring up -d
 ```
 
+### Chạy monitoring mà không bật lake
+
+`prometheus.yml` scrape cố định cả target của lake, nên với `--profile monitoring` mà không có `--profile lake`, các
+alert sau **luôn bắn** và đó là điều đã biết, không phải sự cố:
+
+| Alert | Vì sao |
+|---|---|
+| `CdcTargetDown` (`up == 0`, 60 s), với `job` = `connect-status-lake`, `lakekeeper`, `trino` | Ba target này thuộc profile `lake` nên không tồn tại. (`job="postgres"` cũng bắn khi chưa có overlay nối network nguồn, không liên quan tới lake.) |
+| `LakekeeperDown` (2 phút) | `up{job="lakekeeper"} == 0` |
+| `TrinoDown` (2 phút) | `up{job="trino"} == 0` |
+
+`LakeSinkTaskNotRunning` và `LakeSinkNoCommit` **không** bắn: exporter `connect-status-exporter-lake` nằm trong
+profile `lake` (không phải `monitoring`), nên khi lake tắt không có series `tohaku_lake_sink_*` nào; JMX của Connect
+cũng không có series của connector `tohaku-iceberg-cdc`. Compose không biểu diễn được "lake VÀ monitoring", nên
+exporter này chạy cả khi chỉ bật `lake` (không ai scrape, 128 MB). Stack chưa có Alertmanager nên chưa có cách
+silence; muốn không thấy các alert này thì bật cả hai profile.
+
 Secret cục bộ cần có trong `.secrets/` trước khi `up` (thiếu file thì Docker tạo thư mục tại đường dẫn đó):
 `registry-db-password`, `registry.properties` (stack lõi), `rustfs-root`, `lakekeeper-db-password`,
 `lakekeeper.properties`, `trino-iceberg.properties`, `iceberg-sink.properties` (lake), `grafana-admin-password`
