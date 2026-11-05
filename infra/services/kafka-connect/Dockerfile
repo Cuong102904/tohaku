@@ -5,6 +5,12 @@ ADD --checksum=sha256:3664f6b2cb8e3f09ffad2f4e4d97749a3d4d5820efc83141c1e27956d1
 ADD --checksum=sha256:1c28bb0fc4e737f56bba389a936535565607d89502458d5f28bbe4c02ac4bb3a https://repo.maven.apache.org/maven2/io/apicurio/apicurio-registry-distro-connect-converter/3.3.3/apicurio-registry-distro-connect-converter-3.3.3.tar.gz /tmp/apicurio.tar.gz
 RUN mkdir -p /opt/kafka/plugins/apicurio-converter && tar -xzf /tmp/apicurio.tar.gz -C /opt/kafka/plugins/apicurio-converter && rm /tmp/apicurio.tar.gz
 RUN mkdir -p /opt/kafka/plugins/debezium-postgres && tar -xzf /tmp/plugin.tar.gz -C /opt/kafka/plugins/debezium-postgres --strip-components=1 && rm /tmp/plugin.tar.gz && chmod 644 /opt/jmx/agent.jar
+# Apache Iceberg Kafka Connect sink 1.9.2 (Confluent Hub zip, Apache 2.0); the zip nests lib/ and manifest.json.
+ADD --checksum=sha256:85f87006000b201d3266166b82ef7bf569f2819d0b1387679db6531dc7394916 https://hub-downloads.confluent.io/api/plugins/iceberg/iceberg-kafka-connect/versions/1.9.2/iceberg-iceberg-kafka-connect-1.9.2.zip /tmp/iceberg.zip
+RUN mkdir -p /opt/kafka/plugins/iceberg-sink && cd /tmp && unzip -q iceberg.zip && rm -rf __MACOSX \
+    && mv iceberg-iceberg-kafka-connect-1.9.2/lib /opt/kafka/plugins/iceberg-sink/lib \
+    && mv iceberg-iceberg-kafka-connect-1.9.2/manifest.json /opt/kafka/plugins/iceberg-sink/ \
+    && rm -rf /tmp/iceberg.zip /tmp/iceberg-iceberg-kafka-connect-1.9.2
 COPY infra/services/kafka-connect/worker.properties /etc/kafka/worker.properties
 COPY infra/services/kafka-connect/jmx.yml /opt/jmx/config.yml
 USER appuser

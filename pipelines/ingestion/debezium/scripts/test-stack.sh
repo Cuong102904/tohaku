@@ -148,7 +148,7 @@ if [[ $mode == benchmark ]]; then
   fi
   out="$evidence_root/$base_run"
   mkdir -p "$out"
-  docker image inspect --format '{{.RepoTags}} {{.Id}}' tohaku-cdc-kafka:4.1.1 tohaku-cdc-connect:4.1.1-3.3.2 \
+  docker image inspect --format '{{.RepoTags}} {{.Id}}' tohaku-cdc-kafka:4.1.1 tohaku-cdc-connect:4.1.1-3.3.2-iceberg1.9.2 \
     tohaku-cdc-tools:0.1.0 > "$out/images.txt" 2>/dev/null || true
   bench() { # name mode [benchmark args]
     "${tools_run[@]}" --user "$(id -u):$(id -g)" -v "$out:/evidence" -e "TOHAKU_BENCH_RUN_ID=${base_run}_$1" \

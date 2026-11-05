@@ -1,0 +1,6 @@
+services:
+  # Secret of the Iceberg sink (S3 keys for RustFS), read by the connector through ${file:...}.
+  # Use together with docker-compose.yml: docker compose -f docker-compose.yml -f infra/services/kafka-connect/lake.compose.yml ...
+  connect:
+    volumes:
+      - ${TOHAKU_ICEBERG_SINK_SECRET_FILE:-./.secrets/iceberg-sink.properties}:/run/secrets/iceberg-sink.properties:ro

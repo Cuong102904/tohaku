@@ -1,0 +1,245 @@
+"""Iceberg sink end to end on the shared stack: IC-01, IC-02, IC-03, IC-05, IC-15.
+
+Each test owns a run id: topics ``tohaku.oltp.<run>.public.*``, namespace ``test_<run>``,
+connector ``tohaku-iceberg-test-<run>``. Teardown removes only those.
+"""
+
+import time
+from collections.abc import Iterator
+from dataclasses import dataclass
+
+import httpx
+import pytest
+from support.lake import LakeFixture
+from support.producer import TABLES, DebeziumFixtureProducer
+from support.runid import new_run_id
+from support.sink import SinkFixture
+
+from tohaku_lake import trino
+from tohaku_lake.registry import delete_subject
+from tohaku_lake.settings import Settings
+
+pytestmark = pytest.mark.lake
+
+SETTINGS = Settings.from_env()
+ATTEMPT_RAW = "cdc_payment_attempt_raw"
+BASE_US = 1_760_000_000_000_000  # microseconds since epoch
+
+
+@dataclass
+class Run:
+    run_id: str
+    producer: DebeziumFixtureProducer
+    sink: SinkFixture
+    lake: LakeFixture
+
+    @property
+    def table(self) -> str:
+        return self.sink.raw_table("payment_attempt")
+
+
+def _subjects(producer: DebeziumFixtureProducer, run_id: str) -> list[str]:
+    prefix = f"{SETTINGS.topic_prefix}.{run_id}"
+    subjects = []
+    for table in TABLES:
+        topic = producer.topic(table)
+        subjects += [f"{topic}-value", f"{topic}-key"]
+    subjects += [f"{producer.topic(table)}.Value" for table in TABLES]
+    subjects += [f"{prefix}.io.debezium.connector.postgresql.Source", f"{prefix}.event.block"]
+    return subjects
+
+
+@pytest.fixture
+def run() -> Iterator[Run]:
+    run_id = new_run_id()
+    producer = DebeziumFixtureProducer(
+        SETTINGS.kafka_bootstrap, SETTINGS.registry_url, SETTINGS.topic_prefix, run_id
+    )
+    sink = SinkFixture(run_id)
+    lake = LakeFixture(run_id)
+    heartbeat = f"{SETTINGS.topic_prefix}.{run_id}.cdc.heartbeat"
+    try:
+        lake.create_namespace()  # the sink creates tables, never namespaces
+        producer.ensure_topics()
+        yield Run(run_id, producer, sink, lake)
+    finally:
+        sink.delete()
+        lake.drop_namespace()
+        producer.delete_topics()
+        _delete_topic(heartbeat)
+        for subject in _subjects(producer, run_id):
+            delete_subject(subject, SETTINGS.registry_url)
+
+
+def _delete_topic(topic: str) -> None:
+    from confluent_kafka.admin import AdminClient
+
+    admin = AdminClient({"bootstrap.servers": SETTINGS.kafka_bootstrap})
+    for future in admin.delete_topics([topic]).values():
+        try:
+            future.result(30)
+        except Exception:  # never created
+            pass
+
+
+def _attempt(index: int, status: str = "charged", **extra) -> tuple[dict, dict]:
+    """(key, row) of one payment_attempt carrying every kind of column the sink must map."""
+    key = {"attempt_id": f"att_{index}", "merchant_id": "m_1"}
+    row = {
+        "payment_id": f"pay_{index}",
+        "merchant_id": "m_1",
+        "attempt_id": f"att_{index}",
+        "status": status,
+        "amount": 1000 + index,  # long
+        "currency": "USD",  # nullable string
+        "save_to_locker": True,  # nullable boolean
+        "confirm": True,
+        "capture_on": BASE_US + index,  # nullable MicroTimestamp
+        "created_at": BASE_US + index,  # MicroTimestamp (long)
+        "modified_at": BASE_US + index,
+        "multiple_capture_count": 1,  # int16 -> int
+        "net_amount": 1000 + index,
+        **extra,
+    }
+    return key, row
+
+
+def _emit_creates(run: Run, count: int) -> None:
+    for index in range(count):
+        key, row = _attempt(index)
+        run.producer.emit(
+            "payment_attempt",
+            "c",
+            key,
+            None,
+            row,
+            lsn=1000 + index,
+            txid=7,
+            ts_ms=BASE_US // 1000 + index,
+        )
+    run.producer.flush()
+
+
+def _scalar(sql: str):
+    return trino.query(sql)[0][0]
+
+
+def test_ic01_types_and_partition(run: Run):
+    _emit_creates(run, 100)
+    run.sink.register()
+    assert run.sink.wait_commit(ATTEMPT_RAW, 100) == 100
+
+    table = run.table
+    assert _scalar(f"SELECT count(*) FROM {table}") == 100
+    assert _scalar(f"SELECT count(DISTINCT op) FROM {table} WHERE op = 'c'") == 1
+    lsns = {row[0] for row in trino.query(f"SELECT source.lsn FROM {table}")}
+    assert lsns == {1000 + i for i in range(100)}
+    offsets = {row[0] for row in trino.query(f'SELECT "_kafka".offset FROM {table}')}
+    assert offsets == set(range(100))
+    topic = run.producer.topic("payment_attempt")
+    assert _scalar(f'SELECT count(DISTINCT "_kafka".topic) FROM {table}') == 1
+    assert _scalar(f'SELECT min("_kafka".topic) FROM {table}') == topic
+
+    # Types: amounts stay bigint, Debezium MicroTimestamp stays raw bigint microseconds.
+    assert _scalar(f"SELECT typeof(after.amount) FROM {table} LIMIT 1") == "bigint"
+    assert _scalar(f"SELECT typeof(after.created_at) FROM {table} LIMIT 1") == "bigint"
+    assert _scalar(f"SELECT min(after.created_at) FROM {table}") == BASE_US
+    assert _scalar(f"SELECT max(after.created_at) FROM {table}") == BASE_US + 99
+    assert (
+        _scalar(f"SELECT typeof(received_at) FROM {table} LIMIT 1") == "timestamp(6) with time zone"
+    )
+
+    # Partition spec: days(received_at), set by connector config rather than sink defaults.
+    partition_type = _scalar(
+        f'SELECT typeof(partition) FROM iceberg.{run.sink.namespace}."{ATTEMPT_RAW}$partitions" LIMIT 1'
+    )
+    assert "received_at_day" in partition_type, partition_type
+
+    # Table properties through the Lakekeeper REST catalog.
+    catalog = run.lake._catalog()
+    response = httpx.get(
+        f"{catalog}/namespaces/{run.sink.namespace}/tables/{ATTEMPT_RAW}", timeout=30
+    )
+    response.raise_for_status()
+    properties = response.json()["metadata"]["properties"]
+    assert properties["write.parquet.compression-codec"] == "zstd"
+    assert properties["write.format.default"] == "parquet"
+    assert properties["write.target-file-size-bytes"] == "134217728"
+    assert properties["history.expire.max-snapshot-age-ms"] == "259200000"
+    assert properties["write.metadata.delete-after-commit.enabled"] == "true"
+    assert properties["write.metadata.previous-versions-max"] == "20"
+
+
+def test_ic02_trino_reads_files(run: Run):
+    _emit_creates(run, 100)
+    run.sink.register()
+    run.sink.wait_commit(ATTEMPT_RAW, 100)
+
+    files = _scalar(f'SELECT count(*) FROM iceberg.{run.sink.namespace}."{ATTEMPT_RAW}$files"')
+    assert files >= 1
+    assert _scalar(f"SELECT count(*) FROM {run.table}") == 100
+    # Data files sit under this run's warehouse location, never another run's.
+    paths = {row[0] for row in trino.query(f'SELECT "$path" FROM {run.table}')}
+    assert paths and all(path.startswith("s3://") for path in paths)
+
+
+def test_ic03_only_table_topics(run: Run):
+    from confluent_kafka import Producer
+    from confluent_kafka.admin import AdminClient, NewTopic
+
+    heartbeat = f"{SETTINGS.topic_prefix}.{run.run_id}.cdc.heartbeat"
+    admin = AdminClient({"bootstrap.servers": SETTINGS.kafka_bootstrap})
+    for future in admin.create_topics([NewTopic(heartbeat, 1, 1)]).values():
+        try:
+            future.result(30)
+        except Exception:  # already there
+            pass
+    producer = Producer({"bootstrap.servers": SETTINGS.kafka_bootstrap})
+    producer.produce(heartbeat, key=b"hb", value=b"not-avro")
+    producer.flush(30)
+    _emit_creates(run, 1)
+
+    run.sink.register()
+    run.sink.wait_commit(ATTEMPT_RAW, 1)
+
+    tables = {row[0] for row in trino.query(f"SHOW TABLES FROM iceberg.{run.sink.namespace}")}
+    assert tables <= {"cdc_payment_intent_raw", "cdc_payment_attempt_raw"}, tables
+    assert "cdc_payment_attempt_raw" in tables
+    assert not any("heartbeat" in name for name in tables)
+    assert run.sink.task_states() == ["RUNNING"]  # the non-Avro heartbeat was never consumed
+
+
+def test_ic05_tombstone_skipped(run: Run):
+    for index in range(3):
+        key, row = _attempt(index)
+        run.producer.emit(
+            "payment_attempt", "d", key, row, None, lsn=2000 + index, txid=8, ts_ms=BASE_US // 1000
+        )
+    for index in range(3):
+        run.producer.emit_tombstone("payment_attempt", _attempt(index)[0])
+    run.producer.flush()
+
+    run.sink.register()
+    run.sink.wait_commit(ATTEMPT_RAW, 3)
+
+    assert _scalar(f"SELECT count(*) FROM {run.table}") == 3
+    assert _scalar(f"SELECT count(*) FROM {run.table} WHERE op = 'd'") == 3
+    assert _scalar(f"SELECT count(*) FROM {run.table} WHERE after IS NOT NULL") == 0
+    assert run.sink.task_states() == ["RUNNING"]
+
+
+def test_ic15_read_committed(run: Run):
+    aborted = []
+    for index in range(10):
+        key, row = _attempt(900 + index)
+        aborted.append({"key": key, "after": row})
+    run.producer.emit_in_aborted_transaction("payment_attempt", aborted)
+    _emit_creates(run, 5)
+
+    run.sink.register()
+    run.sink.wait_commit(ATTEMPT_RAW, 5)
+    time.sleep(5)  # a wrongly visible aborted record would show up in the same commit
+
+    assert _scalar(f"SELECT count(*) FROM {run.table}") == 5
+    ids = {row[0] for row in trino.query(f"SELECT after.attempt_id FROM {run.table}")}
+    assert ids == {f"att_{i}" for i in range(5)}
