@@ -2,10 +2,11 @@
 
 A partition is a received_at day (UTC): its run passes ``received_window_start/end`` to dbt,
 so a backfill of one day re-runs the insert-only load for exactly the rows received that day
-(idempotent). Every 10-minute tick runs yesterday and today as one ranged run, so rows the
-sink commits after midnight with yesterday's received_at are not left behind, and skips while
-the previous run is still in flight. Older days: backfill (3 days of ``_raw``), then the Kafka
-replay runbook.
+(idempotent). Every 10-minute tick runs the last three days (today and the two before: the
+whole ``_raw`` retention) as one ranged run, so rows the sink commits late with an older
+received_at are not left behind, and skips while the previous run is still in flight. Older
+days: manual backfill, then the Kafka replay runbook; the ``raw_unloaded`` check reports rows
+left behind.
 """
 
 import json
@@ -37,6 +38,7 @@ from dagster_dbt import (
     dbt_assets,
 )
 
+from .maintenance import RAW_ROW_RETENTION_DAYS
 from .resources import LakeResource
 
 _PACKAGE_DIR = Path(__file__).resolve().parent
@@ -136,12 +138,20 @@ _IN_FLIGHT = (
 )
 
 
+# Days every tick covers, today included: the 3-day _raw retention. (The expire job deletes rows
+# received before midnight UTC three days back, so the day before the window may still sit in
+# _raw for a while; it is not scheduled: rows there that were never loaded fail raw_unloaded.)
+SCHEDULE_DAYS = RAW_ROW_RETENTION_DAYS
+
+
 def schedule_partition_keys(now: datetime) -> tuple[str, str]:
-    """Partition keys every tick covers: yesterday and today (UTC). Insert-only makes the second
-    day cheap, and a row committed after midnight with yesterday's received_at is still loaded.
-    Rows received earlier than yesterday need a manual backfill of their partition."""
+    """First and last partition key every tick covers: the last ``SCHEDULE_DAYS`` UTC days.
+    Insert-only makes the older days cheap, and a row the sink commits late with an older
+    received_at is still loaded while it is in ``_raw``. Anything older needs a manual backfill
+    (and the ``raw_unloaded`` check fails until then)."""
     now = now.astimezone(UTC)
-    return ((now - timedelta(days=1)).strftime(_KEY_FORMAT), now.strftime(_KEY_FORMAT))
+    first = now - timedelta(days=SCHEDULE_DAYS - 1)
+    return (first.strftime(_KEY_FORMAT), now.strftime(_KEY_FORMAT))
 
 
 def active_dbt_runs(instance) -> list:
@@ -154,7 +164,7 @@ def active_dbt_runs(instance) -> list:
 
 
 def evaluate_bronze_schedule(instance, now: datetime) -> RunRequest | SkipReason:
-    """Skip while a previous run is still in flight; else one ranged run, yesterday + today."""
+    """Skip while a previous run is still in flight; else one ranged run over the last 3 days."""
     active = active_dbt_runs(instance)
     if active:
         ids = ", ".join(run.run_id[:8] for run in active)

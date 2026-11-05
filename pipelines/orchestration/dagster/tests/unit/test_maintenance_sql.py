@@ -11,7 +11,7 @@ from tohaku_lake.maintenance import (
     optimize_sql,
     raw_retention_cutoff,
     raw_retention_sql,
-    unmerged_raw_sql,
+    unloaded_raw_sql,
 )
 
 
@@ -86,7 +86,8 @@ def test_retention_refuses_a_clean_table():
 
 
 def test_unmerged_rows_are_matched_on_the_composite_key_and_lsn():
-    sql = unmerged_raw_sql("cdc_payment_attempt_raw", datetime(2026, 11, 3, tzinfo=UTC))
+    sql = unloaded_raw_sql("cdc_payment_attempt_raw", datetime(2026, 11, 3, tzinfo=UTC))
+    assert sql.startswith("SELECT count(*), min(r.received_at) FROM (")
     assert 'FROM iceberg.bronze."cdc_payment_attempt_raw"' in sql
     assert 'LEFT JOIN iceberg.bronze."cdc_payment_attempt" c' in sql
     for column in ("attempt_id", "merchant_id"):

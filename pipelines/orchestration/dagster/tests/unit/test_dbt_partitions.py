@@ -39,11 +39,19 @@ def test_partitions_start_in_2026_and_include_today():
 
 
 @pytest.mark.parametrize("hour", [0, 9, 23])
-def test_every_tick_covers_yesterday_and_today(hour):
-    # A row the sink commits after midnight may still carry yesterday's received_at.
+def test_every_tick_covers_the_last_three_days(hour):
+    # The whole 3-day _raw retention: a row the sink commits late may carry an older
+    # received_at (sink stopped over a weekend, replay of recent offsets).
     assert schedule_partition_keys(datetime(2026, 11, 6, hour, 40, tzinfo=UTC)) == (
-        "2026-11-05",
+        "2026-11-04",
         "2026-11-06",
+    )
+
+
+def test_three_days_span_a_month_boundary():
+    assert schedule_partition_keys(datetime(2026, 12, 1, 0, 5, tzinfo=UTC)) == (
+        "2026-11-29",
+        "2026-12-01",
     )
 
 
@@ -51,7 +59,17 @@ def test_keys_follow_utc_not_the_local_zone():
     from zoneinfo import ZoneInfo
 
     local = datetime(2026, 11, 6, 2, 0, tzinfo=ZoneInfo("Asia/Ho_Chi_Minh"))  # 2026-11-05 19:00Z
-    assert schedule_partition_keys(local) == ("2026-11-04", "2026-11-05")
+    assert schedule_partition_keys(local) == ("2026-11-03", "2026-11-05")
+
+
+def test_the_range_is_three_daily_partitions():
+    first, last = schedule_partition_keys(datetime(2026, 11, 6, 9, tzinfo=UTC))
+    keys = DAILY.get_partition_keys(current_time=datetime(2026, 11, 6, 9, tzinfo=UTC))
+    assert keys[keys.index(first) : keys.index(last) + 1] == [
+        "2026-11-04",
+        "2026-11-05",
+        "2026-11-06",
+    ]
 
 
 @dataclass
@@ -73,7 +91,7 @@ def test_schedule_requests_one_ranged_run_when_idle():
     instance = FakeInstance([])
     request = evaluate_bronze_schedule(instance, datetime(2026, 11, 6, 9, 10, tzinfo=UTC))
     assert isinstance(request, RunRequest)
-    assert request.tags[RANGE_START_TAG] == "2026-11-05"
+    assert request.tags[RANGE_START_TAG] == "2026-11-04"
     assert request.tags[RANGE_END_TAG] == "2026-11-06"
     assert instance.filters.job_name == "bronze_dbt_job"
     # CANCELING: the run may still be writing until its process stops.

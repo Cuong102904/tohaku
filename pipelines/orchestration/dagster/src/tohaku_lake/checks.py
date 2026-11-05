@@ -1,11 +1,12 @@
-"""Asset checks on the two clean tables (spec section 6): one check definition per rule, each
-evaluated for both ``bronze/cdc_payment_intent`` and ``bronze/cdc_payment_attempt``.
+"""Asset checks on the two clean tables (spec section 6, plus ``raw_unloaded``): one check
+definition per rule, each evaluated for both ``bronze/cdc_payment_intent`` and
+``bronze/cdc_payment_attempt``.
 
 A table that does not exist yet passes with a note: there is nothing wrong in it.
 """
 
 from collections.abc import Iterator
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 from dagster import (
     AssetCheckExecutionContext,
@@ -17,10 +18,12 @@ from dagster import (
 )
 
 from . import kafka_admin, trino
-from .maintenance import SOURCE_TABLES, clean_table, qualified, raw_table
+from .maintenance import SOURCE_TABLES, clean_table, qualified, raw_table, unloaded_raw_sql
 from .resources import LakeResource
 
 RAW_TO_BRONZE_MAX_LAG = timedelta(minutes=20)
+# _raw rows younger than this may legitimately wait for the next 10-minute dbt tick.
+RAW_UNLOADED_GRACE = timedelta(hours=1)
 SINK_LAG_THRESHOLD = 1000  # messages
 
 
@@ -54,6 +57,15 @@ def raw_to_bronze_lag_sql(source: str, schema: str = "bronze") -> str:
         f"SELECT (SELECT max(received_at) FROM {qualified(raw_table(source), schema)}), "
         f"(SELECT max(received_at) FROM {qualified(clean_table(source), schema)})"
     )
+
+
+def raw_unloaded_sql(
+    source: str, now: datetime, schema: str = "bronze", clean_exists: bool = True
+) -> str:
+    """``count(*), min(received_at)`` of the ``_raw`` rows received more than an hour before
+    ``now`` whose (pk, source_lsn) is not in ``cdc_<table>`` (anti-join, every received day)."""
+    _key_columns(source)
+    return unloaded_raw_sql(raw_table(source), now - RAW_UNLOADED_GRACE, schema, clean_exists)
 
 
 def raw_offsets_sql(source: str, schema: str = "bronze") -> str:
@@ -201,6 +213,44 @@ def raw_to_bronze_lag(
 
 
 @multi_asset_check(
+    specs=_specs(
+        "raw_unloaded",
+        "no _raw row received more than 1 hour ago is missing from cdc_ (pk, source_lsn)",
+    ),
+)
+def raw_unloaded(
+    context: AssetCheckExecutionContext, lake: LakeResource
+) -> Iterator[AssetCheckResult]:
+    """The schedule only loads the last 3 received days: a row older than that (sink stopped,
+    Kafka replay, a failed day) stays in _raw unloaded until someone backfills its day. This
+    check is the signal for it."""
+    existing = _existing(lake)
+    now = datetime.now(UTC)
+    for source in SOURCE_TABLES:
+        if raw_table(source) not in existing:
+            yield _missing(source, "raw_unloaded", raw_table(source))
+            continue
+        sql = raw_unloaded_sql(
+            source, now, lake.schema_name, clean_exists=clean_table(source) in existing
+        )
+        count, oldest = trino.query(sql, lake.trino_url)[0]
+        count = int(count)
+        oldest_text = "none" if oldest is None else oldest.astimezone(UTC).isoformat()
+        yield AssetCheckResult(
+            asset_key=_asset(source),
+            check_name="raw_unloaded",
+            passed=count == 0,
+            description=(
+                None
+                if count == 0
+                else f"{count} _raw row(s) not in {clean_table(source)}, oldest received_at "
+                f"{oldest_text}: backfill the bronze_dbt partitions of those days"
+            ),
+            metadata={"unloaded_rows": count, "oldest_received_at": oldest_text},
+        )
+
+
+@multi_asset_check(
     specs=_specs("sink_lag", "sink consumer lag and _raw offsets within 1000 messages of the end"),
 )
 def sink_lag(context: AssetCheckExecutionContext, lake: LakeResource) -> Iterator[AssetCheckResult]:
@@ -230,4 +280,4 @@ def sink_lag(context: AssetCheckExecutionContext, lake: LakeResource) -> Iterato
         )
 
 
-ALL_CHECKS = [no_duplicate_key, delete_has_payload, raw_to_bronze_lag, sink_lag]
+ALL_CHECKS = [no_duplicate_key, delete_has_payload, raw_to_bronze_lag, raw_unloaded, sink_lag]
