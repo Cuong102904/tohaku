@@ -6,6 +6,7 @@
 | `services/kafka-connect/` | Worker Connect + plugin Debezium 3.3.2, FileConfigProvider; overlay `source-network.compose.yml` để nối network nguồn |
 | `services/cdc-tools/` | Image tooling Python (CLI `tohaku-cdc`, test, benchmark) |
 | `services/postgres/` | **Chỉ** hợp đồng yêu cầu với nguồn (WAL, role, quyền monitor); không deploy PostgreSQL |
+| `services/rustfs/`, `services/lakekeeper/`, `services/trino/` | Profile `lake`: object storage S3, Iceberg REST catalog (+ bootstrap warehouse `tohaku`, namespace `bronze`), engine truy vấn. Bật bằng `docker compose --profile lake up -d`; kiểm tra bằng `services/lake/smoke.sh` |
 | `services/versions.lock.json` | Checksum artifact và digest image đã pin |
 | `monitoring/` | Prometheus (scrape, alert rules, test promtool, query slot), Grafana provisioning và dashboard |
 

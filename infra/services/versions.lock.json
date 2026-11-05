@@ -17,7 +17,12 @@
     "ghcr.io/astral-sh/uv:0.8.22": "sha256:9874eb7afe5ca16c363fe80b294fe700e460df29a55532bbfea234a0f12eddb1",
     "prom/prometheus:v3.5.0": "sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996",
     "grafana/grafana:12.2.0": "sha256:74144189b38447facf737dfd0f3906e42e0776212bf575dc3334c3609183adf7",
-    "quay.io/prometheuscommunity/postgres-exporter:v0.17.1": "sha256:38606faa38c54787525fb0ff2fd6b41b4cfb75d455c1df294927c5f611699b17"
+    "quay.io/prometheuscommunity/postgres-exporter:v0.17.1": "sha256:38606faa38c54787525fb0ff2fd6b41b4cfb75d455c1df294927c5f611699b17",
+    "rustfs/rustfs:1.0.4": "sha256:ed9210d6411d77ffceb70d94b964a3cb7d225983368bc25bebe01e995293dcc2",
+    "quay.io/lakekeeper/catalog:v0.14.2": "sha256:9ad8de17a4d291d355215791ee7410409dcaea83cee04ed9279725b6905a4b85",
+    "trinodb/trino:484": "sha256:2704eb53935af5e582d63d6033e9bf99d20c325e9b0e30b1016ef59a4773979f",
+    "postgres:17.11": "sha256:748a18a54d3842d43bc156f0840d78029b8d349e0feca98c12b9c4ce3404a6b3",
+    "curlimages/curl:8.17.0": "sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40"
   },
   "built_images": {
     "tohaku-cdc-kafka:4.1.1": "sha256:9a23407306f2bdff4c700e9c9b57cd396e1c80471de64fe59e1333d0cc39e16d",
