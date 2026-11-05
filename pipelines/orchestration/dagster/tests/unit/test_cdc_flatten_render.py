@@ -64,7 +64,12 @@ def test_not_exists_uses_both_pk_columns_and_lsn(incremental_sql):
     assert "NOT EXISTS" in incremental_sql
     for column in ("attempt_id", "merchant_id", "source_lsn"):
         assert f"t.{column} = s.{column}" in incremental_sql
-    assert "t.received_at >=" in incremental_sql
+    # Replay-stable prune: bounded by the batch's business days, never by received_at.
+    assert "t.source_ts_ms >= (SELECT min(source_ts_ms) FROM ranked)" in incremental_sql
+    assert "t.source_ts_ms < (SELECT max(source_ts_ms) FROM ranked) + INTERVAL '1' DAY" in (
+        incremental_sql
+    )
+    assert "t.received_at" not in incremental_sql
 
 
 def test_default_window_is_max_received_at_minus_overlap(incremental_sql):
@@ -75,6 +80,45 @@ def test_default_window_is_max_received_at_minus_overlap(incremental_sql):
 
 def test_dedup_partition_includes_both_pk_columns(incremental_sql):
     assert "PARTITION BY attempt_id, merchant_id, source_lsn" in incremental_sql
+
+
+def _column_expr(column: dict) -> str:
+    environment = jinja2.Environment(extensions=["jinja2.ext.do"])
+    source = "".join((DBT / "macros" / name).read_text() for name in MACROS)
+    template = environment.from_string(
+        source + "{{ cdc_column_expr(column) | trim }}",
+        globals={"column": column, "modules": SimpleNamespace(re=re)},
+    )
+    return template.render().strip()
+
+
+_RAW = 'CASE WHEN op = \'d\' THEN before."{n}" ELSE after."{n}" END'
+
+
+def test_time_column_is_cast_to_time6():
+    column = {
+        "name": "t",
+        "raw_type": "io.debezium.time.MicroTime",
+        "target_type": "time(6)",
+        "cast": "at_timezone(from_unixtime_nanos(x * 1000), 'UTC')",
+    }
+    raw = _RAW.format(n="t")
+    assert _column_expr(column) == (
+        f"CAST(at_timezone(from_unixtime_nanos(({raw}) * 1000), 'UTC') AS time(6))"
+    )
+
+
+def test_timestamp_and_plain_columns():
+    stamp = {
+        "name": "c",
+        "raw_type": "io.debezium.time.MicroTimestamp",
+        "target_type": "timestamp(6)",
+        "cast": "from_unixtime_nanos(x * 1000)",
+    }
+    assert _column_expr(stamp).startswith("CAST(at_timezone(from_unixtime_nanos((CASE")
+    assert _column_expr(stamp).endswith("'UTC') AS timestamp(6))")
+    plain = {"name": "a", "raw_type": "long", "target_type": "bigint", "cast": None}
+    assert _column_expr(plain) == _RAW.format(n="a")
 
 
 def test_full_refresh_has_no_filter_and_no_not_exists():

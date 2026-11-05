@@ -95,7 +95,11 @@ def _write(tmp_path: Path, field_type) -> Path:
             "date",
             "date_add('day', x, DATE '1970-01-01')",
         ),
-        ({"type": "long", "connect.name": "io.debezium.time.MicroTime"}, "time(6)", None),
+        (
+            {"type": "long", "connect.name": "io.debezium.time.MicroTime"},
+            "time(6)",
+            "at_timezone(from_unixtime_nanos(x * 1000), 'UTC')",
+        ),
         (["null", "long"], "bigint", None),
         ("boolean", "boolean", None),
     ],
@@ -103,8 +107,7 @@ def _write(tmp_path: Path, field_type) -> Path:
 def test_rules(tmp_path, field_type, target, cast):
     (column,) = _columns(_generate(_write(tmp_path, field_type)))
     assert column["target_type"] == target
-    if cast is not None:
-        assert column["cast"] == cast
+    assert column["cast"] == cast
 
 
 def test_unknown_type_fails(tmp_path):
