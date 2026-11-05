@@ -1,4 +1,9 @@
-"""The committed .avsc fixtures still match what the running registry serves (drift detection)."""
+"""Registry round trip of the committed .avsc fixtures and the schema diff helper.
+
+Not drift detection against the production subjects: the fixtures are registered under this
+run's subjects and read back. Comparing them with what the real Debezium connector registered
+is a follow-up (see tests/fixtures/avro/README.md).
+"""
 
 import copy
 import json
