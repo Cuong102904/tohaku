@@ -51,7 +51,7 @@ Bật cùng profile `monitoring` (`docker compose -f docker-compose.yml -f infra
 
 | Nguồn | Metric | Ghi chú |
 |---|---|---|
-| `connect-status-exporter-lake` (job `connect-status-lake`) | `tohaku_lake_sink_state{connector,task,state}`, `tohaku_lake_sink_status_scrape_success` | Cùng exporter REST với Debezium, chạy một instance riêng cho `tohaku-iceberg-cdc` (một exporter chỉ đọc một connector). Prometheus đổi tên series để rule và dashboard CDC không lẫn connector sink. |
+| `connect-status-exporter-lake` (job `connect-status-lake`) | `tohaku_lake_sink_state{connector,task,state}`, `tohaku_lake_sink_status_scrape_success` | Cùng exporter REST với Debezium, chạy một instance riêng cho `tohaku-iceberg-cdc` (một exporter chỉ đọc một connector). Thuộc profile `lake` (không phải `monitoring`), để chỉ bật monitoring thì không có alert sink giả; các alert vẫn bắn khi lake tắt: `infra/README.md` mục "Chạy monitoring mà không bật lake". Prometheus đổi tên series để rule và dashboard CDC không lẫn connector sink. |
 | JMX Connect (`:9404`, `infra/services/kafka-connect/jmx.yml`) | `tohaku_sink_records_lag{topic,partition}`, `tohaku_sink_records_read_total`, `tohaku_sink_records_sent_total`, `tohaku_sink_partitions`, `tohaku_connect_task_record_errors_total` | Metric framework Connect và consumer. Sink Iceberg 1.9.2 **không** đăng ký MBean riêng nào (đã liệt kê toàn bộ MBean của worker), nên không có metric "commit Iceberg". |
 
 | Alert | Điều kiện |
