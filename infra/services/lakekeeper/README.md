@@ -30,6 +30,13 @@ LAKEKEEPER__PG_DATABASE_URL_WRITE=postgresql://lakekeeper:<mật khẩu>@lakekee
 - `.secrets/rustfs-root`: xem `../rustfs/README.md`; `bootstrap.sh` đọc `access-key`/`secret-key` để đưa vào
   warehouse.
 
+**Lộ secret qua `docker inspect`:** Lakekeeper v0.14.2 chỉ đọc cấu hình từ biến môi trường (không có biến
+`*_FILE`, image không có shell để bọc), nên encryption key và mật khẩu DB trong URL nằm trong env của container
+`lakekeeper`/`lakekeeper-migrate`; ai có quyền Docker trên máy đều đọc được bằng `docker inspect`. Chấp nhận cho
+POC một máy; production cần secret manager hoặc image có hỗ trợ file. Thêm nữa, mật khẩu Postgres được giữ ở
+**hai nơi** (`lakekeeper-db-password` và hai URL trong `lakekeeper.properties`), phải đổi đồng bộ; ký tự đặc biệt
+trong mật khẩu phải URL-encode trong URL (nên dùng hex/alphanumeric).
+
 Mất `LAKEKEEPER__PG_ENCRYPTION_KEY` thì credential đã lưu trong warehouse không giải mã được.
 
 ## Bootstrap
