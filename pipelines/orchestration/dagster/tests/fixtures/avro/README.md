@@ -16,7 +16,9 @@ Tám file `.avsc` là schema do **Debezium 3.3.2.Final** thật đăng ký vào 
 
 ## Tạo lại
 
-Khi nâng Debezium hoặc đổi policy cột, export lại và xem `git diff`. Test `tests/integration/test_fixture_registry.py` so fixture với registry của stack đang chạy để phát hiện trôi.
+Khi nâng Debezium hoặc đổi policy cột, export lại và xem `git diff`. Test `tests/integration/test_fixture_registry.py` **không** phát hiện trôi so với schema Debezium đang chạy: nó đăng ký chính các fixture dưới subject theo `run_id` rồi đọc lại, kiểm rằng registry trả về đúng nội dung đã đăng ký (round trip, kể cả reference), và kiểm `diff_schema` nhận ra một cột nullable được thêm vào. Chỉ `git diff` sau khi export lại mới cho thấy fixture đã lệch hay chưa.
+
+So fixture với subject production (`tohaku.oltp.public.<bảng>-value`, …) do Debezium thật đăng ký là việc tiếp theo, làm khi stack lõi có connector nguồn thật.
 
 1. `simulator/scripts/fetch_hyperswitch_migrations.sh`, `docker compose -f simulator/compose.yml up -d --wait oltp`, `... exec oltp bash /apply_migrations.sh oltp_test`.
 2. Cho Connect của stack chính thấy Postgres nguồn (ví dụ `docker network connect tohaku-cdc_default tohaku-psp-oltp-1`, dùng IP của container trên network đó làm `TOHAKU_SOURCE_HOST`).
