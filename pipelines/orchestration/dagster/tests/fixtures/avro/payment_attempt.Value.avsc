@@ -1,0 +1,607 @@
+{
+  "type": "record",
+  "name": "Value",
+  "namespace": "tohaku.oltp.fxexport.public.payment_attempt",
+  "fields": [
+    {
+      "name": "payment_id",
+      "type": "string"
+    },
+    {
+      "name": "merchant_id",
+      "type": "string"
+    },
+    {
+      "name": "attempt_id",
+      "type": "string"
+    },
+    {
+      "name": "status",
+      "type": {
+        "type": "string",
+        "connect.version": 1,
+        "connect.parameters": {
+          "allowed": "started,authentication_failed,authorized,authorization_failed,charged,authorizing,cod_initiated,voided,void_initiated,capture_initiated,capture_failed,void_failed,auto_refunded,partial_charged,pending,failure,payment_method_awaited,confirmation_awaited,router_declined,authentication_successful,authentication_pending,device_data_collection_pending,unresolved,partial_charged_and_chargeable,integrity_failure,expired,partially_authorized,voided_post_charge,capture_review"
+        },
+        "connect.name": "io.debezium.data.Enum"
+      }
+    },
+    {
+      "name": "amount",
+      "type": "long"
+    },
+    {
+      "name": "currency",
+      "type": [
+        "null",
+        {
+          "type": "string",
+          "connect.version": 1,
+          "connect.parameters": {
+            "allowed": "AED,ALL,AMD,ARS,AUD,AWG,AZN,BBD,BDT,BHD,BMD,BND,BOB,BRL,BSD,BWP,BZD,CAD,CHF,CNY,COP,CRC,CUP,CZK,DKK,DOP,DZD,EGP,ETB,EUR,FJD,GBP,GHS,GIP,GMD,GTQ,GYD,HKD,HNL,HRK,HTG,HUF,IDR,ILS,INR,JMD,JOD,JPY,KES,KGS,KHR,KRW,KWD,KYD,KZT,LAK,LBP,LKR,LRD,LSL,MAD,MDL,MKD,MMK,MNT,MOP,MUR,MVR,MWK,MXN,MYR,NAD,NGN,NIO,NOK,NPR,NZD,OMR,PEN,PGK,PHP,PKR,PLN,QAR,RUB,SAR,SCR,SEK,SGD,SLL,SOS,SSP,SVC,SZL,THB,TTD,TWD,TZS,USD,UYU,UZS,YER,ZAR,ANG,RON,TRY,VND,BIF,CLP,DJF,GNF,KMF,MGA,PYG,RWF,UGX,VUV,XAF,XOF,XPF,AOA,BAM,BGN,BYN,CVE,FKP,GEL,IQD,LYD,MRU,MZN,PAB,RSD,SBD,SHP,SLE,SRD,STN,TND,TOP,UAH,VES,WST,XCD,ZMW,AFN,BTN,CDF,ERN,IRR,ISK,KPW,SDG,SYP,TJS,TMT,ZWL,CLF"
+          },
+          "connect.name": "io.debezium.data.Enum"
+        }
+      ],
+      "default": null
+    },
+    {
+      "name": "save_to_locker",
+      "type": [
+        "null",
+        "boolean"
+      ],
+      "default": null
+    },
+    {
+      "name": "connector",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "offer_amount",
+      "type": [
+        "null",
+        "long"
+      ],
+      "default": null
+    },
+    {
+      "name": "surcharge_amount",
+      "type": [
+        "null",
+        "long"
+      ],
+      "default": null
+    },
+    {
+      "name": "tax_amount",
+      "type": [
+        "null",
+        "long"
+      ],
+      "default": null
+    },
+    {
+      "name": "payment_method_id",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "payment_method",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "connector_transaction_id",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "capture_method",
+      "type": [
+        "null",
+        {
+          "type": "string",
+          "connect.version": 1,
+          "connect.parameters": {
+            "allowed": "automatic,manual,scheduled,manual_multiple,sequential_automatic"
+          },
+          "connect.name": "io.debezium.data.Enum"
+        }
+      ],
+      "default": null
+    },
+    {
+      "name": "capture_on",
+      "type": [
+        "null",
+        {
+          "type": "long",
+          "connect.version": 1,
+          "connect.name": "io.debezium.time.MicroTimestamp"
+        }
+      ],
+      "default": null
+    },
+    {
+      "name": "confirm",
+      "type": "boolean"
+    },
+    {
+      "name": "authentication_type",
+      "type": [
+        "null",
+        {
+          "type": "string",
+          "connect.version": 1,
+          "connect.parameters": {
+            "allowed": "three_ds,no_three_ds"
+          },
+          "connect.name": "io.debezium.data.Enum"
+        }
+      ],
+      "default": null
+    },
+    {
+      "name": "created_at",
+      "type": {
+        "type": "long",
+        "connect.version": 1,
+        "connect.name": "io.debezium.time.MicroTimestamp"
+      }
+    },
+    {
+      "name": "modified_at",
+      "type": {
+        "type": "long",
+        "connect.version": 1,
+        "connect.name": "io.debezium.time.MicroTimestamp"
+      }
+    },
+    {
+      "name": "last_synced",
+      "type": [
+        "null",
+        {
+          "type": "long",
+          "connect.version": 1,
+          "connect.name": "io.debezium.time.MicroTimestamp"
+        }
+      ],
+      "default": null
+    },
+    {
+      "name": "amount_to_capture",
+      "type": [
+        "null",
+        "long"
+      ],
+      "default": null
+    },
+    {
+      "name": "mandate_id",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "error_code",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "payment_experience",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "payment_method_type",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "business_sub_label",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "preprocessing_step_id",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "multiple_capture_count",
+      "type": [
+        "null",
+        {
+          "type": "int",
+          "connect.type": "int16"
+        }
+      ],
+      "default": null
+    },
+    {
+      "name": "connector_response_reference_id",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "amount_capturable",
+      "type": {
+        "type": "long",
+        "connect.default": 0
+      },
+      "default": 0
+    },
+    {
+      "name": "updated_by",
+      "type": {
+        "type": "string",
+        "connect.default": "postgres_only"
+      },
+      "default": "postgres_only"
+    },
+    {
+      "name": "merchant_connector_id",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "unified_code",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "net_amount",
+      "type": [
+        "null",
+        "long"
+      ],
+      "default": null
+    },
+    {
+      "name": "external_three_ds_authentication_attempted",
+      "type": [
+        {
+          "type": "boolean",
+          "connect.default": false
+        },
+        "null"
+      ],
+      "default": false
+    },
+    {
+      "name": "authentication_connector",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "authentication_id",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "fingerprint_id",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "payment_method_billing_address_id",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "charge_id",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "client_source",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "client_version",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "profile_id",
+      "type": {
+        "type": "string",
+        "connect.default": "default_profile"
+      },
+      "default": "default_profile"
+    },
+    {
+      "name": "organization_id",
+      "type": {
+        "type": "string",
+        "connect.default": "default_org"
+      },
+      "default": "default_org"
+    },
+    {
+      "name": "card_network",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "shipping_cost",
+      "type": [
+        "null",
+        "long"
+      ],
+      "default": null
+    },
+    {
+      "name": "order_tax_amount",
+      "type": [
+        "null",
+        "long"
+      ],
+      "default": null
+    },
+    {
+      "name": "request_extended_authorization",
+      "type": [
+        "null",
+        "boolean"
+      ],
+      "default": null
+    },
+    {
+      "name": "extended_authorization_applied",
+      "type": [
+        "null",
+        "boolean"
+      ],
+      "default": null
+    },
+    {
+      "name": "capture_before",
+      "type": [
+        "null",
+        {
+          "type": "long",
+          "connect.version": 1,
+          "connect.name": "io.debezium.time.MicroTimestamp"
+        }
+      ],
+      "default": null
+    },
+    {
+      "name": "card_discovery",
+      "type": [
+        "null",
+        {
+          "type": "string",
+          "connect.version": 1,
+          "connect.parameters": {
+            "allowed": "manual,saved_card,click_to_pay"
+          },
+          "connect.name": "io.debezium.data.Enum"
+        }
+      ],
+      "default": null
+    },
+    {
+      "name": "issuer_error_code",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "processor_merchant_id",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "setup_future_usage_applied",
+      "type": [
+        "null",
+        {
+          "type": "string",
+          "connect.version": 1,
+          "connect.parameters": {
+            "allowed": "on_session,off_session"
+          },
+          "connect.name": "io.debezium.data.Enum"
+        }
+      ],
+      "default": null
+    },
+    {
+      "name": "routing_approach",
+      "type": [
+        "null",
+        {
+          "type": "string",
+          "connect.version": 1,
+          "connect.parameters": {
+            "allowed": "success_rate_exploitation,success_rate_exploration,contract_based_routing,debit_routing,rule_based_routing,volume_based_routing,default_fallback,straight_through_routing"
+          },
+          "connect.name": "io.debezium.data.Enum"
+        }
+      ],
+      "default": null
+    },
+    {
+      "name": "connector_request_reference_id",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "network_transaction_id",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "is_overcapture_enabled",
+      "type": [
+        "null",
+        "boolean"
+      ],
+      "default": null
+    },
+    {
+      "name": "is_stored_credential",
+      "type": [
+        "null",
+        "boolean"
+      ],
+      "default": null
+    },
+    {
+      "name": "authorized_amount",
+      "type": [
+        "null",
+        "long"
+      ],
+      "default": null
+    },
+    {
+      "name": "extended_authorization_last_applied_at",
+      "type": [
+        "null",
+        {
+          "type": "long",
+          "connect.version": 1,
+          "connect.name": "io.debezium.time.MicroTimestamp"
+        }
+      ],
+      "default": null
+    },
+    {
+      "name": "tokenization",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "retry_type",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "network_transaction_link_id",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "sender_payment_instrument_id",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "external_threeds_authentication_type",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "fingerprint_type",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "active_frm_id",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    }
+  ],
+  "connect.name": "tohaku.oltp.fxexport.public.payment_attempt.Value"
+}

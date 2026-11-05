@@ -1,0 +1,42 @@
+[build-system]
+requires = ["hatchling==1.27.0"]
+build-backend = "hatchling.build"
+[project]
+name = "tohaku-lake"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "dagster==1.13.28",
+  "dagster-webserver==1.13.28",
+  "dagster-dbt==0.29.28",
+  "dbt-core==1.12.6",
+  "dbt-trino==1.11.0",
+  "trino==0.340.0",
+  "confluent-kafka[avro,schemaregistry]==2.11.1",
+  "httpx==0.28.1",
+  "PyYAML==6.0.2",
+]
+[dependency-groups]
+test = ["pytest==8.4.2"]
+lint = ["ruff==0.14.0"]
+[tool.uv]
+default-groups = ["test", "lint"]
+[tool.hatch.build.targets.wheel]
+packages = ["src/tohaku_lake"]
+[tool.pytest.ini_options]
+pythonpath = ["tests"]
+markers = [
+  "runtime: requires Kafka and the schema registry",
+  "lake: requires the lake stack (RustFS, Lakekeeper, Trino)",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = [".venv"]
+
+[tool.ruff.lint]
+# pycodestyle errors, pyflakes, import order, bugbear, pyupgrade
+select = ["E", "F", "I", "B", "UP"]
+# Line length is owned by the formatter; long SQL and message strings stay intact.
+ignore = ["E501"]

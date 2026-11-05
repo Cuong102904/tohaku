@@ -1,0 +1,33 @@
+"""Endpoints of the stack, read from TOHAKU_* environment variables (host-side defaults)."""
+
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Settings:
+    kafka_bootstrap: str = "127.0.0.1:19092"
+    registry_url: str = "http://127.0.0.1:18081"
+    connect_url: str = "http://127.0.0.1:18083"
+    trino_url: str = "http://127.0.0.1:18080"
+    lakekeeper_url: str = "http://127.0.0.1:18181"
+    topic_prefix: str = "tohaku.oltp"
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str] | None = None) -> "Settings":
+        env = os.environ if env is None else env
+        defaults = cls()
+
+        def pick(name: str, default: str) -> str:
+            value = env.get("TOHAKU_" + name, "").strip()
+            return value or default
+
+        return cls(
+            kafka_bootstrap=pick("KAFKA_BOOTSTRAP", defaults.kafka_bootstrap),
+            registry_url=pick("REGISTRY_URL", defaults.registry_url),
+            connect_url=pick("CONNECT_URL", defaults.connect_url),
+            trino_url=pick("TRINO_URL", defaults.trino_url),
+            lakekeeper_url=pick("LAKEKEEPER_URL", defaults.lakekeeper_url),
+            topic_prefix=pick("TOPIC_PREFIX", defaults.topic_prefix),
+        )
