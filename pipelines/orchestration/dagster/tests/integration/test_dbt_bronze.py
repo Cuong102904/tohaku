@@ -11,11 +11,12 @@ every sink commit takes a minute. Tests run in file order and build on the same 
 """
 
 import hashlib
+import json
 import subprocess
 import sys
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -60,7 +61,7 @@ class World:
     def table(self, name: str) -> str:
         return f'iceberg.{self.namespace}."{name}"'
 
-    def dbt(self, *args: str) -> str:
+    def dbt(self, *args: str, variables: dict | None = None) -> str:
         """Run dbt against this run's namespace; fail with its output on a non-zero exit."""
         command = [
             str(Path(sys.executable).parent / "dbt"),
@@ -74,7 +75,7 @@ class World:
             "--log-path",
             str(self.target_dir / "logs"),
             "--vars",
-            f"{{schema: {self.namespace}}}",
+            json.dumps({"schema": self.namespace, **(variables or {})}),  # JSON is valid YAML
         ]
         result = subprocess.run(command, capture_output=True, text=True, cwd=DBT_PROJECT)
         assert result.returncode == 0, f"dbt {args} failed:\n{result.stdout}\n{result.stderr}"
@@ -296,6 +297,52 @@ def test_ic06_duplicates_collapsed(world: World):
 
     world.dbt("run", "--select", "bronze")  # a run with nothing new changes nothing
     assert _scalar(f"SELECT count(*) FROM {cdc}") == 102
+
+
+def test_ic06_replay_after_originals_left_the_window(world: World):
+    """A replay re-enters _raw with a fresh received_at; its original in cdc is older than the
+    window. The anti-join must still find the original (it prunes by source_ts_ms)."""
+    raw = world.table(ATTEMPT_RAW)
+    cdc = world.table("cdc_payment_attempt")
+    clean = _scalar(f"SELECT count(*) FROM {cdc}")
+    assert clean == 102
+    raw_count = _scalar(f"SELECT count(*) FROM {raw}")
+
+    for index in range(50):  # same pk and lsn as the originals
+        _emit_attempt(world, "c", index, lsn=1000 + index)
+    world.producer.flush()
+    world.sink.wait_commit(ATTEMPT_RAW, raw_count + 50)
+
+    # Window that starts after every original row, so only replays are in it.
+    newest_original = _scalar(f"SELECT max(received_at) FROM {cdc}")
+    start = (newest_original + timedelta(seconds=1)).astimezone(UTC)
+    assert (
+        _scalar(
+            f"SELECT count(*) FROM {cdc} WHERE received_at >= from_iso8601_timestamp('{start.isoformat()}')"
+        )
+        == 0
+    )
+    in_window = _scalar(
+        f"SELECT count(*) FROM {raw} WHERE received_at >= from_iso8601_timestamp('{start.isoformat()}')"
+    )
+    assert in_window >= 50, "precondition: the replays must be inside the window"
+
+    world.dbt(
+        "run",
+        "--select",
+        "bronze",
+        variables={"received_window_start": start.strftime("%Y-%m-%d %H:%M:%S UTC")},
+    )
+    assert _scalar(f"SELECT count(*) FROM {cdc}") == clean
+
+
+def test_cdc_models_expire_snapshots_after_seven_days(world: World):
+    """The policy is a post-hook (Trino rejects the table property); dbt build ran it."""
+    manifest = json.loads((world.target_dir / "manifest.json").read_text())
+    for name in ("cdc_payment_attempt", "cdc_payment_intent"):
+        node = manifest["nodes"][f"model.tohaku_bronze.{name}"]
+        hooks = [hook["sql"] for hook in node["config"]["post-hook"]]
+        assert any("expire_snapshots(retention_threshold => '7d')" in sql for sql in hooks), hooks
 
 
 def test_same_id_different_merchant_both_kept(world: World):

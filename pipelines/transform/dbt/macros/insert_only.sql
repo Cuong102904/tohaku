@@ -18,14 +18,17 @@
 {%- endmacro %}
 
 {#- Condition that keeps the rows of `alias` whose (pk, source_lsn) is not in the target yet.
-    Existing rows are never updated, only appended. The target scan is pruned to the same
-    received_at window as the source, so a replay that arrives later than the window is not
-    detected (documented in the README). -#}
-{% macro insert_only(pk_columns, alias='s') -%}
+    Existing rows are never updated, only appended.
+    The target scan is pruned by business time, not by received_at: a replayed event re-enters
+    _raw with a fresh received_at but keeps its source_ts_ms, so it is still compared with its
+    original row however old that is. The bound is the day range of the incoming batch
+    (`batch`, a CTE with source_ts_ms), which lets Iceberg prune by the day partition. -#}
+{% macro insert_only(pk_columns, alias='s', batch='ranked') -%}
   NOT EXISTS (
     SELECT 1 FROM {{ this }} t
     WHERE {% for column in pk_columns %}t.{{ column }} = {{ alias }}.{{ column }}
       AND {% endfor %}t.source_lsn = {{ alias }}.source_lsn
-      AND t.received_at >= {{ cdc_window_start() }}
+      AND t.source_ts_ms >= (SELECT min(source_ts_ms) FROM {{ batch }})
+      AND t.source_ts_ms < (SELECT max(source_ts_ms) FROM {{ batch }}) + INTERVAL '1' DAY
   )
 {%- endmacro %}
