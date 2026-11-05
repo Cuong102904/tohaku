@@ -6,6 +6,10 @@ Assets, checks and jobs run in-process (``materialize`` / ``execute_in_process``
 connector; the dagster container is not needed. One run id serves the module (every sink commit
 takes a minute), so the tests run in file order and build on the same data. The multipart case
 has its own run id and connector. Set ``TOHAKU_EVIDENCE_DIR`` to keep the replay transcript.
+
+IC-07 (SIGKILL of the shared Connect worker) and IC-12 (restart of the shared Lakekeeper)
+interrupt the production sink and Debezium too: they are skipped unless
+``TOHAKU_ALLOW_DISRUPTIVE_TESTS=1``. Every other test is self-contained.
 """
 
 import os
@@ -20,6 +24,7 @@ from pathlib import Path
 import httpx
 import pytest
 from dagster import AssetSelection, DagsterInstance, RunRequest, materialize
+from support.disruptive import requires_disruptive
 from support.lake import LakeFixture
 from support.producer import TABLES, DebeziumFixtureProducer
 from support.runid import new_run_id
@@ -277,6 +282,7 @@ def world() -> Iterator[World]:
 # -- IC-07 ----------------------------------------------------------------------------------------
 
 
+@requires_disruptive
 def test_ic07_restart_no_loss(world: World):
     emit_intents(world, "ic07i", 3, lsn_base=9_000)
     emit_attempts(world, "ic07", 1000, lsn_base=10_000)
@@ -538,6 +544,7 @@ def _lakekeeper_ready(timeout_s: float = 120) -> None:
     raise TimeoutError("Lakekeeper did not come back")
 
 
+@requires_disruptive
 def test_ic12_lakekeeper_restart(world: World):
     raw_before = world.count(ATTEMPT_RAW)
     subprocess.run(
