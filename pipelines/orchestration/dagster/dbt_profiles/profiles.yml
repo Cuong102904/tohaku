@@ -1,0 +1,17 @@
+# dbt profile used by Dagster (DBT_PROFILES_DIR). Trino has no authentication on the compose
+# network nor on the host port, so there is no credential here.
+# Host side (tests, `dagster dev` on the host): defaults 127.0.0.1:18080.
+# In the dagster container: TOHAKU_TRINO_HOST=trino, TOHAKU_TRINO_PORT=8080.
+tohaku:
+  target: lake
+  outputs:
+    lake:
+      type: trino
+      method: none
+      user: tohaku-dagster
+      host: "{{ env_var('TOHAKU_TRINO_HOST', '127.0.0.1') }}"
+      port: "{{ env_var('TOHAKU_TRINO_PORT', '18080') | as_number }}"
+      database: iceberg
+      schema: bronze
+      threads: 2
+      http_scheme: http

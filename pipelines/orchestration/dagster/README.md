@@ -1,6 +1,6 @@
 # Điều phối lake (Dagster, dbt, test hỗ trợ)
 
-Module Python duy nhất của lát bronze (decision 007: một `pyproject.toml`, `uv.lock`, `.python-version` cho mỗi runtime). Package `tohaku_lake` chứa cấu hình endpoint, client registry và Trino dùng chung; Dagster và dbt sẽ được thêm vào đây ở các task sau. `pipelines/ingestion/iceberg-sink/` không có Python riêng.
+Module Python duy nhất của lát bronze (decision 007: một `pyproject.toml`, `uv.lock`, `.python-version` cho mỗi runtime). Package `tohaku_lake` chứa cấu hình endpoint, client registry và Trino dùng chung, và code location Dagster điều phối dbt (`pipelines/transform/dbt/`) cùng bảo trì Iceberg. `pipelines/ingestion/iceberg-sink/` không có Python riêng.
 
 ```bash
 uv run --project pipelines/orchestration/dagster pytest pipelines/orchestration/dagster/tests/unit -q        # không cần stack
@@ -8,6 +8,77 @@ uv run --project pipelines/orchestration/dagster pytest pipelines/orchestration/
 ```
 
 Marker: `runtime` (cần Kafka và registry), `lake` (cần RustFS, Lakekeeper, Trino). Test unit chạy không cần stack.
+
+## Dagster
+
+### Chạy
+
+Trong compose (profile `lake`, image `tohaku-lake-dagster:0.1.0` build từ `Dockerfile` của module này):
+
+```bash
+docker compose -f docker-compose.yml -f infra/services/kafka-connect/lake.compose.yml --profile lake up -d --build dagster
+# UI: http://127.0.0.1:13000 (TOHAKU_DAGSTER_PORT)
+```
+
+Container chạy `dagster dev -m tohaku_lake.definitions`, mount `pipelines/transform/dbt` (đọc ghi: dbt viết manifest và artefact vào `target/`, đã gitignore) và volume `dagster-home` (`DAGSTER_HOME`, lịch sử run). Chạy với uid của chủ repo (`TOHAKU_SECRET_UID`, mặc định 1000). Không mount secret nào: Trino không có xác thực, Kafka cũng vậy. Profile dbt nằm ở `dbt_profiles/profiles.yml` (`DBT_PROFILES_DIR`), đọc host/port Trino từ `TOHAKU_TRINO_HOST`/`TOHAKU_TRINO_PORT` (container: `trino:8080`; host: `127.0.0.1:18080`).
+
+Trên host (không cần container): `uv run --project pipelines/orchestration/dagster dagster dev -m tohaku_lake.definitions`.
+
+Cổng mặc định 13000 trùng cổng mặc định của Grafana (profile `monitoring`); bật cả hai thì đặt `TOHAKU_DAGSTER_PORT` hoặc `TOHAKU_GRAFANA_PORT` khác đi.
+
+### Asset và partition
+
+- `bronze/cdc_payment_intent`, `bronze/cdc_payment_attempt`: hai model dbt (`@dbt_assets` từ manifest, `dbt build`, nên test dbt cũng chạy và làm run thất bại nếu đỏ). Source `_raw` hiện như asset ngoài (`bronze/cdc_<bảng>_raw`), không materialize được.
+- Partition theo **ngày của `received_at`** (UTC), `DailyPartitionsDefinition(start_date="2026-01-01", end_offset=1)`; `end_offset=1` để ngày hôm nay (chưa hết) cũng là một partition. Một run partition truyền `--vars '{schema, received_window_start: <ngày> 00:00 UTC, received_window_end: <ngày+1> 00:00 UTC}'`. Backfill một ngày là chạy lại insert-only cho đúng các dòng nhận trong ngày đó, idempotent. Chạy nhiều ngày một lúc là một lệnh dbt (`BackfillPolicy.single_run`).
+- Resource `lake` (`LakeResource`): endpoint Trino/Kafka, prefix topic, tên connector sink, và `schema_name` (namespace Iceberg: `bronze` ở production, `test_<run_id>` trong test).
+
+### Lịch (giờ UTC)
+
+| Lịch | Cron | Job | Việc |
+|---|---|---|---|
+| `bronze_dbt_schedule` | `*/10 * * * *` | `bronze_dbt_job` | partition hôm nay; trong giờ đầu của ngày (00:00-00:59) chạy luôn hôm qua và hôm nay trong một run, để dòng sink commit sau nửa đêm mà `received_at` thuộc hôm qua không bị bỏ lại |
+| `optimize_raw_schedule` | `0 * * * *` | `optimize_raw` | `ALTER TABLE ... EXECUTE optimize WHERE received_at < TIMESTAMP '<hôm nay> 00:00:00 UTC'` trên hai bảng `_raw`, không đụng partition sink đang ghi |
+| `optimize_bronze_schedule` | `0 2 * * *` | `optimize_bronze` | optimize `cdc_<bảng>` với `source_ts_ms < TIMESTAMP '<hôm nay> 00:00:00'` |
+| `expire_schedule` | `0 3 * * *` | `expire` | `expire_snapshots` rồi `remove_orphan_files` cho cả bốn bảng (`_raw` 3 ngày, `cdc_` 7 ngày), sau đó xoá dòng `_raw` nhận trước nửa đêm UTC của 3 ngày trước, có chốt chặn (dưới) |
+
+Các lịch mặc định **STOPPED**; bật trong UI, hoặc đặt `TOHAKU_DAGSTER_SCHEDULES=running`. Lý do: bảng `bronze.cdc_<bảng>_raw` chỉ có sau khi sink nhận event đầu tiên, và dbt build lỗi khi source chưa có. Job bảo trì bỏ qua bảng chưa tồn tại.
+
+**Chốt chặn xoá `_raw`** (`check_raw_retention`): job `expire` từ chối xoá (raise `RawRetentionBlocked`, run đỏ, không xoá dòng nào của bảng đó) khi (1) chưa từng có lần materialize thành công của cả hai asset dbt, hoặc lần gần nhất không muộn hơn `received_at` lớn nhất trong phần sẽ xoá (đọc từ Dagster instance; config `last_dbt_success` chỉ để test hoặc ghi đè có chủ ý), hoặc (2) còn dòng sẽ xoá mà `(pk, source_lsn)` chưa có trong `cdc_<bảng>` (anti-join). Điều (2) cần vì asset được partition: một lần chạy thành công của hôm nay không chứng minh ngày bị xoá đã từng được nạp. Cách gỡ: backfill partition của các ngày đó rồi chạy lại `expire`.
+
+### Asset check
+
+Bốn check, mỗi check gắn vào cả hai asset (UI: 4 check, 8 kết quả):
+
+| Check | Đạt khi |
+|---|---|
+| `no_duplicate_key` | `count(*) = count(distinct (pk, merchant_id, source_lsn))` trên `cdc_<bảng>` |
+| `delete_has_payload` | không có dòng `is_deleted` mà cột khoá null |
+| `raw_to_bronze_lag` | `max(received_at)` của `_raw` trừ của `cdc_<bảng>` < 20 phút |
+| `sink_lag` | lag của consumer group `connect-<connector>` (admin API, `read_committed`) ≤ 1.000 message mỗi partition, và offset lớn nhất trong `_raw` của mỗi partition ≥ end offset − 1 − 1.000 (so offset, không đếm, vì marker transaction để lại khoảng trống) |
+
+Bảng chưa tồn tại thì check đạt kèm ghi chú.
+
+### Runbook: nạp lại từ Kafka
+
+Backfill từ `_raw` được tối đa 3 ngày (retention `_raw`). Xa hơn, tới 7 ngày retention Kafka:
+
+```bash
+bash pipelines/ingestion/iceberg-sink/scripts/replay.sh tohaku-iceberg-cdc tohaku.oltp.public.payment_attempt 0 <offset>
+```
+
+Script dừng connector (`PUT /connectors/<c>/stop`), chờ `STOPPED`, `PATCH /connectors/<c>/offsets` về offset cần, `PUT /resume`, chờ `RUNNING` (KIP-875, Kafka Connect 4.1). `_raw` nhận lại các record; record giữ timestamp Kafka nên `received_at` giữ ngày cũ: backfill các partition ngày đó trong Dagster, insert-only chặn trùng nên `cdc_` không đổi số dòng (IC-14). Tìm offset theo thời điểm: `kafka-get-offsets.sh --time <ms>` trong container `kafka`.
+
+### Test tích hợp (`tests/integration/test_dagster_lake.py`, ~12 phút)
+
+Chạy asset, check và job ngay trong tiến trình (`materialize`, `execute_in_process`), resource trỏ `127.0.0.1` và namespace `test_<run_id>`; không cần container dagster. IC-07 (SIGKILL worker Connect giữa batch 1.000 event, `_raw` = 1.000 offset khác nhau, `cdc_` = 1.000), IC-11 (8 kết quả check đạt; chèn tay một dòng trùng thì `no_duplicate_key` đỏ; xoá và chạy lại partition thì xanh lại), `test_late_commit_not_dropped`, IC-09 (3 commit, optimize còn 1 file, expire còn 1 snapshot, số dòng không đổi; ca multipart), IC-12 (restart Lakekeeper), IC-14 (`replay.sh` về offset 0), `test_raw_retention_blocked_when_dbt_stale`. `TOHAKU_EVIDENCE_DIR` giữ transcript replay và danh sách file của ca multipart.
+
+### Phát hiện khi dựng
+
+- **Trino 484, `optimize WHERE`**: chỉ nhận vị từ mà partition thực thi trọn. Trên `day(received_at)` phải là `received_at < TIMESTAMP '<ngày> 00:00:00 UTC'`; `received_at < DATE '<ngày>'` hay một mốc giữa ngày đều lỗi `Unexpected FilterNode found in plan`.
+- **Trino 484, anti-join**: `NOT EXISTS` tương quan trên biểu thức `CASE` lỗi `Given correlated subquery is not supported`; chốt chặn retention dùng `LEFT JOIN ... WHERE c.source_lsn IS NULL`.
+- `expire_snapshots`/`remove_orphan_files` với ngưỡng dưới mức tối thiểu của catalog cần `SET SESSION iceberg.expire_snapshots_min_retention`/`remove_orphan_files_min_retention` trên **cùng kết nối** (`trino.execute_all`).
+- `received_at` là timestamp record Kafka (xem README `iceberg-sink`), nên watermark/partition của dbt theo ngày ghi vào Kafka. Một record tới sink trễ hơn `max(received_at) - 1 h` vẫn vào `cdc_` vì run partition dùng cửa sổ cả ngày, không dùng watermark mặc định.
+- Giờ: session Trino theo múi giờ máy khách (ở đây `Asia/Ho_Chi_Minh`); mọi mốc trong code là UTC tường minh.
 
 ## Phiên bản ghim (lấy lúc dựng, 2026-11-06)
 
@@ -31,6 +102,10 @@ Marker: `runtime` (cần Kafka và registry), `lake` (cần RustFS, Lakekeeper, 
 | `TOHAKU_TRINO_URL` | `http://127.0.0.1:18080` |
 | `TOHAKU_LAKEKEEPER_URL` | `http://127.0.0.1:18181` |
 | `TOHAKU_TOPIC_PREFIX` | `tohaku.oltp` |
+| `TOHAKU_SINK_CONNECTOR` | `tohaku-iceberg-cdc` (group của `sink_lag`: `connect-<tên>`) |
+| `TOHAKU_TRINO_HOST`, `TOHAKU_TRINO_PORT` | `127.0.0.1`, `18080` (profile dbt) |
+| `TOHAKU_DBT_PROJECT_DIR` | `pipelines/transform/dbt` của checkout (container: `/opt/tohaku/dbt`) |
+| `TOHAKU_DAGSTER_SCHEDULES` | `stopped` (`running` để bật sẵn bốn lịch) |
 
 ## Test hỗ trợ (`tests/support/`)
 

@@ -11,6 +11,8 @@ TRACKED = [
     REPO / "docker-compose.yml",
     REPO / "infra" / "services" / "kafka-connect" / "lake.compose.yml",
     REPO / "infra" / "services" / "kafka-connect" / "Dockerfile",
+    REPO / "pipelines" / "orchestration" / "dagster" / "Dockerfile",
+    REPO / "pipelines" / "orchestration" / "dagster" / "dbt_profiles" / "profiles.yml",
     TEMPLATE,
 ]
 # Default credential of the RustFS image; must never appear in a tracked file.

@@ -13,6 +13,7 @@ class Settings:
     trino_url: str = "http://127.0.0.1:18080"
     lakekeeper_url: str = "http://127.0.0.1:18181"
     topic_prefix: str = "tohaku.oltp"
+    sink_connector: str = "tohaku-iceberg-cdc"
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Settings":
@@ -30,4 +31,5 @@ class Settings:
             trino_url=pick("TRINO_URL", defaults.trino_url),
             lakekeeper_url=pick("LAKEKEEPER_URL", defaults.lakekeeper_url),
             topic_prefix=pick("TOPIC_PREFIX", defaults.topic_prefix),
+            sink_connector=pick("SINK_CONNECTOR", defaults.sink_connector),
         )

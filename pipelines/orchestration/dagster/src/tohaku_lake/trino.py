@@ -34,3 +34,17 @@ def query(sql: str, trino_url: str | None = None) -> list[tuple]:
 def execute(sql: str, trino_url: str | None = None) -> None:
     """Run a statement for its effect (DDL, INSERT, ALTER TABLE EXECUTE)."""
     query(sql, trino_url)
+
+
+def execute_all(statements: list[str], trino_url: str | None = None) -> list[list[tuple]]:
+    """Run statements in order on one connection, so ``SET SESSION`` applies to the later ones."""
+    connection = _connect(trino_url)
+    try:
+        results = []
+        for sql in statements:
+            cursor = connection.cursor()
+            cursor.execute(sql)
+            results.append([tuple(row) for row in cursor.fetchall()])
+        return results
+    finally:
+        connection.close()

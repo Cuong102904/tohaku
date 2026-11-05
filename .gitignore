@@ -5,3 +5,5 @@
 __pycache__/
 *.pyc
 .pytest_cache/
+# Dagster CLI on the host without DAGSTER_HOME keeps a temporary instance here.
+.tmp_dagster_home_*/
