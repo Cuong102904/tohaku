@@ -14,3 +14,32 @@ scrape_configs:
   # Present only when the source-network overlay adds postgres-exporter.
   - job_name: postgres
     static_configs: [{targets: ["postgres-exporter:9187"]}]
+
+  # Lake profile. Targets are down (CdcTargetDown) while the `lake` profile is off.
+  # Second status exporter, bound to the Iceberg sink connector. Its series are renamed so the
+  # CDC rules and dashboard, which assume the Debezium connector, never see the sink's state.
+  - job_name: connect-status-lake
+    static_configs: [{targets: ["connect-status-exporter-lake:9405"]}]
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: tohaku_connect_state
+        target_label: __name__
+        replacement: tohaku_lake_sink_state
+      - source_labels: [__name__]
+        regex: tohaku_connect_status_scrape_success
+        target_label: __name__
+        replacement: tohaku_lake_sink_status_scrape_success
+  # Lakekeeper serves Prometheus metrics on its separate metrics port (9000), not on 8181.
+  - job_name: lakekeeper
+    static_configs: [{targets: ["lakekeeper:9000"]}]
+  # Trino /metrics needs a user header (no authentication configured) and exposes ~8k series;
+  # keep only the query counters. `up` is what TrinoDown uses.
+  - job_name: trino
+    metrics_path: /metrics
+    http_headers:
+      X-Trino-User: {values: ["prometheus"]}
+    static_configs: [{targets: ["trino:8080"]}]
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: trino_execution_name_QueryManager_(RunningQueries|QueuedQueries)
+        action: keep

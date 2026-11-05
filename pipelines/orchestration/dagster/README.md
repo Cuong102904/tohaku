@@ -7,7 +7,9 @@ uv run --project pipelines/orchestration/dagster pytest pipelines/orchestration/
 uv run --project pipelines/orchestration/dagster pytest pipelines/orchestration/dagster/tests/integration -q # cần stack lake đang chạy
 ```
 
-Marker: `runtime` (cần Kafka và registry), `lake` (cần RustFS, Lakekeeper, Trino). Test unit chạy không cần stack.
+Marker: `runtime` (cần Kafka và registry), `lake` (cần RustFS, Lakekeeper, Trino). Test unit chạy không cần stack. CI (`.github/workflows/lake.yml`) chạy ruff, test unit và `dbt parse` với profile mẫu (không mở kết nối tới Trino); test tích hợp chạy tay (~12 phút cho `test_dagster_lake.py`, ~7 phút cho `test_sink.py`).
+
+**Phụ thuộc:** đọc/ghi qua Trino (profile `lake`), đọc offset Kafka (admin API) và trạng thái sink qua Connect REST. Không ghi vào Kafka hay Connect ở production; test tích hợp thì tạo topic, connector và namespace riêng theo `run_id`. **Đầu vào:** `bronze.cdc_<bảng>_raw` (do sink ghi). **Đầu ra:** `bronze.cdc_<bảng>`, kết quả asset check, bảng đã optimize/expire.
 
 ## Dagster
 
@@ -36,7 +38,7 @@ Cổng mặc định là 13001 vì Grafana (profile `monitoring`) giữ 13000.
 
 | Lịch | Cron | Job | Việc |
 |---|---|---|---|
-| `bronze_dbt_schedule` | `*/10 * * * *` | `bronze_dbt_job` | mỗi tick một run gộp hai partition **hôm qua và hôm nay** (insert-only nên ngày thứ hai rẻ); bỏ qua tick (`SkipReason`) khi một run của job còn `QUEUED`/`STARTING`/`STARTED` |
+| `bronze_dbt_schedule` | `*/10 * * * *` | `bronze_dbt_job` | mỗi tick một run gộp hai partition **hôm qua và hôm nay** (insert-only nên ngày thứ hai rẻ); bỏ qua tick (`SkipReason`) khi một run của job còn `QUEUED`/`STARTING`/`STARTED`/`CANCELING` |
 | `optimize_raw_schedule` | `0 * * * *` | `optimize_raw` | `ALTER TABLE ... EXECUTE optimize WHERE received_at < TIMESTAMP '<hôm nay> 00:00:00 UTC'` trên hai bảng `_raw`, không đụng partition sink đang ghi |
 | `optimize_bronze_schedule` | `0 2 * * *` | `optimize_bronze` | optimize `cdc_<bảng>` với `source_ts_ms < TIMESTAMP '<hôm nay> 00:00:00'` |
 | `expire_schedule` | `0 3 * * *` | `expire` | `expire_snapshots` rồi `remove_orphan_files` cho cả bốn bảng (`_raw` 3 ngày, `cdc_` 7 ngày), sau đó xoá dòng `_raw` nhận trước nửa đêm UTC của 3 ngày trước, có chốt chặn (dưới) |
@@ -61,6 +63,8 @@ Bốn check, mỗi check gắn vào cả hai asset (UI: 4 check, 8 kết quả):
 | `sink_lag` | lag của consumer group `connect-<connector>` (admin API, `read_committed`) ≤ 1.000 message mỗi partition, và offset lớn nhất trong `_raw` của mỗi partition ≥ end offset − 1 − 1.000 (so offset, không đếm, vì marker transaction để lại khoảng trống) |
 
 Bảng chưa tồn tại thì check đạt kèm ghi chú.
+
+Prometheus không scrape Dagster. `sink_lag` là chỗ duy nhất đo lag theo offset **đã commit** của group sink; alert `LakeSinkNoCommit` chỉ thấy lag fetch của consumer (xem `pipelines/ingestion/iceberg-sink/README.md` mục Monitoring). Check chỉ chạy khi asset được materialize hoặc khi chạy check tay, nên lịch phải bật thì mới có tín hiệu đều.
 
 ### Runbook: nạp lại từ Kafka
 

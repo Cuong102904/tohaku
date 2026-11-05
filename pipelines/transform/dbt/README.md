@@ -2,6 +2,8 @@
 
 Project dbt biến `bronze.cdc_<bảng>_raw` (sink Iceberg ghi, lồng nhau, kiểu thô của Avro) thành `bronze.cdc_<bảng>`: mỗi thay đổi một dòng, kiểu dữ liệu đúng nghĩa, ghi vĩnh viễn. Hợp đồng cột nằm ở `docs/superpowers/specs/2026-11-06-bronze-iceberg-ingest-design.md` §4.2. dbt không có virtualenv riêng: `dbt-core` và `dbt-trino` là dependency của project Dagster (`pipelines/orchestration/dagster/`).
 
+**Phụ thuộc:** Trino (profile `lake`) đọc/ghi catalog `iceberg` qua Lakekeeper. **Đầu vào:** `bronze.cdc_<bảng>_raw` (sink Iceberg ghi). **Đầu ra:** `bronze.cdc_<bảng>` và kết quả 8 data test. Lịch chạy và backfill do Dagster lo (`pipelines/orchestration/dagster/README.md`).
+
 ## Chạy
 
 ```bash
@@ -36,4 +38,12 @@ Profile mẫu trỏ `127.0.0.1:${TOHAKU_TRINO_PORT:-18080}`, catalog `iceberg`, 
 ## Test
 
 - Đơn vị (không cần stack): `tests/unit/test_type_map.py`, `tests/unit/test_cdc_flatten_render.py` trong project Dagster.
+- `dbt parse` không mở kết nối tới Trino, nên chạy được offline với profile mẫu (CI `.github/workflows/lake.yml` làm vậy, đặt `TOHAKU_TRINO_PORT=1` để mọi lần thử kết nối đều lỗi):
+
+```bash
+mkdir -p /tmp/dbt-profiles && cp pipelines/transform/dbt/profiles.yml.example /tmp/dbt-profiles/profiles.yml
+TOHAKU_TRINO_PORT=1 uv run --project pipelines/orchestration/dagster dbt parse \
+  --project-dir pipelines/transform/dbt --profiles-dir /tmp/dbt-profiles --no-partial-parse
+```
+
 - Tích hợp (cần stack profile `lake`): `tests/integration/test_dbt_bronze.py`, IC-04, IC-06, IC-08, IC-10. Mỗi lần chạy dùng namespace `test_<run_id>` và connector sink riêng, dọn khi xong.

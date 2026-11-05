@@ -11,6 +11,11 @@
     "upstream_checksum": "86121d1742950760e960a1f11e138c6178371cc8",
     "upstream_checksum_url": "https://repo.maven.apache.org/maven2/io/debezium/debezium-connector-postgres/3.3.2.Final/debezium-connector-postgres-3.3.2.Final-plugin.tar.gz.sha1"
   },
+  "apicurio_converter": {
+    "url": "https://repo.maven.apache.org/maven2/io/apicurio/apicurio-registry-distro-connect-converter/3.3.3/apicurio-registry-distro-connect-converter-3.3.3.tar.gz",
+    "sha256": "1c28bb0fc4e737f56bba389a936535565607d89502458d5f28bbe4c02ac4bb3a",
+    "note": "verified by ADD --checksum in the Connect Dockerfile"
+  },
   "iceberg_sink": {
     "url": "https://hub-downloads.confluent.io/api/plugins/iceberg/iceberg-kafka-connect/versions/1.9.2/iceberg-iceberg-kafka-connect-1.9.2.zip",
     "sha256": "85f87006000b201d3266166b82ef7bf569f2819d0b1387679db6531dc7394916",
@@ -27,12 +32,13 @@
     "quay.io/lakekeeper/catalog:v0.14.2": "sha256:9ad8de17a4d291d355215791ee7410409dcaea83cee04ed9279725b6905a4b85",
     "trinodb/trino:484": "sha256:2704eb53935af5e582d63d6033e9bf99d20c325e9b0e30b1016ef59a4773979f",
     "postgres:17.11": "sha256:748a18a54d3842d43bc156f0840d78029b8d349e0feca98c12b9c4ce3404a6b3",
-    "curlimages/curl:8.17.0": "sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40"
+    "curlimages/curl:8.17.0": "sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40",
+    "apicurio/apicurio-registry:3.3.3": "sha256:c9cae4c90ce46538abf673c68eb591345f23bcc6c2aa6bfd47189adcf609d8f1"
   },
   "built_images": {
-    "tohaku-cdc-kafka:4.1.1": "sha256:3f278049ba88708363b19f10950c761a813f52652affbed379e7a7a87ab3783a",
-    "tohaku-cdc-connect:4.1.1-3.3.2-iceberg1.9.2": "sha256:4067051f577102e817c71bcf67bc21c9b7d0857012d3aa9c474f4c151a623a5b",
-    "tohaku-cdc-tools:0.1.0": "sha256:a0275df2bf93595ad44476945d08a52e969b7b623b2db3679af6fc1b95c36994",
-    "tohaku-lake-dagster:0.1.0": "sha256:8b006594e7dc04406bf7b410f4ca81f2f4d41c363ec737520e459a1b55556d68"
+    "tohaku-cdc-kafka:4.1.1": "sha256:21d4577ab6259a27cf833c4c3667327961759ad63ab83b3aca57fca80c167448",
+    "tohaku-cdc-connect:4.1.1-3.3.2-iceberg1.9.2": "sha256:d963a16663f667e3ee1ada59d5ead63689e64b22fabbb43cb30d39b7cd6b57e9",
+    "tohaku-cdc-tools:0.1.0": "sha256:b76b0aa45bcdcc8540ba6a11158a3dc8c9cc87834eb5a7749dc240beb72c2f9b",
+    "tohaku-lake-dagster:0.1.0": "sha256:6671addfa3f002892024d1888f980f262265e1f315272cb6d2ddeee842b265df"
   }
 }
