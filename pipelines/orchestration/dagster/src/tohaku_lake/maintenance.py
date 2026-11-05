@@ -102,14 +102,30 @@ def expire_sql(table: str, retention: str, schema: str = "bronze") -> list[str]:
 
 
 def raw_retention_cutoff(now: datetime, days: int = RAW_ROW_RETENTION_DAYS) -> datetime:
-    """Midnight UTC ``days`` days back: day-aligned, so the delete drops whole partitions."""
+    """Midnight UTC ``days`` days back: day-aligned on the ``day(received_at)`` partitions, so
+    whole old days go (as row-level deletes; ``optimize``/``expire`` reclaim the files)."""
     return _midnight(now.astimezone(UTC).date() - timedelta(days=days))
 
 
 def raw_retention_sql(table: str, cutoff: datetime, schema: str = "bronze") -> str:
+    """Delete ``_raw`` rows received before ``cutoff`` whose (pk, source_lsn) is already in the
+    clean table. The membership test is in the DELETE itself, so a row the sink commits between
+    the guard's check and this statement is never removed unmerged. (An uncorrelated row IN
+    subquery: Trino 484 rejects the correlated EXISTS form.)"""
     if not table.endswith("_raw"):
         raise ValueError(f"raw retention only applies to _raw tables, got {table!r}")
-    return f"DELETE FROM {qualified(table, schema)} WHERE received_at < {_utc_literal(cutoff)}"
+    source = _source_of(table)
+    key = SOURCE_TABLES[source]
+    raw_key = ",\n       ".join(
+        f"CASE WHEN op = 'd' THEN before.{column} ELSE after.{column} END" for column in key
+    )
+    return (
+        f"DELETE FROM {qualified(table, schema)}\n"
+        f"WHERE received_at < {_utc_literal(cutoff)}\n"
+        f"  AND ({raw_key},\n       source.lsn) IN (\n"
+        f"    SELECT {', '.join(key)}, source_lsn FROM {qualified(clean_table(source), schema)}\n"
+        f"  )"
+    )
 
 
 def newest_doomed_sql(table: str, cutoff: datetime, schema: str = "bronze") -> str:

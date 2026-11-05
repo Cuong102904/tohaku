@@ -19,14 +19,19 @@ from pathlib import Path
 
 import httpx
 import pytest
-from dagster import AssetSelection, DagsterInstance, materialize
+from dagster import AssetSelection, DagsterInstance, RunRequest, materialize
 from support.lake import LakeFixture
 from support.producer import TABLES, DebeziumFixtureProducer
 from support.runid import new_run_id
 from support.sink import COMMIT_MS, SinkFixture
 
 from tohaku_lake import kafka_admin, trino
-from tohaku_lake.assets_dbt import bronze_dbt, dbt_resource
+from tohaku_lake.assets_dbt import (
+    RANGE_START_TAG,
+    bronze_dbt,
+    dbt_resource,
+    evaluate_bronze_schedule,
+)
 from tohaku_lake.checks import ALL_CHECKS
 from tohaku_lake.maintenance import expire, optimize_bronze, optimize_raw, raw_retention_cutoff
 from tohaku_lake.registry import delete_subject
@@ -308,20 +313,35 @@ def test_ic11_checks(world: World):
 # -- Review focus 3 -------------------------------------------------------------------------------
 
 
-def test_late_commit_not_dropped(world: World):
-    now = datetime.now(UTC)
-    clean_max = _scalar(f"SELECT max(received_at) FROM {world.table(ATTEMPT)}")
-    raw_before = world.count(ATTEMPT_RAW)
+def _count_or_zero(world: World, table: str) -> int:
+    exists = _scalar(
+        "SELECT count(*) FROM iceberg.information_schema.tables "
+        f"WHERE table_schema = '{world.namespace}' AND table_name = '{table}'"
+    )
+    return world.count(table) if exists else 0
 
+
+def test_late_commit_not_dropped(world: World):
+    """A row whose received_at (Kafka record timestamp) is yesterday, older than the bare dbt
+    watermark max(received_at) - 1 h, committed by the sink only now: the scheduled run (one
+    ranged run over yesterday + today, exactly what bronze_dbt_schedule requests) loads it.
+    Also runs on its own: it emits its own baseline rows."""
+    now = datetime.now(UTC)
+    raw_before = _count_or_zero(world, ATTEMPT_RAW)
+    intents_before = _count_or_zero(world, INTENT_RAW)
+
+    emit_intents(world, "latei", 2, lsn_base=22_000)  # dbt builds both models
+    emit_attempts(world, "latebase", 1, lsn_base=23_000)  # received now: sets the watermark
     # (a) business time ten days old, received now
     old_business = now - timedelta(days=10)
     emit_attempts(world, "lateold", 5, lsn_base=20_000, ts_ms=int(old_business.timestamp() * 1000))
-    # (b) received two hours ago (Kafka record timestamp), committed by the sink only now: older
-    #     than the default dbt watermark max(received_at) - 1 h of the clean table
-    late_received = (now - timedelta(hours=2)).replace(microsecond=0)
+    # (b) received yesterday 12:00 UTC (record timestamp), committed now: across midnight
+    yesterday = now.date() - timedelta(days=1)
+    late_received = datetime(yesterday.year, yesterday.month, yesterday.day, 12, tzinfo=UTC)
     late_ms = int(late_received.timestamp() * 1000)
     emit_attempts(world, "laterecv", 5, lsn_base=21_000, ts_ms=late_ms, timestamp_ms=late_ms)
-    world.sink.wait_commit(ATTEMPT_RAW, raw_before + 10)
+    world.sink.wait_commit(ATTEMPT_RAW, raw_before + 11)
+    world.sink.wait_commit(INTENT_RAW, intents_before + 2)
 
     # The sink's received_at is the record timestamp, so (b) really is "late".
     received = _scalar(
@@ -329,12 +349,20 @@ def test_late_commit_not_dropped(world: World):
         "WHERE after.attempt_id LIKE 'laterecv_%'"
     )
     assert received == late_received
-    assert received < clean_max - timedelta(hours=1)
 
-    for day in sorted({late_received.date(), now.date()}):
-        materialize_day(world, day)
+    request = evaluate_bronze_schedule(world.instance, datetime.now(UTC))
+    assert isinstance(request, RunRequest), request
+    assert request.tags[RANGE_START_TAG] == yesterday.isoformat()
+    result = materialize(
+        [bronze_dbt], tags=request.tags, resources=world.resources, instance=world.instance
+    )
+    assert result.success
+
+    clean_max = _scalar(f"SELECT max(received_at) FROM {world.table(ATTEMPT)}")
+    assert received < clean_max - timedelta(hours=1)  # the bare watermark would miss it
     assert world.count(ATTEMPT, "attempt_id LIKE 'lateold_%'") == 5
     assert world.count(ATTEMPT, "attempt_id LIKE 'laterecv_%'") == 5
+    assert world.count(INTENT, "payment_id LIKE 'latei_%'") == 2
     oldest = _scalar(f"SELECT min(source_ts_ms) FROM {world.table(ATTEMPT)}")
     assert oldest.date() == old_business.date()
 

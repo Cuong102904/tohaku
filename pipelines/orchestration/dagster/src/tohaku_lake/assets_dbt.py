@@ -2,10 +2,10 @@
 
 A partition is a received_at day (UTC): its run passes ``received_window_start/end`` to dbt,
 so a backfill of one day re-runs the insert-only load for exactly the rows received that day
-(idempotent). The 10-minute schedule runs today's partition; in the first hour of a day it
-runs yesterday and today as one ranged run, so rows the sink commits just after midnight with
-yesterday's received_at are not left behind. Older days: backfill (3 days of ``_raw``), then
-the Kafka replay runbook.
+(idempotent). Every 10-minute tick runs yesterday and today as one ranged run, so rows the
+sink commits after midnight with yesterday's received_at are not left behind, and skips while
+the previous run is still in flight. Older days: backfill (3 days of ``_raw``), then the Kafka
+replay runbook.
 """
 
 import json
@@ -19,16 +19,15 @@ from dagster import (
     AssetExecutionContext,
     AssetKey,
     BackfillPolicy,
+    DagsterRunStatus,
     DailyPartitionsDefinition,
     DefaultScheduleStatus,
     RunRequest,
+    RunsFilter,
     ScheduleEvaluationContext,
+    SkipReason,
     define_asset_job,
     schedule,
-)
-from dagster._core.storage.tags import (
-    ASSET_PARTITION_RANGE_END_TAG,
-    ASSET_PARTITION_RANGE_START_TAG,
 )
 from dagster_dbt import (
     DagsterDbtTranslator,
@@ -89,15 +88,21 @@ def dbt_vars(schema: str, start: datetime, end: datetime) -> dict[str, str]:
     }
 
 
+DBT_POOL = "dbt_bronze"
+
+
 @dbt_assets(
     manifest=_ensure_manifest(dbt_project),
     project=dbt_project,
     select="bronze",
     name="bronze_dbt",
     partitions_def=DAILY,
-    # A ranged run (schedule's first hour, manual backfill) is one dbt invocation.
+    # A ranged run (every schedule tick, manual backfill) is one dbt invocation.
     backfill_policy=BackfillPolicy.single_run(),
     dagster_dbt_translator=TRANSLATOR,
+    # Op-level guard for any run of these assets (UI backfills carry no job tag): the pool's
+    # limit is set in dagster.yaml.
+    pool=DBT_POOL,
 )
 def bronze_dbt(context: AssetExecutionContext, dbt: DbtCliResource, lake: LakeResource) -> Iterator:
     window = context.partition_time_window
@@ -110,17 +115,46 @@ def dbt_resource() -> DbtCliResource:
     return DbtCliResource(project_dir=dbt_project)
 
 
+# Run tag that dagster.yaml (DAGSTER_HOME) limits to one concurrent run: a manual or backfill
+# run of this job queues behind a scheduled one instead of appending the same rows twice
+# (two overlapping insert-only loads would both pass the NOT EXISTS test).
+DBT_CONCURRENCY_TAG = "tohaku/dbt-bronze"
 # Partitioned like its assets (DAILY); Dagster infers that from the selection.
-bronze_dbt_job = define_asset_job("bronze_dbt_job", selection=[bronze_dbt])
+bronze_dbt_job = define_asset_job(
+    "bronze_dbt_job", selection=[bronze_dbt], tags={DBT_CONCURRENCY_TAG: "1"}
+)
+# Same values as dagster's ASSET_PARTITION_RANGE_START/END_TAG (kept literal: that module is
+# private).
+RANGE_START_TAG = "dagster/asset_partition_range_start"
+RANGE_END_TAG = "dagster/asset_partition_range_end"
+_IN_FLIGHT = (DagsterRunStatus.QUEUED, DagsterRunStatus.STARTING, DagsterRunStatus.STARTED)
 
 
-def schedule_partition_keys(now: datetime) -> tuple[str, ...]:
-    """Partition keys a tick at ``now`` covers: today, plus yesterday during 00:00-00:59 UTC."""
+def schedule_partition_keys(now: datetime) -> tuple[str, str]:
+    """Partition keys every tick covers: yesterday and today (UTC). Insert-only makes the second
+    day cheap, and a row committed after midnight with yesterday's received_at is still loaded.
+    Rows received earlier than yesterday need a manual backfill of their partition."""
     now = now.astimezone(UTC)
-    today = now.strftime(_KEY_FORMAT)
-    if now.hour == 0:
-        return ((now - timedelta(days=1)).strftime(_KEY_FORMAT), today)
-    return (today,)
+    return ((now - timedelta(days=1)).strftime(_KEY_FORMAT), now.strftime(_KEY_FORMAT))
+
+
+def active_dbt_runs(instance) -> list:
+    """Runs of ``bronze_dbt_job`` that are queued or running on ``instance``."""
+    return list(
+        instance.get_runs(
+            filters=RunsFilter(job_name=bronze_dbt_job.name, statuses=list(_IN_FLIGHT)), limit=5
+        )
+    )
+
+
+def evaluate_bronze_schedule(instance, now: datetime) -> RunRequest | SkipReason:
+    """Skip while a previous run is still in flight; else one ranged run, yesterday + today."""
+    active = active_dbt_runs(instance)
+    if active:
+        ids = ", ".join(run.run_id[:8] for run in active)
+        return SkipReason(f"bronze_dbt_job still in flight ({ids}); not starting another load")
+    first, last = schedule_partition_keys(now)
+    return RunRequest(tags={RANGE_START_TAG: first, RANGE_END_TAG: last})
 
 
 SCHEDULE_STATUS = (
@@ -137,10 +171,5 @@ SCHEDULE_STATUS = (
     execution_timezone="UTC",
     default_status=SCHEDULE_STATUS,
 )
-def bronze_dbt_schedule(context: ScheduleEvaluationContext) -> RunRequest:
-    keys = schedule_partition_keys(context.scheduled_execution_time)
-    if len(keys) == 1:
-        return RunRequest(partition_key=keys[0])
-    return RunRequest(
-        tags={ASSET_PARTITION_RANGE_START_TAG: keys[0], ASSET_PARTITION_RANGE_END_TAG: keys[-1]}
-    )
+def bronze_dbt_schedule(context: ScheduleEvaluationContext) -> RunRequest | SkipReason:
+    return evaluate_bronze_schedule(context.instance, context.scheduled_execution_time)

@@ -33,6 +33,6 @@
     "tohaku-cdc-kafka:4.1.1": "sha256:3f278049ba88708363b19f10950c761a813f52652affbed379e7a7a87ab3783a",
     "tohaku-cdc-connect:4.1.1-3.3.2-iceberg1.9.2": "sha256:4067051f577102e817c71bcf67bc21c9b7d0857012d3aa9c474f4c151a623a5b",
     "tohaku-cdc-tools:0.1.0": "sha256:a0275df2bf93595ad44476945d08a52e969b7b623b2db3679af6fc1b95c36994",
-    "tohaku-lake-dagster:0.1.0": "sha256:4b98c937515dee7a3678853111f5e6b7367443be0ac108b9e6c320328cb602fd"
+    "tohaku-lake-dagster:0.1.0": "sha256:8b006594e7dc04406bf7b410f4ca81f2f4d41c363ec737520e459a1b55556d68"
   }
 }
