@@ -1,0 +1,31 @@
+version: 2
+
+# Column documentation comes from the type map (type_maps/); only the contract tests live here.
+models:
+  - name: cdc_payment_attempt
+    description: "Một dòng cho mỗi thay đổi của payment_attempt (insert-only theo (attempt_id, merchant_id, source_lsn))."
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "attempt_id || '|' || merchant_id || '|' || cast(source_lsn as varchar)"
+    columns:
+      - name: attempt_id
+        data_tests: [not_null]
+      - name: merchant_id
+        data_tests: [not_null]
+      - name: source_lsn
+        data_tests: [not_null]
+
+  - name: cdc_payment_intent
+    description: "Một dòng cho mỗi thay đổi của payment_intent (insert-only theo (payment_id, merchant_id, source_lsn))."
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "payment_id || '|' || merchant_id || '|' || cast(source_lsn as varchar)"
+    columns:
+      - name: payment_id
+        data_tests: [not_null]
+      - name: merchant_id
+        data_tests: [not_null]
+      - name: source_lsn
+        data_tests: [not_null]

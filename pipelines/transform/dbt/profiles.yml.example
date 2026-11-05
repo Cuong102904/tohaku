@@ -1,0 +1,15 @@
+# Copy to a profiles dir, or point DBT_PROFILES_DIR at the Dagster project's profile.
+# The local Trino has no authentication on its host endpoint.
+tohaku:
+  target: local
+  outputs:
+    local:
+      type: trino
+      method: none
+      user: tohaku-dbt
+      host: 127.0.0.1
+      port: "{{ env_var('TOHAKU_TRINO_PORT', '18080') | as_number }}"
+      database: iceberg
+      schema: bronze
+      threads: 2
+      http_scheme: http
