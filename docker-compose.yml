@@ -257,7 +257,10 @@ services:
     volumes:
       - ./pipelines/transform/dbt:/opt/tohaku/dbt
       - dagster-home:/opt/dagster/home
-    ports: ["127.0.0.1:${TOHAKU_DAGSTER_PORT:-13000}:3000"]
+      # Instance config: queued run coordinator, one bronze_dbt_job run at a time.
+      - ./pipelines/orchestration/dagster/dagster.yaml:/opt/dagster/home/dagster.yaml:ro
+    # 13001: Grafana (profile monitoring) already defaults to 13000.
+    ports: ["127.0.0.1:${TOHAKU_DAGSTER_PORT:-13001}:3000"]
     mem_limit: 2g
 volumes:
   dagster-home:

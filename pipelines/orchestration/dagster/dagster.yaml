@@ -1,0 +1,22 @@
+# Dagster instance config, mounted read-only as $DAGSTER_HOME/dagster.yaml in the dagster
+# container. Storage stays the default SQLite under DAGSTER_HOME (named volume).
+
+# Runs go through the queue, so the limits below make a second run wait instead of overlapping.
+run_coordinator:
+  module: dagster._core.run_coordinator
+  class: QueuedRunCoordinator
+
+concurrency:
+  runs:
+    # One run of bronze_dbt_job at a time (tag set on the job, tohaku_lake.assets_dbt):
+    # two overlapping insert-only loads would both append the same rows.
+    tag_concurrency_limits:
+      - key: "tohaku/dbt-bronze"
+        limit: 1
+  pools:
+    # Pool dbt_bronze (on the dbt assets) also covers asset backfills launched from the UI,
+    # which do not carry the job tag. No other op uses a pool.
+    default_limit: 1
+
+telemetry:
+  enabled: false

@@ -53,9 +53,26 @@ def test_expire_uses_the_raw_retention_for_raw_tables():
 def test_raw_retention_deletes_rows_received_before_the_cutoff():
     cutoff = datetime(2026, 11, 3, tzinfo=UTC)
     assert raw_retention_sql("cdc_payment_attempt_raw", cutoff) == (
-        'DELETE FROM iceberg.bronze."cdc_payment_attempt_raw" '
-        "WHERE received_at < TIMESTAMP '2026-11-03 00:00:00 UTC'"
+        'DELETE FROM iceberg.bronze."cdc_payment_attempt_raw"\n'
+        "WHERE received_at < TIMESTAMP '2026-11-03 00:00:00 UTC'\n"
+        "  AND (CASE WHEN op = 'd' THEN before.attempt_id ELSE after.attempt_id END,\n"
+        "       CASE WHEN op = 'd' THEN before.merchant_id ELSE after.merchant_id END,\n"
+        "       source.lsn) IN (\n"
+        '    SELECT attempt_id, merchant_id, source_lsn FROM iceberg.bronze."cdc_payment_attempt"\n'
+        "  )"
     )
+
+
+def test_raw_retention_only_deletes_rows_already_in_the_clean_table():
+    sql = raw_retention_sql(
+        "cdc_payment_intent_raw", datetime(2026, 11, 3, tzinfo=UTC), schema="test_abc123"
+    )
+    assert "source.lsn) IN (" in sql
+    assert (
+        'SELECT payment_id, merchant_id, source_lsn FROM iceberg.test_abc123."cdc_payment_intent"'
+        in sql
+    )
+    assert "EXISTS" not in sql  # Trino 484 rejects the correlated form
 
 
 def test_raw_retention_cutoff_is_midnight_utc_three_days_back():

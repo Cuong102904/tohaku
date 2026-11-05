@@ -17,14 +17,14 @@ Trong compose (profile `lake`, image `tohaku-lake-dagster:0.1.0` build từ `Doc
 
 ```bash
 docker compose -f docker-compose.yml -f infra/services/kafka-connect/lake.compose.yml --profile lake up -d --build dagster
-# UI: http://127.0.0.1:13000 (TOHAKU_DAGSTER_PORT)
+# UI: http://127.0.0.1:13001 (TOHAKU_DAGSTER_PORT)
 ```
 
-Container chạy `dagster dev -m tohaku_lake.definitions`, mount `pipelines/transform/dbt` (đọc ghi: dbt viết manifest và artefact vào `target/`, đã gitignore) và volume `dagster-home` (`DAGSTER_HOME`, lịch sử run). Chạy với uid của chủ repo (`TOHAKU_SECRET_UID`, mặc định 1000). Không mount secret nào: Trino không có xác thực, Kafka cũng vậy. Profile dbt nằm ở `dbt_profiles/profiles.yml` (`DBT_PROFILES_DIR`), đọc host/port Trino từ `TOHAKU_TRINO_HOST`/`TOHAKU_TRINO_PORT` (container: `trino:8080`; host: `127.0.0.1:18080`).
+Container chạy `dagster dev -m tohaku_lake.definitions`, mount `pipelines/transform/dbt` (đọc ghi: dbt viết manifest và artefact vào `target/`, đã gitignore) volume `dagster-home` (`DAGSTER_HOME`, lịch sử run) và `dagster.yaml` của module (chỉ đọc, đè lên `$DAGSTER_HOME/dagster.yaml`: run coordinator có hàng đợi, giới hạn đồng thời, tắt telemetry). Chạy với uid của chủ repo (`TOHAKU_SECRET_UID`, mặc định 1000). Không mount secret nào: Trino không có xác thực, Kafka cũng vậy. Profile dbt nằm ở `dbt_profiles/profiles.yml` (`DBT_PROFILES_DIR`), đọc host/port Trino từ `TOHAKU_TRINO_HOST`/`TOHAKU_TRINO_PORT` (container: `trino:8080`; host: `127.0.0.1:18080`).
 
 Trên host (không cần container): `uv run --project pipelines/orchestration/dagster dagster dev -m tohaku_lake.definitions`.
 
-Cổng mặc định 13000 trùng cổng mặc định của Grafana (profile `monitoring`); bật cả hai thì đặt `TOHAKU_DAGSTER_PORT` hoặc `TOHAKU_GRAFANA_PORT` khác đi.
+Cổng mặc định là 13001 vì Grafana (profile `monitoring`) giữ 13000.
 
 ### Asset và partition
 
@@ -36,14 +36,18 @@ Cổng mặc định 13000 trùng cổng mặc định của Grafana (profile `m
 
 | Lịch | Cron | Job | Việc |
 |---|---|---|---|
-| `bronze_dbt_schedule` | `*/10 * * * *` | `bronze_dbt_job` | partition hôm nay; trong giờ đầu của ngày (00:00-00:59) chạy luôn hôm qua và hôm nay trong một run, để dòng sink commit sau nửa đêm mà `received_at` thuộc hôm qua không bị bỏ lại |
+| `bronze_dbt_schedule` | `*/10 * * * *` | `bronze_dbt_job` | mỗi tick một run gộp hai partition **hôm qua và hôm nay** (insert-only nên ngày thứ hai rẻ); bỏ qua tick (`SkipReason`) khi một run của job còn `QUEUED`/`STARTING`/`STARTED` |
 | `optimize_raw_schedule` | `0 * * * *` | `optimize_raw` | `ALTER TABLE ... EXECUTE optimize WHERE received_at < TIMESTAMP '<hôm nay> 00:00:00 UTC'` trên hai bảng `_raw`, không đụng partition sink đang ghi |
 | `optimize_bronze_schedule` | `0 2 * * *` | `optimize_bronze` | optimize `cdc_<bảng>` với `source_ts_ms < TIMESTAMP '<hôm nay> 00:00:00'` |
 | `expire_schedule` | `0 3 * * *` | `expire` | `expire_snapshots` rồi `remove_orphan_files` cho cả bốn bảng (`_raw` 3 ngày, `cdc_` 7 ngày), sau đó xoá dòng `_raw` nhận trước nửa đêm UTC của 3 ngày trước, có chốt chặn (dưới) |
 
 Các lịch mặc định **STOPPED**; bật trong UI, hoặc đặt `TOHAKU_DAGSTER_SCHEDULES=running`. Lý do: bảng `bronze.cdc_<bảng>_raw` chỉ có sau khi sink nhận event đầu tiên, và dbt build lỗi khi source chưa có. Job bảo trì bỏ qua bảng chưa tồn tại.
 
-**Chốt chặn xoá `_raw`** (`check_raw_retention`): job `expire` từ chối xoá (raise `RawRetentionBlocked`, run đỏ, không xoá dòng nào của bảng đó) khi (1) chưa từng có lần materialize thành công của cả hai asset dbt, hoặc lần gần nhất không muộn hơn `received_at` lớn nhất trong phần sẽ xoá (đọc từ Dagster instance; config `last_dbt_success` chỉ để test hoặc ghi đè có chủ ý), hoặc (2) còn dòng sẽ xoá mà `(pk, source_lsn)` chưa có trong `cdc_<bảng>` (anti-join). Điều (2) cần vì asset được partition: một lần chạy thành công của hôm nay không chứng minh ngày bị xoá đã từng được nạp. Cách gỡ: backfill partition của các ngày đó rồi chạy lại `expire`.
+**Phạm vi nạp tự động:** dòng có `received_at` (timestamp record Kafka) thuộc hôm qua hoặc hôm nay được lịch nạp, kể cả khi sink commit muộn (qua nửa đêm). Dòng có `received_at` cũ hơn hôm qua (sink dừng hơn một ngày, hoặc nạp lại từ Kafka) **không** được lịch nạp: phải backfill partition của ngày đó (UI: asset -> Materialize -> chọn partition), trong 3 ngày retention của `_raw`.
+
+**Chạy đồng thời.** Hai lần nạp insert-only chồng nhau trên cùng bảng sẽ cùng qua kiểm tra `NOT EXISTS` và cùng append, sinh dòng trùng trong `cdc_`. Ba lớp chặn: (1) lịch bỏ qua tick khi run trước chưa xong; (2) mọi run của `bronze_dbt_job` mang tag `tohaku/dbt-bronze`, `dagster.yaml` giới hạn tag đó còn 1 run (run coordinator có hàng đợi), nên run tay hay backfill của job xếp hàng thay vì chạy song song; (3) asset dbt nằm trong pool `dbt_bronze` (giới hạn 1, `concurrency.pools.default_limit`), bao cả backfill khởi từ trang asset (không mang tag của job). Giữa các thành phần khác: sink chỉ append vào `_raw`, dbt chỉ append vào `cdc_`, `optimize` là rewrite. Iceberg cho append và rewrite commit song song (rewrite chỉ xung đột khi file nó viết lại bị xoá), commit thua thì thử lại trên metadata mới. `optimize_raw` không đụng partition hôm nay nơi sink đang ghi. `DELETE` của `expire` là thao tác row-level trên partition cũ; nếu đụng commit khác thì Trino/Iceberg thử lại hoặc job đỏ, chạy lại an toàn. `remove_orphan_files` chỉ xoá file cũ hơn retention (3 hoặc 7 ngày), nên không xoá file sink hay dbt đang viết dở.
+
+**Chốt chặn xoá `_raw`** (`check_raw_retention`): job `expire` từ chối xoá (raise `RawRetentionBlocked`, run đỏ, không xoá dòng nào của bảng đó) khi (1) chưa từng có lần materialize thành công của cả hai asset dbt, hoặc lần gần nhất không muộn hơn `received_at` lớn nhất trong phần sẽ xoá (đọc từ Dagster instance; config `last_dbt_success` chỉ để test hoặc ghi đè có chủ ý), hoặc (2) còn dòng sẽ xoá mà `(pk, source_lsn)` chưa có trong `cdc_<bảng>` (anti-join). Điều (2) cần vì asset được partition: một lần chạy thành công của hôm nay không chứng minh ngày bị xoá đã từng được nạp. Cách gỡ: backfill partition của các ngày đó rồi chạy lại `expire`. Ngoài ra chính câu `DELETE` chỉ xoá dòng mà `(pk, source_lsn)` đã có trong `cdc_<bảng>` (`(...) IN (SELECT pk..., source_lsn FROM cdc_<bảng>)`), nên một commit của sink chen vào giữa lúc kiểm tra và lúc xoá cũng không làm mất dòng chưa nạp.
 
 ### Asset check
 
@@ -77,7 +81,7 @@ Chạy asset, check và job ngay trong tiến trình (`materialize`, `execute_in
 - **Trino 484, `optimize WHERE`**: chỉ nhận vị từ mà partition thực thi trọn. Trên `day(received_at)` phải là `received_at < TIMESTAMP '<ngày> 00:00:00 UTC'`; `received_at < DATE '<ngày>'` hay một mốc giữa ngày đều lỗi `Unexpected FilterNode found in plan`.
 - **Trino 484, anti-join**: `NOT EXISTS` tương quan trên biểu thức `CASE` lỗi `Given correlated subquery is not supported`; chốt chặn retention dùng `LEFT JOIN ... WHERE c.source_lsn IS NULL`.
 - `expire_snapshots`/`remove_orphan_files` với ngưỡng dưới mức tối thiểu của catalog cần `SET SESSION iceberg.expire_snapshots_min_retention`/`remove_orphan_files_min_retention` trên **cùng kết nối** (`trino.execute_all`).
-- `received_at` là timestamp record Kafka (xem README `iceberg-sink`), nên watermark/partition của dbt theo ngày ghi vào Kafka. Một record tới sink trễ hơn `max(received_at) - 1 h` vẫn vào `cdc_` vì run partition dùng cửa sổ cả ngày, không dùng watermark mặc định.
+- `received_at` là timestamp record Kafka (xem README `iceberg-sink`), nên watermark/partition của dbt theo ngày ghi vào Kafka. Một record tới sink trễ hơn `max(received_at) - 1 h` vẫn vào `cdc_` vì run của lịch dùng cửa sổ hôm qua + hôm nay, không dùng watermark mặc định; cũ hơn hôm qua thì cần backfill.
 - Giờ: session Trino theo múi giờ máy khách (ở đây `Asia/Ho_Chi_Minh`); mọi mốc trong code là UTC tường minh.
 
 ## Phiên bản ghim (lấy lúc dựng, 2026-11-06)
