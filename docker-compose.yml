@@ -116,7 +116,123 @@ services:
       - grafana-data:/var/lib/grafana
     ports: ["127.0.0.1:${TOHAKU_GRAFANA_PORT:-13000}:3000"]
     mem_limit: 512m
+  # Lakehouse (profile `lake`): RustFS (S3) + Lakekeeper (Iceberg REST catalog) + Trino.
+  # `docker compose --profile lake up -d`. Core CDC keeps working when this profile is off.
+  rustfs:
+    image: rustfs/rustfs:1.0.4@sha256:ed9210d6411d77ffceb70d94b964a3cb7d225983368bc25bebe01e995293dcc2
+    profiles: [lake]
+    # Root: the mode-600 secret file and the data volume cannot both be handled by the image's uid 10001.
+    user: "0"
+    entrypoint: ["/bin/sh", "/opt/tohaku/entrypoint.sh"]
+    command: ["rustfs"]
+    environment:
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: 0.0.0.0:9000
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_CONSOLE_ADDRESS: 0.0.0.0:9001
+    volumes:
+      - rustfs-data:/data
+      - ./infra/services/rustfs/entrypoint.sh:/opt/tohaku/entrypoint.sh:ro
+      - ${TOHAKU_RUSTFS_SECRET_FILE:-./.secrets/rustfs-root}:/run/secrets/rustfs-root:ro
+    ports:
+      - "127.0.0.1:${TOHAKU_RUSTFS_PORT:-19000}:9000"
+      - "127.0.0.1:${TOHAKU_RUSTFS_CONSOLE_PORT:-19001}:9001"
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+  rustfs-init:
+    image: curlimages/curl:8.17.0@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40
+    profiles: [lake]
+    user: "${TOHAKU_SECRET_UID:-1000}"
+    entrypoint: ["/bin/sh", "/init-buckets.sh"]
+    depends_on:
+      rustfs: {condition: service_healthy}
+    volumes:
+      - ./infra/services/rustfs/init-buckets.sh:/init-buckets.sh:ro
+      - ${TOHAKU_RUSTFS_SECRET_FILE:-./.secrets/rustfs-root}:/run/secrets/rustfs-root:ro
+    mem_limit: 64m
+  lakekeeper-db:
+    image: postgres:17.11@sha256:748a18a54d3842d43bc156f0840d78029b8d349e0feca98c12b9c4ce3404a6b3
+    profiles: [lake]
+    environment:
+      POSTGRES_DB: lakekeeper
+      POSTGRES_USER: lakekeeper
+      POSTGRES_PASSWORD_FILE: /run/secrets/lakekeeper-db-password
+    volumes:
+      - lakekeeper-db-data:/var/lib/postgresql/data
+      - ${TOHAKU_LAKEKEEPER_DB_PASSWORD_FILE:-./.secrets/lakekeeper-db-password}:/run/secrets/lakekeeper-db-password:ro
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lakekeeper -d lakekeeper"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+  # The image has no shell, so its config (encryption key, DB URLs) is injected as environment
+  # from a KEY=VALUE file rather than mounted.
+  lakekeeper-migrate:
+    image: quay.io/lakekeeper/catalog:v0.14.2@sha256:9ad8de17a4d291d355215791ee7410409dcaea83cee04ed9279725b6905a4b85
+    profiles: [lake]
+    command: ["migrate"]
+    env_file: ${TOHAKU_LAKEKEEPER_SECRET_FILE:-./.secrets/lakekeeper.properties}
+    depends_on:
+      lakekeeper-db: {condition: service_healthy}
+      rustfs-init: {condition: service_completed_successfully}
+    mem_limit: 256m
+  lakekeeper:
+    image: quay.io/lakekeeper/catalog:v0.14.2@sha256:9ad8de17a4d291d355215791ee7410409dcaea83cee04ed9279725b6905a4b85
+    profiles: [lake]
+    command: ["serve"]
+    env_file: ${TOHAKU_LAKEKEEPER_SECRET_FILE:-./.secrets/lakekeeper.properties}
+    depends_on:
+      lakekeeper-migrate: {condition: service_completed_successfully}
+    ports: ["127.0.0.1:${TOHAKU_LAKEKEEPER_PORT:-18181}:8181"]
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "/home/nonroot/lakekeeper", "healthcheck"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+  # Bootstrap: server, warehouse tohaku, namespace bronze. Re-run with a namespace:
+  #   docker compose --profile lake run --rm lakekeeper-init --namespace test_<run_id>
+  lakekeeper-init:
+    image: curlimages/curl:8.17.0@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40
+    profiles: [lake]
+    user: "${TOHAKU_SECRET_UID:-1000}"
+    entrypoint: ["/bin/sh", "/bootstrap.sh"]
+    depends_on:
+      lakekeeper: {condition: service_healthy}
+    volumes:
+      - ./infra/services/lakekeeper/bootstrap.sh:/bootstrap.sh:ro
+      - ${TOHAKU_RUSTFS_SECRET_FILE:-./.secrets/rustfs-root}:/run/secrets/rustfs-root:ro
+    mem_limit: 64m
+  trino:
+    image: trinodb/trino:484@sha256:2704eb53935af5e582d63d6033e9bf99d20c325e9b0e30b1016ef59a4773979f
+    profiles: [lake]
+    entrypoint: ["/bin/sh", "/opt/tohaku/entrypoint.sh"]
+    command: []
+    depends_on:
+      lakekeeper-init: {condition: service_completed_successfully}
+    volumes:
+      - ./infra/services/trino/entrypoint.sh:/opt/tohaku/entrypoint.sh:ro
+      - ./infra/services/trino/config.properties:/etc/trino/config.properties:ro
+      - ./infra/services/trino/jvm.config:/etc/trino/jvm.config:ro
+      - ./infra/services/trino/catalog/iceberg.properties:/etc/trino/catalog/iceberg.properties:ro
+      - ${TOHAKU_TRINO_SECRET_FILE:-./.secrets/trino-iceberg.properties}:/run/secrets/trino-iceberg.properties:ro
+    ports: ["127.0.0.1:${TOHAKU_TRINO_PORT:-18080}:8080"]
+    mem_limit: 2g
+    healthcheck:
+      # The image has no grep: match the JSON with a shell pattern.
+      test: ["CMD-SHELL", "case $$(curl -fsS http://127.0.0.1:8080/v1/info) in *'\"starting\":false'*) exit 0;; *) exit 1;; esac"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 30s
 volumes:
+  rustfs-data:
+  lakekeeper-db-data:
   kafka-data:
   registry-db-data:
   prometheus-data:
