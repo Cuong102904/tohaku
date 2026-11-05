@@ -1,0 +1,16 @@
+{
+  "type": "record",
+  "name": "Key",
+  "namespace": "tohaku.oltp.fxexport.public.payment_intent",
+  "fields": [
+    {
+      "name": "payment_id",
+      "type": "string"
+    },
+    {
+      "name": "merchant_id",
+      "type": "string"
+    }
+  ],
+  "connect.name": "tohaku.oltp.fxexport.public.payment_intent.Key"
+}
