@@ -1,6 +1,6 @@
 {#- Lower bound over _raw.received_at for an incremental run.
     An explicit `received_window_start` wins (Dagster always passes one: the partition window,
-    yesterday + today on the schedule); otherwise max(received_at) of the target minus an
+    the last 3 days on the schedule); otherwise max(received_at) of the target minus an
     overlap. received_at is the Kafka record timestamp, so a row the sink commits more than the
     overlap late falls before this bare watermark: late pickup is the job of the Dagster window
     (and of backfills for older days), not of this default. Empty target: the epoch. -#}

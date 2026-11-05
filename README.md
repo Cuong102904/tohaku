@@ -67,7 +67,7 @@ flowchart LR
 | RustFS, Lakekeeper (+ `lakekeeper-db`), Trino, bootstrap warehouse `tohaku`/namespace `bronze` | `infra/services/{rustfs,lakekeeper,trino}/` | Đã làm, test xanh (smoke, IC-02, IC-12). Nợ: RustFS chạy root; secret Lakekeeper qua `env_file` (thấy trong `docker inspect`); không dùng credential vending; một instance mỗi thành phần, chưa có backup `lakekeeper-db` |
 | Iceberg sink `tohaku-iceberg-cdc` → `bronze.cdc_<bảng>_raw` | `pipelines/ingestion/iceberg-sink/` | Đã làm, test xanh (IC-01/02/03/05/13/15; IC-07 SIGKILL, IC-09 multipart, IC-14 replay). Connect phải tạo lại kèm overlay `lake.compose.yml`; `received_at` là timestamp record Kafka |
 | dbt bronze `cdc_payment_intent`, `cdc_payment_attempt` | `pipelines/transform/dbt/` | Đã làm, test xanh (IC-04/06/08/10, hai test Review Focus). Replay muộn hơn cửa sổ vẫn bị chặn trùng; cột `MicroTime` chưa gặp trên dữ liệu |
-| Dagster: asset dbt, 4 lịch, bảo trì, 4 asset check, runbook replay | `pipelines/orchestration/dagster/` | Đã làm, test xanh (IC-07/09/11/12/14, ~12 phút). Lịch mặc định STOPPED; dòng cũ hơn hôm qua cần backfill tay |
+| Dagster: asset dbt, 4 lịch, bảo trì, 5 asset check, runbook replay | `pipelines/orchestration/dagster/` | Đã làm, test xanh (IC-07/09/11/12/14, ~12 phút). Lịch mặc định STOPPED; lịch nạp 3 ngày gần nhất, dòng cũ hơn cần backfill tay (check `raw_unloaded` báo) |
 | Monitoring lát lake: alert sink/Lakekeeper/Trino, dashboard `Tohaku Lake (bronze)` | `infra/monitoring/` | Đã làm; promtool pass, target up. Alert "không commit" chỉ thấy lag fetch, lag đã commit do check Dagster `sink_lag` |
 | CI lát lake: ruff, unit, `dbt parse` | `.github/workflows/lake.yml` | Đã làm; chạy tương đương local xanh. Test tích hợp chạy tay |
 

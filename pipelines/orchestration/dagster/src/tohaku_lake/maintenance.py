@@ -136,23 +136,33 @@ def newest_doomed_sql(table: str, cutoff: datetime, schema: str = "bronze") -> s
     )
 
 
-def unmerged_raw_sql(table: str, cutoff: datetime, schema: str = "bronze") -> str:
-    """Number of rows that would be deleted but have no (pk, source_lsn) in the clean table.
+def unloaded_raw_sql(
+    table: str, before: datetime, schema: str = "bronze", clean_exists: bool = True
+) -> str:
+    """``count(*), min(received_at)`` of the ``_raw`` rows received before ``before`` whose
+    (pk, source_lsn) is not in the clean table. ``clean_exists=False``: the clean table is not
+    created yet, so every such row counts.
 
     A LEFT JOIN, not NOT EXISTS: Trino 484 rejects the correlated subquery over the CASE
     expressions ("Given correlated subquery is not supported")."""
     source = _source_of(table)
     key = SOURCE_TABLES[source]
+    raw = qualified(raw_table(source), schema)
+    if not clean_exists:
+        return (
+            f"SELECT count(*), min(received_at) FROM {raw} "
+            f"WHERE received_at < {_utc_literal(before)}"
+        )
     keys = ",\n    ".join(
         f"CASE WHEN op = 'd' THEN before.{column} ELSE after.{column} END AS {column}"
         for column in key
     )
     matches = " AND ".join(f"c.{column} = r.{column}" for column in key)
     return (
-        f"SELECT count(*) FROM (\n"
-        f"  SELECT\n    {keys},\n    source.lsn AS source_lsn\n"
-        f"  FROM {qualified(raw_table(source), schema)}\n"
-        f"  WHERE received_at < {_utc_literal(cutoff)}\n"
+        f"SELECT count(*), min(r.received_at) FROM (\n"
+        f"  SELECT\n    {keys},\n    source.lsn AS source_lsn,\n    received_at\n"
+        f"  FROM {raw}\n"
+        f"  WHERE received_at < {_utc_literal(before)}\n"
         f") r\n"
         f"LEFT JOIN {qualified(clean_table(source), schema)} c\n"
         f"  ON {matches} AND c.source_lsn = r.source_lsn\n"
@@ -299,10 +309,10 @@ def expire_tables(context: OpExecutionContext, config: ExpireConfig, lake: LakeR
         if newest is None:
             context.log.info(f"{table}: no row received before {cutoff.isoformat()}")
             continue
-        if clean_table(source) in existing:
-            check = unmerged_raw_sql(table, cutoff, lake.schema_name)
-        else:  # no clean table at all: every old row is unmerged
-            check = f"SELECT count(*) FROM {qualified(table, lake.schema_name)} WHERE received_at < {_utc_literal(cutoff)}"
+        # No clean table at all: every old row is unmerged.
+        check = unloaded_raw_sql(
+            table, cutoff, lake.schema_name, clean_exists=clean_table(source) in existing
+        )
         unmerged = int(trino.query(check, lake.trino_url)[0][0])
         try:
             check_raw_retention(table, newest, last_success, unmerged)

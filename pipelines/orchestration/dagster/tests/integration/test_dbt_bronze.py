@@ -380,9 +380,7 @@ def test_ic08_full_refresh_equals_incremental(world: World):
     assert incremental[0] == 102
     loaded_before = _loaded_at_range(world)
 
-    world.dbt(
-        "run", "--select", "bronze", "--full-refresh", variables={"allow_full_refresh": True}
-    )
+    world.dbt("run", "--select", "bronze", "--full-refresh", variables={"allow_full_refresh": True})
 
     assert _table_digest(world) == incremental
     assert _loaded_at_range(world)[0] > loaded_before[1]  # really rebuilt

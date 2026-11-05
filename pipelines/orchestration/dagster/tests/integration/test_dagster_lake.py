@@ -27,6 +27,7 @@ from support.sink import COMMIT_MS, SinkFixture
 
 from tohaku_lake import kafka_admin, trino
 from tohaku_lake.assets_dbt import (
+    RANGE_END_TAG,
     RANGE_START_TAG,
     bronze_dbt,
     dbt_resource,
@@ -181,6 +182,14 @@ def materialize_day(world: World, day: date) -> None:
     assert result.success
 
 
+def _count_or_zero(world: World, table: str) -> int:
+    exists = _scalar(
+        "SELECT count(*) FROM iceberg.information_schema.tables "
+        f"WHERE table_schema = '{world.namespace}' AND table_name = '{table}'"
+    )
+    return world.count(table) if exists else 0
+
+
 def received_days(world: World, table: str) -> list[date]:
     rows = trino.query(
         f"SELECT DISTINCT CAST(at_timezone(received_at, 'UTC') AS date) FROM {world.table(table)}"
@@ -291,41 +300,43 @@ def test_ic07_restart_no_loss(world: World):
 
 
 def test_ic11_checks(world: World):
+    # Own rows, so the test does not depend on IC-07 (skipped without disruptive tests).
+    raw_before = _count_or_zero(world, ATTEMPT_RAW)
+    intents_before = _count_or_zero(world, INTENT_RAW)
+    emit_intents(world, "ic11i", 2, lsn_base=8_000)
+    emit_attempts(world, "ic11", 10, lsn_base=8_100)
+    world.sink.wait_commit(ATTEMPT_RAW, raw_before + 10)
+    world.sink.wait_commit(INTENT_RAW, intents_before + 2)
+    materialize_day(world, datetime.now(UTC).date())
+    clean = world.count(ATTEMPT)
+
     results = run_checks(world)
-    assert len(results) == 8
+    assert len(results) == 10  # 5 checks x 2 assets
     assert all(results.values()), results
 
     cdc = world.table(ATTEMPT)
-    trino.execute(f"INSERT INTO {cdc} SELECT * FROM {cdc} WHERE attempt_id = 'ic07_0'")
-    assert world.count(ATTEMPT) == 1001
+    trino.execute(f"INSERT INTO {cdc} SELECT * FROM {cdc} WHERE attempt_id = 'ic11_0'")
+    assert world.count(ATTEMPT) == clean + 1
     results = run_checks(world)
     assert results[("no_duplicate_key", ATTEMPT)] is False
     assert results[("no_duplicate_key", INTENT)] is True
     assert results[("delete_has_payload", ATTEMPT)] is True
 
     # Repair: drop both copies; the next partition run re-inserts the row from _raw once.
-    trino.execute(f"DELETE FROM {cdc} WHERE attempt_id = 'ic07_0'")
+    trino.execute(f"DELETE FROM {cdc} WHERE attempt_id = 'ic11_0'")
     materialize_day(world, datetime.now(UTC).date())
-    assert world.count(ATTEMPT) == 1000
+    assert world.count(ATTEMPT) == clean
     assert all(run_checks(world).values())
 
 
 # -- Review focus 3 -------------------------------------------------------------------------------
 
 
-def _count_or_zero(world: World, table: str) -> int:
-    exists = _scalar(
-        "SELECT count(*) FROM iceberg.information_schema.tables "
-        f"WHERE table_schema = '{world.namespace}' AND table_name = '{table}'"
-    )
-    return world.count(table) if exists else 0
-
-
 def test_late_commit_not_dropped(world: World):
-    """A row whose received_at (Kafka record timestamp) is yesterday, older than the bare dbt
+    """A row whose received_at (Kafka record timestamp) is two days ago, older than the bare dbt
     watermark max(received_at) - 1 h, committed by the sink only now: the scheduled run (one
-    ranged run over yesterday + today, exactly what bronze_dbt_schedule requests) loads it.
-    Also runs on its own: it emits its own baseline rows."""
+    ranged run over the last three days, exactly what bronze_dbt_schedule requests) loads it,
+    and raw_unloaded flags it until then. Also runs on its own: it emits its own baseline rows."""
     now = datetime.now(UTC)
     raw_before = _count_or_zero(world, ATTEMPT_RAW)
     intents_before = _count_or_zero(world, INTENT_RAW)
@@ -335,9 +346,11 @@ def test_late_commit_not_dropped(world: World):
     # (a) business time ten days old, received now
     old_business = now - timedelta(days=10)
     emit_attempts(world, "lateold", 5, lsn_base=20_000, ts_ms=int(old_business.timestamp() * 1000))
-    # (b) received yesterday 12:00 UTC (record timestamp), committed now: across midnight
-    yesterday = now.date() - timedelta(days=1)
-    late_received = datetime(yesterday.year, yesterday.month, yesterday.day, 12, tzinfo=UTC)
+    # (b) received two days ago 12:00 UTC (record timestamp), committed now
+    two_days_ago = now.date() - timedelta(days=2)
+    late_received = datetime(
+        two_days_ago.year, two_days_ago.month, two_days_ago.day, 12, tzinfo=UTC
+    )
     late_ms = int(late_received.timestamp() * 1000)
     emit_attempts(world, "laterecv", 5, lsn_base=21_000, ts_ms=late_ms, timestamp_ms=late_ms)
     world.sink.wait_commit(ATTEMPT_RAW, raw_before + 11)
@@ -349,10 +362,15 @@ def test_late_commit_not_dropped(world: World):
         "WHERE after.attempt_id LIKE 'laterecv_%'"
     )
     assert received == late_received
+    # Not loaded yet: raw_unloaded reports it (the other rows are younger than its 1 h grace).
+    unloaded = run_checks(world)
+    assert unloaded[("raw_unloaded", ATTEMPT)] is False
+    assert unloaded[("raw_unloaded", INTENT)] is True
 
     request = evaluate_bronze_schedule(world.instance, datetime.now(UTC))
     assert isinstance(request, RunRequest), request
-    assert request.tags[RANGE_START_TAG] == yesterday.isoformat()
+    assert request.tags[RANGE_START_TAG] == two_days_ago.isoformat()
+    assert request.tags[RANGE_END_TAG] == now.date().isoformat()
     result = materialize(
         [bronze_dbt], tags=request.tags, resources=world.resources, instance=world.instance
     )
@@ -365,6 +383,7 @@ def test_late_commit_not_dropped(world: World):
     assert world.count(INTENT, "payment_id LIKE 'latei_%'") == 2
     oldest = _scalar(f"SELECT min(source_ts_ms) FROM {world.table(ATTEMPT)}")
     assert oldest.date() == old_business.date()
+    assert run_checks(world)[("raw_unloaded", ATTEMPT)] is True
 
 
 # -- IC-09 ----------------------------------------------------------------------------------------
@@ -582,6 +601,8 @@ def test_raw_retention_blocked_when_dbt_stale(world: World):
         ATTEMPT_RAW, f"received_at < from_iso8601_timestamp('{cutoff.isoformat()}')"
     )
     assert doomed == 20
+    # Outside the 3 scheduled days: only the raw_unloaded check sees them.
+    assert run_checks(world)[("raw_unloaded", ATTEMPT)] is False
 
     # dbt last succeeded five days ago: those rows were never loaded -> refuse, delete nothing
     result = run_expire(world, last_dbt_success=(now - timedelta(days=5)).isoformat())
