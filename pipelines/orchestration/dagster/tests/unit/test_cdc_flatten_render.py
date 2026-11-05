@@ -141,3 +141,14 @@ def test_explicit_window_overrides_default():
     assert "received_at >= CAST('2026-11-06T00:00:00Z'" in sql
     assert "received_at < CAST('2026-11-07T00:00:00Z'" in sql
     assert "max(received_at)" not in sql
+
+
+def test_bronze_models_refuse_full_refresh_by_default():
+    """cdc_ is the permanent history and _raw keeps 3 days: --full-refresh would drop history.
+    Only the allow_full_refresh var (IC-08) unlocks it."""
+    project = yaml.safe_load((DBT / "dbt_project.yml").read_text())
+    bronze = project["models"]["tohaku_bronze"]["bronze"]
+    guard = bronze["+full_refresh"]
+    assert "var('allow_full_refresh', false)" in guard and "as_bool" in guard
+    assert "allow_full_refresh" not in project["vars"]  # unset: the default false applies
+    assert bronze["+on_schema_change"] == "append_new_columns"

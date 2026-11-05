@@ -16,6 +16,7 @@ vars:
   #   schema: namespace of both the raw source and the target (tests use test_<run_id>);
   #           unset means the profile schema.
   #   received_window_start / received_window_end: ISO-8601 bounds over _raw.received_at.
+  #   allow_full_refresh: true lets --full-refresh rebuild the bronze tables (tests only, IC-08).
   # Overlap behind max(received_at) of the target when no explicit start is given.
   received_window_overlap_hours: 1
 
@@ -24,4 +25,10 @@ models:
     bronze:
       +materialized: incremental
       +incremental_strategy: append
-      +on_schema_change: fail
+      # cdc_<table> is the permanent history; _raw keeps 3 days only. A rebuild from _raw would
+      # silently drop every change older than that, so --full-refresh is ignored (the run stays
+      # incremental) unless allow_full_refresh is set.
+      +full_refresh: "{{ var('allow_full_refresh', false) | as_bool }}"
+      # A column added at the source (sink adds it to _raw, type map regenerated) is added to
+      # cdc_<table>; older rows read NULL. Removed or retyped columns are never dropped.
+      +on_schema_change: append_new_columns

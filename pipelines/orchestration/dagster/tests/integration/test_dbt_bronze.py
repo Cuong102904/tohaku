@@ -7,7 +7,8 @@ every sink commit takes a minute. Tests run in file order and build on the same 
      attempt_id and an lsn (different merchants), three payment_intent events; sink commit;
      ``dbt build`` -> first (full) load
   2. IC-06 emits 50 replays of existing events, waits for the commit, runs dbt again
-  3. IC-08 compares the table before and after ``--full-refresh``
+  3. a plain ``--full-refresh`` is ignored (bronze is the permanent history); IC-08 compares
+     the table before and after ``--full-refresh`` with ``allow_full_refresh: true``
 """
 
 import hashlib
@@ -360,13 +361,31 @@ def _table_digest(world: World) -> tuple[int, str]:
     return len(rows), hashlib.sha256(repr(rows).encode()).hexdigest()
 
 
+def _loaded_at_range(world: World):
+    return trino.query(
+        f"SELECT min(loaded_at), max(loaded_at), count(*) FROM {world.table('cdc_payment_attempt')}"
+    )[0]
+
+
+def test_full_refresh_is_ignored_without_the_var(world: World):
+    """cdc_ is the permanent history and _raw keeps 3 days: a plain --full-refresh must not
+    rebuild the table. It runs as incremental, so no row is rewritten (loaded_at unchanged)."""
+    before = _loaded_at_range(world)
+    world.dbt("run", "--select", "bronze", "--full-refresh")
+    assert _loaded_at_range(world) == before
+
+
 def test_ic08_full_refresh_equals_incremental(world: World):
     incremental = _table_digest(world)
     assert incremental[0] == 102
+    loaded_before = _loaded_at_range(world)
 
-    world.dbt("run", "--select", "bronze", "--full-refresh")
+    world.dbt(
+        "run", "--select", "bronze", "--full-refresh", variables={"allow_full_refresh": True}
+    )
 
     assert _table_digest(world) == incremental
+    assert _loaded_at_range(world)[0] > loaded_before[1]  # really rebuilt
 
 
 def test_ic10_column_policy_respected(world: World):
