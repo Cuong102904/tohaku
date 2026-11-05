@@ -1,6 +1,6 @@
 """Dagster code location: ``dagster dev -m tohaku_lake.definitions``.
 
-2 assets (dbt bronze models), 4 asset checks (each on both assets), 4 schedules. Schedules
+2 assets (dbt bronze models), 5 asset checks (each on both assets), 4 schedules. Schedules
 start STOPPED unless ``TOHAKU_DAGSTER_SCHEDULES=running``: turn them on once the production
 ``_raw`` tables exist (a dbt run on a missing source fails).
 """

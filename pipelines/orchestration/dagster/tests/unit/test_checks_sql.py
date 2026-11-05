@@ -6,7 +6,9 @@ import pytest
 
 from tohaku_lake.checks import (
     ALL_CHECKS,
+    clean_offset_sql,
     delete_has_payload_sql,
+    newest_consumed,
     no_duplicate_key_sql,
     raw_offsets_sql,
     raw_to_bronze_lag_sql,
@@ -99,15 +101,55 @@ def test_consumer_lag_over_threshold_is_reported():
     assert violations == [f"{TOPIC}[0]: consumer lag 1001 > 1000"]
 
 
-def test_raw_behind_the_end_offset_is_reported():
-    violations = sink_lag_violations({(TOPIC, 0): 0}, {(TOPIC, 0): 5000}, {0: 10}, threshold=1000)
-    assert violations == [f"{TOPIC}[0]: newest offset in _raw 10 < end 5000 - 1 - 1000"]
+def test_written_offset_behind_the_end_is_reported_while_lagging():
+    violations = sink_lag_violations({(TOPIC, 0): 5}, {(TOPIC, 0): 5000}, {0: 10}, threshold=1000)
+    assert violations == [f"{TOPIC}[0]: newest offset written 10 < end 5000 - 1 - 1000"]
 
 
 def test_missing_raw_partition_counts_as_nothing_written():
-    violations = sink_lag_violations({(TOPIC, 0): 0}, {(TOPIC, 0): 5000}, {}, threshold=1000)
-    assert len(violations) == 1 and "_raw" in violations[0]
+    violations = sink_lag_violations({(TOPIC, 0): 5}, {(TOPIC, 0): 5000}, {}, threshold=1000)
+    assert len(violations) == 1 and "newest offset written -1" in violations[0]
 
 
 def test_empty_topic_is_fine():
     assert sink_lag_violations({(TOPIC, 0): 0}, {(TOPIC, 0): 0}, {}, threshold=1000) == []
+
+
+def test_idle_table_with_emptied_raw_is_fine():
+    # Retention emptied _raw (newest -1) and the group committed everything: not an error.
+    assert sink_lag_violations({(TOPIC, 0): 0}, {(TOPIC, 0): 5000}, {}, threshold=1000) == []
+
+
+def test_clean_table_offset_keeps_an_idle_table_green():
+    # _raw emptied, a few messages still uncommitted: cdc_ remembers how far the sink got.
+    consumed = newest_consumed({}, 4990, [0])
+    assert consumed == {0: 4990}
+    assert sink_lag_violations({(TOPIC, 0): 9}, {(TOPIC, 0): 5000}, consumed) == []
+    # Without cdc_ the same state is reported.
+    assert sink_lag_violations({(TOPIC, 0): 9}, {(TOPIC, 0): 5000}, {}) != []
+
+
+def test_newest_consumed_takes_the_max_of_raw_and_clean():
+    assert newest_consumed({0: 100}, 80, [0]) == {0: 100}
+    assert newest_consumed({0: 100}, 120, [0]) == {0: 120}
+    assert newest_consumed({0: 100}, None, [0]) == {0: 100}
+
+
+def test_clean_offset_is_ignored_for_a_multi_partition_topic():
+    # cdc_ has no partition column: its offset cannot be attributed.
+    assert newest_consumed({0: 10, 1: 20}, 999, [0, 1]) == {0: 10, 1: 20}
+
+
+def test_clean_offset_sql_reads_the_clean_table():
+    assert clean_offset_sql("payment_attempt", "test_abc123") == (
+        'SELECT max(kafka_offset) FROM iceberg.test_abc123."cdc_payment_attempt"'
+    )
+
+
+def test_missing_topic_with_raw_table_fails():
+    violations = sink_lag_violations({}, {}, {}, topic=TOPIC, topic_exists=False, raw_exists=True)
+    assert violations == [f"{TOPIC}: topic does not exist but its _raw table does"]
+
+
+def test_missing_topic_before_anything_was_written_is_fine():
+    assert sink_lag_violations({}, {}, {}, topic=TOPIC, topic_exists=False, raw_exists=False) == []
