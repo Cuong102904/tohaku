@@ -2,11 +2,24 @@
 
 ## Dự án
 
-Dự án thật: nền tảng dữ liệu cho một PSP / payment orchestrator. POC chỉ là một giai đoạn trong lộ trình, dùng để demo và làm đề xuất cho khách hàng. Trọng tâm là **OLAP**: OLTP chỉ là nguồn đầu vào. Xem `README.md` để biết lộ trình, phạm vi và trạng thái.
+Dự án thật: nền tảng dữ liệu cho một PSP / payment orchestrator, xây để chạy production. Không còn là POC: code, test và thiết kế phải theo chuẩn production và tính tới scale ngay từ đầu, không làm đơn giản với lý do "chỉ là demo". Trọng tâm là **OLAP**: OLTP chỉ là nguồn đầu vào. Xem `README.md` để biết lộ trình, phạm vi và trạng thái.
 
 ## Giai đoạn hiện tại
 
-Giai đoạn 1: POC, xây từng lát cắt theo `docs/decisions/006`. `docs/05-fake-data-rules.md` đã duyệt. Generator dữ liệu giả nằm ở `simulator/` (đóng vai PSP và acquirer, chỉ ghi vào Postgres OLTP và `.data/`); nền tảng dữ liệu sẽ nằm ở `platform/`. Hai bên không import lẫn nhau.
+Giai đoạn đầu của dự án thật: hoàn thiện nghiệp vụ và logic code, test toàn tuyến ở local, rồi mới triển khai production (hạ tầng và vận hành quyết định sau). Phạm vi là cả 4 bài toán: hiệu suất thanh toán, đối soát, phí và biên lợi nhuận, refund và dispute/chargeback (`docs/02`). Xây từng lát cắt theo `docs/decisions/006`, mỗi lát có spec và plan riêng.
+
+- Dữ liệu là giả lập cho tới khi go-live. Nó chỉ là test fixture, không phải mục tiêu của dự án.
+- `simulator/` đóng vai hệ thống bên ngoài (PSP và acquirer): chỉ ghi vào Postgres OLTP, thư mục landing và `.data/`, kèm đáp án cài sẵn để kiểm tra độ đúng của pipeline. Luật sinh dữ liệu ở `docs/05-fake-data-rules.md`.
+- Nền tảng dữ liệu nằm ở `pipelines/` (cấu hình vận hành ở `infra/`, xem `docs/decisions/007`). Nền tảng đọc nguồn qua hợp đồng dữ liệu thật (CDC, file landing, bảng tham chiếu); khi go-live chỉ đổi nguồn bằng cấu hình, không viết lại code. Simulator và nền tảng không import lẫn nhau.
+
+## Chuẩn production
+
+- Không có lựa chọn "chỉ dành cho POC". Nếu một thiết lập tạm thời buộc phải dùng ở local, ghi rõ nó là gì, vì sao, và môi trường thật phải làm gì; không để nó trở thành mặc định.
+- Mọi bước pipeline idempotent, chịu được dữ liệu trùng, đến muộn và file gửi lại (`docs/decisions/006` mục 3). Xử lý cả đường lỗi, không chỉ đường thuận.
+- Có hợp đồng dữ liệu (schema, kiểm tra toàn vẹn, kiểm tra tương thích khi nguồn đổi) cho mỗi nguồn đầu vào.
+- Có test tự động cho từng lát và test toàn tuyến; độ đúng của đối soát và phí được kiểm bằng đáp án của simulator.
+- Secret không nằm trong repo; không để dữ liệu nhạy cảm vào lake.
+- Thiết kế partition, compaction và giới hạn tài nguyên có chủ đích theo quy mô cần chịu tải, ghi trong spec của lát tương ứng.
 
 ## Quy ước tài liệu
 
