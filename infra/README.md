@@ -6,9 +6,9 @@
 | `services/kafka-connect/` | Worker Connect + plugin Debezium 3.3.2, Apicurio converter, Iceberg sink 1.9.2, FileConfigProvider; overlay `source-network.compose.yml` để nối network nguồn, overlay `lake.compose.yml` mount secret của sink (bắt buộc khi tạo lại `connect`, xem README thư mục) |
 | `services/cdc-tools/` | Image tooling Python (CLI `tohaku-cdc`, test, benchmark) |
 | `services/postgres/` | **Chỉ** hợp đồng yêu cầu với nguồn (WAL, role, quyền monitor); không deploy PostgreSQL |
-| `services/rustfs/`, `services/lakekeeper/`, `services/trino/` | Profile `lake`: object storage S3, Iceberg REST catalog (+ bootstrap warehouse `tohaku`, namespace `bronze`), engine truy vấn. Bật bằng `docker compose --profile lake up -d`; kiểm tra bằng `services/lake/smoke.sh` |
+| `services/rustfs/`, `services/lakekeeper/`, `services/trino/` | Profile `lake`: object storage S3, Iceberg REST catalog (+ bootstrap warehouse `tohaku`, namespace `raw`, `events`, `core`), engine truy vấn. Bật bằng `docker compose --profile lake up -d`; kiểm tra bằng `services/lake/smoke.sh` |
 | `services/versions.lock.json` | Checksum artifact (JMX agent, Debezium, Apicurio converter, Iceberg sink), digest image gốc và id image tự build trên máy dựng |
-| `monitoring/` | Prometheus (scrape, alert rules `tohaku-cdc` và `tohaku-lake`, test promtool, query slot), Grafana provisioning, dashboard `Tohaku CDC` và `Tohaku Lake (bronze)` |
+| `monitoring/` | Prometheus (scrape, alert rules `tohaku-cdc` và `tohaku-lake`, test promtool, query slot), Grafana provisioning, dashboard `Tohaku CDC` và `Tohaku Lake` |
 
 Dagster (service `dagster`, profile `lake`, UI `127.0.0.1:13001`) build từ `pipelines/orchestration/dagster/Dockerfile`.
 

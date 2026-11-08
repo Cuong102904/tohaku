@@ -24,9 +24,11 @@ unit test và kiểm tra runtime/monitoring trên stack cô lập. **Nghiệm th
 đang BLOCKED** vì nguồn OLTP chưa được bàn giao; xem
 [pipelines/ingestion/debezium/README.md](pipelines/ingestion/debezium/README.md#trạng-thái-nghiệm-thu).
 
-Lát bronze (Kafka → Iceberg, profile `lake`) đã có code và test xanh trên stack local, theo
-[spec](docs/superpowers/specs/2026-11-06-bronze-iceberg-ingest-design.md): sink Iceberg ghi `bronze.cdc_<bảng>_raw`,
-dbt dựng `bronze.cdc_<bảng>` (mỗi thay đổi một dòng, không trùng), Dagster lên lịch, bảo trì và kiểm tra. **Nghiệm thu
+Lát ingest (Kafka → Iceberg, profile `lake`) đã có code và test xanh trên stack local, theo
+[spec](docs/superpowers/specs/2026-11-07-bronze-raw-redesign-design.md): ba lớp đặt tên theo chức năng
+`raw` → `events` → `core` (≈ bronze, bronze, silver; `marts` sau này ≈ gold): sink Iceberg ghi `raw.<bảng>` (nguyên văn,
+vĩnh viễn), dbt nạp `events.<bảng>` theo snapshot của `raw` (phẳng, còn bản trùng kỹ thuật) và dựng view `core.stg_<bảng>`
+(khử trùng `(pk, source_lsn)`), Dagster lên lịch, bảo trì và kiểm tra. **Nghiệm thu
 với nguồn thật vẫn BLOCKED cho CDC; lát lake đã test bằng fixture Avro** (schema export từ Debezium thật, event tự sinh).
 
 ```mermaid
@@ -37,16 +39,18 @@ flowchart LR
   SK -- commit snapshot --> LK[Lakekeeper<br/>catalog REST]
   SK -- Parquet --> S3[(RustFS<br/>bucket tohaku-lake)]
   LK --- S3
-  subgraph bronze [namespace bronze]
-    RAW[cdc_bảng_raw<br/>envelope nguyên văn, 3 ngày]
-    CLEAN[cdc_bảng<br/>phẳng, vĩnh viễn]
+  subgraph lake [namespace raw, events, core]
+    RAW[raw.bảng<br/>envelope nguyên văn, vĩnh viễn]
+    EV[events.bảng<br/>phẳng, còn bản trùng]
+    STG[core.stg_bảng<br/>view khử trùng]
   end
   SK --> RAW
   T[Trino 484] --> LK
   T --> S3
-  DBT[dbt-trino] -- insert-only --> T
-  RAW -. dbt .-> CLEAN
-  D[Dagster] -- lịch 10 phút, backfill --> DBT
+  DBT[dbt-trino] -- nạp theo snapshot --> T
+  RAW -. table_changes .-> EV
+  EV -. view .-> STG
+  D[Dagster] -- lịch 10 phút --> DBT
   D -- optimize, expire, check --> T
   CX -- JMX --> P[Prometheus]
   SE[connect-status-exporter<br/>CDC + sink] --> P
@@ -64,11 +68,11 @@ flowchart LR
 | Monitoring (profile `monitoring`), alert rules | `infra/monitoring/` | Đã làm; promtool + runtime pass; metric Debezium/slot chờ nguồn |
 | Benchmark snapshot/stream | `tohaku-cdc benchmark`, `scripts/benchmark.sh` | Đã làm; **chưa đo** |
 | PostgreSQL nguồn, schema, generator | bên nguồn | Không thuộc repo này |
-| RustFS, Lakekeeper (+ `lakekeeper-db`), Trino, bootstrap warehouse `tohaku`/namespace `bronze` | `infra/services/{rustfs,lakekeeper,trino}/` | Đã làm, test xanh (smoke, IC-02, IC-12). Nợ: RustFS chạy root; secret Lakekeeper qua `env_file` (thấy trong `docker inspect`); không dùng credential vending; một instance mỗi thành phần, chưa có backup `lakekeeper-db` |
-| Iceberg sink `tohaku-iceberg-cdc` → `bronze.cdc_<bảng>_raw` | `pipelines/ingestion/iceberg-sink/` | Đã làm, test xanh (IC-01/02/03/05/13/15; IC-07 SIGKILL, IC-09 multipart, IC-14 replay). Connect phải tạo lại kèm overlay `lake.compose.yml`; `received_at` là timestamp record Kafka |
-| dbt bronze `cdc_payment_intent`, `cdc_payment_attempt` | `pipelines/transform/dbt/` | Đã làm, test xanh (IC-04/06/08/10, hai test Review Focus). Replay muộn hơn cửa sổ vẫn bị chặn trùng; cột `MicroTime` chưa gặp trên dữ liệu |
-| Dagster: asset dbt, 4 lịch, bảo trì, 5 asset check, runbook replay | `pipelines/orchestration/dagster/` | Đã làm, test xanh (IC-07/09/11/12/14, ~12 phút). Lịch mặc định STOPPED; lịch nạp 3 ngày gần nhất, dòng cũ hơn cần backfill tay (check `raw_unloaded` báo) |
-| Monitoring lát lake: alert sink/Lakekeeper/Trino, dashboard `Tohaku Lake (bronze)` | `infra/monitoring/` | Đã làm; promtool pass, target up. Alert "không commit" chỉ thấy lag fetch, lag đã commit do check Dagster `sink_lag` |
+| RustFS, Lakekeeper (+ `lakekeeper-db`), Trino, bootstrap warehouse `tohaku`/namespace `raw`, `events`, `core` | `infra/services/{rustfs,lakekeeper,trino}/` | Đã làm, test xanh (smoke, IC-02, IC-12). Nợ: RustFS chạy root; secret Lakekeeper qua `env_file` (thấy trong `docker inspect`); không dùng credential vending; một instance mỗi thành phần, chưa có backup `lakekeeper-db` |
+| Iceberg sink `tohaku-iceberg-cdc` → `raw.<bảng>` | `pipelines/ingestion/iceberg-sink/` | Đã làm, test xanh (IC-01/02/03/05/13/15; IC-07 SIGKILL, IC-09 multipart, IC-14 replay). Connect phải tạo lại kèm overlay `lake.compose.yml`; `kafka_ts` là timestamp record Kafka; `raw` giữ vĩnh viễn, không `DELETE` |
+| dbt `events.<bảng>` (nạp theo snapshot của `raw`) và `core.stg_<bảng>` (view khử trùng) | `pipelines/transform/dbt/` | Đã làm, test xanh (IC-04/06/08/10/16/18/19/20/21). Dựng lại bằng `--full-refresh` từ `raw`; cột `MicroTime` chưa gặp trên dữ liệu |
+| Dagster: một asset dbt, 2 lịch (nạp 10 phút, bảo trì hằng ngày), 7 asset check, runbook replay và sink FAILED | `pipelines/orchestration/dagster/` | Đã làm, test xanh (IC-07/09/11/12/14/17/20/22/23, ~12 phút). Lịch mặc định STOPPED |
+| Monitoring lát lake: alert sink/Lakekeeper/Trino, dashboard `Tohaku Lake` | `infra/monitoring/` | Đã làm; promtool pass, target up. Alert "không commit" chỉ thấy lag fetch, lag đã commit do check Dagster `sink_lag` |
 | CI lát lake: ruff, unit, `dbt parse` | `.github/workflows/lake.yml` | Đã làm; chạy tương đương local xanh. Test tích hợp chạy tay |
 
 ## Đọc gì trước

@@ -1,6 +1,6 @@
 name: lake
 
-# Offline checks of the bronze lake slice (Iceberg sink template, dbt project, Dagster code).
+# Offline checks of the lake slice (raw/events/core) (Iceberg sink template, dbt project, Dagster code).
 # Integration tests need Kafka/Connect, RustFS, Lakekeeper and Trino (~12 minutes), so they stay
 # manual: see pipelines/orchestration/dagster/README.md. Alert rules are tested by cdc.yml.
 on:
