@@ -1,7 +1,7 @@
 # Thiết kế: tổ chức lại lớp ingest thành raw → events → core, khử trùng chuyển sang core
 
 - **Ngày:** 2026-11-07
-- **Trạng thái:** bản nháp, chờ người yêu cầu duyệt. Đã chốt 2026-11-07: `raw` giữ vĩnh viễn; tên lớp `raw → events → core → marts`; cách nạp tăng dần D (đọc theo snapshot Iceberg, §4.2); chưa chạy production nên **dựng lại hoàn toàn**, không migrate dữ liệu (§14). Spike S1, S2 đã chạy (§8); S3 còn lại.
+- **Trạng thái:** bản nháp, chờ người yêu cầu duyệt. Đã chốt 2026-11-07: `raw` giữ vĩnh viễn; tên lớp `raw → events → core → marts`; cách nạp tăng dần D (đọc theo snapshot Iceberg, §4.2); chưa chạy production nên **dựng lại hoàn toàn**, không migrate dữ liệu (§14). Spike S1, S2, S3 đã chạy (§8).
 - **Quyết định nền:** `docs/decisions/006-tech-stack-lakehouse.md` (đã cập nhật tại chỗ 2026-11-07: mục 2, 3.2, 3.3, 3.7), `008`.
 - **Thay thế một phần:** `2026-11-06-bronze-iceberg-ingest-design.md`. Spec cũ **không bị sửa**; các mục nó bị thay được liệt kê ở §2. Mọi thứ không nằm trong §2 vẫn theo spec cũ.
 - **Quy ước nhãn:** **[chốt]** = người yêu cầu đã nói rõ. **[phán đoán]** = tôi (người viết spec) chọn, có thể đổi. **[chưa kiểm]** = chưa có bằng chứng, cần spike (§8).
@@ -135,7 +135,7 @@ Không dùng `DebeziumTransform` của sink và không đặt `time.precision.mo
 | Tính chất | Xác định, chạy lại cho cùng kết quả, không cần hiểu nghiệp vụ | Gần nghiệp vụ, xử lý `op = d`, snapshot |
 | Chỗ làm | **Bước đầu của `core`** | `core` (lát sau) |
 
-- Model `core.stg_<bảng>`: `row_number() OVER (PARTITION BY pk..., source_lsn ORDER BY kafka_ts, kafka_offset) = 1` trên `events.<bảng>`. **[chốt]** (nơi đặt); dạng `view` hay `table` là **[phán đoán]** (mặc định `view`, đổi sang `table` nếu S3 cho thấy chậm).
+- Model `core.stg_<bảng>`: `row_number() OVER (PARTITION BY pk..., source_lsn ORDER BY kafka_ts, kafka_offset) = 1` trên `events.<bảng>`. **[chốt]** (nơi đặt); dạng `view` hay `table` là **[phán đoán]**: giữ `view` theo số đo S3 (§8), đổi sang `table` khi một lần đọc view vượt ~10 giây.
 - Pk kép bắt buộc (`payment_id, merchant_id` và `attempt_id, merchant_id`), vì các dòng `op = 'r'` của snapshot dùng chung một `source_lsn`.
 - Spec này chỉ làm `stg_` và test của nó, **không** làm trạng thái hiện tại hay SCD2.
 - Lớp sau đọc `events` theo `events_loaded_at` của lớp ngay trên kèm cửa sổ lùi nhỏ (thực hành phổ biến, nguồn ở phần trao đổi 2026-11-08); chưa làm ở lát này vì `stg_` là view.
@@ -216,7 +216,23 @@ D chịu commit muộn tới 3 ngày, replay, `optimize` (snapshot kiểu thay t
 
 **Chưa kiểm:** DDL thật từ Debezium (không có Postgres nguồn), nhiều partition. Không tách được khẳng định của issue 17555 (lỗi `put()` bỏ qua `errors.tolerance`) vì cấu hình đã là `none`.
 
-**S3 (chưa chạy):** đo chạy lại `core.stg_<bảng>` từ `raw`, và `view` hay `table`; thử một giá trị không ép kiểu được. Việc đầu của plan.
+**S3: khối lượng lớn hơn, `view` hay `table`** (chạy 2026-11-08; dữ liệu fixture rất nén được: 180.000 dòng `payment_attempt` chỉ 2,4 MB Parquet, nên số đo **thời gian** có ý nghĩa còn **kích thước tệp** thì không). Một partition Kafka, một task sink, Trino 484 với container 2 GB (heap 1,5 GB). 20% dòng là bản trùng kỹ thuật (cùng pk và lsn).
+
+| `raw` (attempt / intent) | 24.000 / 5.000 | 180.000 / 30.000 | 720.000 / 100.000 |
+|---|---|---|---|
+| `dbt run --full-refresh` của `events` | 15 giây | 27 giây | **Trino bị OOM-kill (exit 137), run lỗi sau 22 giây** |
+| `dbt run` khi không có snapshot mới | 13 giây | 16 giây | không đo |
+| `SELECT count(*)` trên `events` | 0,07 giây | 0,22 giây | không đo |
+| `SELECT count(*)` trên `core.stg_` dạng **view** | 0,28 giây | 1,68 giây | không đo |
+| cùng truy vấn trên `stg_` dạng **bảng** | 0,07 giây | 0,21 giây | không đo |
+| truy vấn tổng hợp có lọc: view / bảng | 0,34 / 0,14 giây | 1,62 / 0,45 giây | không đo |
+| dựng bảng `stg_` (CTAS) | 1,7 giây | 5,0 giây | không đo |
+
+Đọc số: chi phí mỗi lần đọc view tăng theo tổng số dòng của `events` (cửa sổ `row_number` trên cả bảng): gấp 7,5 lần dòng thì gấp ~6 lần thời gian. Bảng rẻ hơn 4 đến 8 lần mỗi lần đọc nhưng phải dựng lại (cũng tuyến tính) và có thể cũ. **Quyết định (phán đoán, theo số đo): giữ `view`.** Người đọc `core.stg_` ở lớp sau (silver) là model dbt dạng bảng, nên chỉ trả chi phí cửa sổ một lần mỗi lần chạy, không mỗi truy vấn; chỉ người đọc tự do trực tiếp view mới thấy nó chậm dần. Đổi sang `table` khi một lần đọc view vượt ~10 giây (khoảng 1 triệu dòng `events` trên cấu hình này) hoặc khi có người đọc tự do `core.stg_`. `dbt_project.yml` không đổi.
+
+**Giá trị không ép kiểu được** (`created_at` = 9·10^18 làm `x * 1000` tràn bigint): sink vẫn ghi vào `raw` (bản ghi hợp lệ về Avro), nhưng `dbt run` của `events` lỗi `NUMERIC_VALUE_OUT_OF_RANGE: bigint multiplication overflow` cho **cả bảng đó** (model kia vẫn chạy); `events` giữ nguyên số dòng, mốc không tiến, nên mọi lần chạy sau lỗi lại cho đến khi sửa. Phát hiện: run Dagster đỏ ngay, và `raw_to_events_lag` đỏ sau 20 phút. `raw` bất biến nên không "bỏ qua" được bản ghi đó; cách gỡ cần quyết (câu hỏi mở): dùng `try(...)` trong biểu thức `cast` của type map để giá trị hỏng thành NULL (mất thông tin ở `events`, còn nguyên ở `raw`), hoặc sửa biểu thức rồi chạy lại.
+
+**Phát hiện về bộ nhớ:** full refresh `events` ở 720.000 dòng `payment_attempt` (97 cột) làm container Trino 2 GB bị OOM-kill (lần thứ hai, lần đầu trong lúc chạy test song song). Vậy ở giới hạn hiện tại một lần dựng lại toàn bộ `events` không chứa nổi vài trăm nghìn dòng; trước khi dựng lại thật ở quy mô lớn phải tăng bộ nhớ Trino (`infra/services/trino/jvm.config` `-Xmx1536M`, `mem_limit`), hoặc chia full refresh theo khoảng `raw_committed_at`/ngày (chưa làm). Lần nạp tăng dần chỉ đọc phần mới nên không bị ảnh hưởng ở cỡ này (hai số "không có snapshot mới" ở trên).
 
 **Kết quả phụ:** view dbt tạo và đọc được trên Lakekeeper REST với Trino 484.
 
@@ -250,7 +266,7 @@ Các IC khác giữ nguyên. Test đơn vị: `cdc_flatten` (render SQL cho nhá
 
 ## 11. Việc cho builder tự quyết
 
-- `core.stg_<bảng>` là `view` hay `table` (theo S3).
+- `core.stg_<bảng>` là `view` hay `table`: đã quyết `view` theo S3 (§8).
 - Cách phát hiện cột có trong struct `before` lúc chạy (§4.2).
 - Gộp job bảo trì thế nào (một op hay hai bước trong một job).
 - Phần spec cũ §9 chưa bị §2 thay.
@@ -264,7 +280,9 @@ Các IC khác giữ nguyên. Test đơn vị: `cdc_flatten` (render SQL cho nhá
 | Mốc là snapshot của dòng nạp mới nhất, nên snapshot "replace" của compaction (không thêm dòng) không đẩy mốc đi; `raw` im lặng hơn 7 ngày mà vẫn có compaction thì mốc bị expire dù không mất dữ liệu | Lỗi to và gỡ được bằng `--full-refresh` (`raw` giữ đủ); `events_watermark_valid` đỏ trước đó. Chưa làm quy tắc đi theo `parent_id` qua snapshot replace (xem §15); IC-09 |
 | Delete file lọt vào `raw` làm `table_changes` hỏng | `raw_has_no_delete_files`; PII xử lý trước `raw` (§7) |
 | Hai run dbt chồng nhau nạp đôi | Tag và pool một run (giữ) |
-| `raw` vĩnh viễn làm dung lượng tăng | Đo S3; zstd, optimize; theo dõi RustFS |
+| `raw` vĩnh viễn làm dung lượng tăng | zstd, optimize; theo dõi RustFS (đang 508/512 MiB, đĩa host 97%); S3 chưa đo được kích thước thật vì fixture quá nén |
+| Full refresh `events` làm Trino 2 GB hết bộ nhớ ở ~700.000 dòng | Tăng bộ nhớ Trino hoặc chia full refresh theo khoảng (§8, S3) |
+| Một giá trị không ép kiểu được chặn nạp cả bảng `events` | Run Dagster đỏ, `raw_to_events_lag`; quyết `try(...)` trong cast hoặc sửa biểu thức (§8, S3) |
 | Định danh rõ nằm vĩnh viễn trong `raw` | Ràng buộc §7 |
 | Sink FAILED vì bản ghi hỏng | Runbook IC-22; `sink_lag` |
 | Silver đọc bản trùng khi bỏ qua `stg_` | `no_duplicate_key` trên `stg_`; quy ước core chỉ đọc qua `stg_` |
