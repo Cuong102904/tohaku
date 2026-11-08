@@ -49,8 +49,9 @@ def test_created_at_is_timestamp():
 
 def test_raw_table_name_follows_the_record_namespace():
     (source,) = _generate(AVRO / "payment_intent.Value.avsc")["sources"]
-    assert source["name"] == "bronze_raw"
-    assert source["tables"][0]["name"] == "cdc_payment_intent_raw"
+    assert source["name"] == "raw"
+    assert source["schema"] == "{{ var('schema_prefix', '') }}raw"
+    assert source["tables"][0]["name"] == "payment_intent"
 
 
 def _write(tmp_path: Path, field_type) -> Path:
