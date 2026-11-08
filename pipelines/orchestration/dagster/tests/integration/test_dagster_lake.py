@@ -400,7 +400,7 @@ def test_ic09_optimize_and_expire(world: World):
     assert {name: world.count(name) for name in counts} == counts
 
     # Compaction wrote "replace" snapshots to raw: the next load reads through them and adds
-    # nothing (the rewritten files hold rows events already has), and moves the watermark.
+    # nothing (the rewritten files hold rows events already has); the watermark stays put.
     materialize_lake(world)
     assert {name: world.count(name) for name in counts} == counts
 

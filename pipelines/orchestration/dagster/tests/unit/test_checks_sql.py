@@ -41,6 +41,9 @@ def test_raw_to_events_lag_compares_newest_raw_commit_with_newest_loaded_commit(
     sql = raw_to_events_lag_sql("payment_intent", "test_abc123_")
     assert 'SELECT max(committed_at) FROM iceberg.test_abc123_raw."payment_intent$snapshots"' in sql
     assert 'SELECT max(raw_committed_at) FROM iceberg.test_abc123_events."payment_intent"' in sql
+    # Compaction writes "replace" snapshots that add no rows, so they never move the watermark;
+    # counting them would turn the check red on any quiet table after the nightly optimize.
+    assert "WHERE operation <> 'replace'" in sql
 
 
 def test_events_watermark_valid_looks_up_the_watermark_in_snapshots():
