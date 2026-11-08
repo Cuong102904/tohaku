@@ -9,7 +9,7 @@ Profile `lake`, image `quay.io/lakekeeper/catalog:v0.14.2` (digest ghim trong `d
 | Management API | `http://lakekeeper:8181/management/v1` |
 | Cổng host (chỉ `127.0.0.1`) | `TOHAKU_LAKEKEEPER_PORT` = 18181 |
 | Warehouse | `tohaku` (bucket `tohaku-lake`, key-prefix `warehouse`) |
-| Namespace | `bronze` (luôn được tạo) |
+| Namespace | `raw`, `events`, `core` (luôn được tạo) |
 | Volume | `lakekeeper-db-data` |
 
 Credential vending không dùng: warehouse giữ key S3 tĩnh (`access-key`, `flavor=s3-compat`,
@@ -42,7 +42,7 @@ Mất `LAKEKEEPER__PG_ENCRYPTION_KEY` thì credential đã lưu trong warehouse 
 ## Bootstrap
 
 `lakekeeper-init` (one-shot) chạy `bootstrap.sh` sau khi `lakekeeper` healthy: bootstrap server, tạo warehouse
-`tohaku`, tạo namespace `bronze`. Script idempotent (kiểm tra `bootstrapped` và tên warehouse trước khi tạo,
+`tohaku`, tạo ba namespace `raw`, `events`, `core`. Script idempotent (kiểm tra `bootstrapped` và tên warehouse trước khi tạo,
 409 ở namespace coi là đã có). Chạy lại hoặc thêm namespace (ví dụ cho test):
 
 ```bash

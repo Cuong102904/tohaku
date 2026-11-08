@@ -30,11 +30,11 @@ TRINO_S3_SECRET_KEY=<secret key>
 ## Kiểm tra
 
 ```bash
-infra/services/lake/smoke.sh   # thoát 0 khi SHOW SCHEMAS FROM iceberg có "bronze"
+infra/services/lake/smoke.sh   # thoát 0 khi SHOW SCHEMAS FROM iceberg có đủ `raw`, `events`, `core`
 docker compose exec trino trino --execute "SHOW SCHEMAS FROM iceberg"
 ```
 
-Trino chờ `lakekeeper-init` xong (warehouse và `bronze` đã có) rồi mới start; healthcheck là
+Trino chờ `lakekeeper-init` xong (warehouse và ba namespace đã có) rồi mới start; healthcheck là
 `GET /v1/info` có `"starting":false`.
 
 ## Điểm lỗi duy nhất

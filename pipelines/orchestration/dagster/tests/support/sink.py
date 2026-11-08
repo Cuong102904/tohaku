@@ -57,7 +57,8 @@ class SinkFixture:
 
     @property
     def namespace(self) -> str:
-        return f"test_{self.run_id}"
+        """The run's ``raw`` namespace (same name as ``LakeFixture.raw_namespace``)."""
+        return f"test_{self.run_id}_raw"
 
     @property
     def suffix(self) -> str:
@@ -73,7 +74,7 @@ class SinkFixture:
 
     def raw_table(self, table: str) -> str:
         """Fully qualified Trino name of the raw table of a source table."""
-        return f'iceberg.{self.namespace}."cdc_{table}_raw"'
+        return f'iceberg.{self.namespace}."{table}"'
 
     # -- lifecycle ------------------------------------------------------------------------------
 
@@ -175,7 +176,7 @@ class SinkFixture:
         return "\n".join(task.get("trace", "") for task in status.get("tasks", []))[:2000]
 
     def wait_commit(self, table: str, min_rows: int, timeout_s: float = 420) -> int:
-        """Poll Trino until ``table`` (raw table name, e.g. ``cdc_payment_attempt_raw``) has at
+        """Poll Trino until ``table`` (raw table name, e.g. ``payment_attempt``) has at
         least ``min_rows`` rows; the sink commits every commit interval. Returns the row count.
         """
         qualified = f'iceberg.{self.namespace}."{table}"'

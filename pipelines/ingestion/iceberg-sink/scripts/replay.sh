@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runbook "reload from Kafka": move a sink connector back to an earlier offset of one topic
-# partition, so _raw receives those records again (dbt's insert-only load drops the duplicates).
+# partition, so _raw receives those records again (events keeps the duplicates, core.stg_<table> collapses them).
 #   replay.sh <connector> <topic> <partition> <offset>
 # Steps (Kafka Connect >= 3.6, KIP-875): stop the connector, wait STOPPED, PATCH its offsets,
 # resume, wait RUNNING. CONNECT_URL (env) defaults to the host port; REPLAY_TIMEOUT_S to 180.

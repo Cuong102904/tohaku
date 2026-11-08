@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Render connectors/cdc-oltp.json to stdout.
-#   render.sh [topic-prefix] [namespace] [connector-suffix] [control-topic]
+#   render.sh [topic-prefix] [raw-namespace] [connector-suffix] [control-topic]
 # Defaults are the production names. COMMIT_MS (env) sets the commit interval, default 300000.
 set -euo pipefail
 
@@ -8,7 +8,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 template="$here/../connectors/cdc-oltp.json"
 
 prefix=${1:-tohaku.oltp}
-namespace=${2:-bronze}
+namespace=${2:-raw}
 suffix=${3:-cdc}
 control=${4:-tohaku-iceberg-control}
 commit_ms=${COMMIT_MS:-300000}

@@ -1,6 +1,6 @@
 """Iceberg sink end to end on the shared stack: IC-01, IC-02, IC-03, IC-05, IC-15.
 
-Each test owns a run id: topics ``tohaku.oltp.<run>.public.*``, namespace ``test_<run>``,
+Each test owns a run id: topics ``tohaku.oltp.<run>.public.*``, namespaces ``test_<run>_raw|_events|_core``,
 connector ``tohaku-iceberg-test-<run>``. Teardown removes only those.
 """
 
@@ -22,7 +22,7 @@ from tohaku_lake.settings import Settings
 pytestmark = pytest.mark.lake
 
 SETTINGS = Settings.from_env()
-ATTEMPT_RAW = "cdc_payment_attempt_raw"
+ATTEMPT_RAW = "payment_attempt"
 BASE_US = 1_760_000_000_000_000  # microseconds since epoch
 
 
@@ -59,12 +59,12 @@ def run() -> Iterator[Run]:
     lake = LakeFixture(run_id)
     heartbeat = f"{SETTINGS.topic_prefix}.{run_id}.cdc.heartbeat"
     try:
-        lake.create_namespace()  # the sink creates tables, never namespaces
+        lake.create_namespaces()  # the sink creates tables, never namespaces
         producer.ensure_topics()
         yield Run(run_id, producer, sink, lake)
     finally:
         sink.delete()
-        lake.drop_namespace()
+        lake.drop_namespaces()
         producer.delete_topics()
         _delete_topic(heartbeat)
         for subject in _subjects(producer, run_id):
@@ -145,15 +145,13 @@ def test_ic01_types_and_partition(run: Run):
     assert _scalar(f"SELECT typeof(after.created_at) FROM {table} LIMIT 1") == "bigint"
     assert _scalar(f"SELECT min(after.created_at) FROM {table}") == BASE_US
     assert _scalar(f"SELECT max(after.created_at) FROM {table}") == BASE_US + 99
-    assert (
-        _scalar(f"SELECT typeof(received_at) FROM {table} LIMIT 1") == "timestamp(6) with time zone"
-    )
+    assert _scalar(f"SELECT typeof(kafka_ts) FROM {table} LIMIT 1") == "timestamp(6) with time zone"
 
-    # Partition spec: days(received_at), set by connector config rather than sink defaults.
+    # Partition spec: days(kafka_ts), set by connector config rather than sink defaults.
     partition_type = _scalar(
         f'SELECT typeof(partition) FROM iceberg.{run.sink.namespace}."{ATTEMPT_RAW}$partitions" LIMIT 1'
     )
-    assert "received_at_day" in partition_type, partition_type
+    assert "kafka_ts_day" in partition_type, partition_type
 
     # Table properties through the Lakekeeper REST catalog.
     catalog = run.lake._catalog()
@@ -165,7 +163,7 @@ def test_ic01_types_and_partition(run: Run):
     assert properties["write.parquet.compression-codec"] == "zstd"
     assert properties["write.format.default"] == "parquet"
     assert properties["write.target-file-size-bytes"] == "134217728"
-    assert properties["history.expire.max-snapshot-age-ms"] == "259200000"
+    assert properties["history.expire.max-snapshot-age-ms"] == "604800000"
     assert properties["write.metadata.delete-after-commit.enabled"] == "true"
     assert properties["write.metadata.previous-versions-max"] == "20"
 
@@ -203,8 +201,8 @@ def test_ic03_only_table_topics(run: Run):
     run.sink.wait_commit(ATTEMPT_RAW, 1)
 
     tables = {row[0] for row in trino.query(f"SHOW TABLES FROM iceberg.{run.sink.namespace}")}
-    assert tables <= {"cdc_payment_intent_raw", "cdc_payment_attempt_raw"}, tables
-    assert "cdc_payment_attempt_raw" in tables
+    assert tables <= {"payment_intent", "payment_attempt"}, tables
+    assert "payment_attempt" in tables
     assert not any("heartbeat" in name for name in tables)
     assert run.sink.task_states() == ["RUNNING"]  # the non-Avro heartbeat was never consumed
 

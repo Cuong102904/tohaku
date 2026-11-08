@@ -207,7 +207,7 @@ services:
       interval: 5s
       timeout: 5s
       retries: 12
-  # Bootstrap: server, warehouse tohaku, namespace bronze. Re-run with a namespace:
+  # Bootstrap: server, warehouse tohaku, namespaces raw, events, core. Re-run with a namespace:
   #   docker compose --profile lake run --rm lakekeeper-init --namespace test_<run_id>
   lakekeeper-init:
     image: curlimages/curl:8.17.0@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40
@@ -242,7 +242,7 @@ services:
       timeout: 5s
       retries: 18
       start_period: 30s
-  # Dagster (dbt bronze assets, Iceberg maintenance, asset checks). No secret is mounted: Trino
+  # Dagster (dbt events/core assets, Iceberg maintenance, asset checks). No secret is mounted: Trino
   # has no authentication and Kafka needs none. The dbt project is mounted read-write because dbt
   # writes its manifest and run artefacts under target/ (gitignored); the container runs as the
   # repo owner so those files stay editable.
@@ -269,7 +269,7 @@ services:
     volumes:
       - ./pipelines/transform/dbt:/opt/tohaku/dbt
       - dagster-home:/opt/dagster/home
-      # Instance config: queued run coordinator, one bronze_dbt_job run at a time.
+      # Instance config: queued run coordinator, one lake_dbt_job run at a time.
       - ./pipelines/orchestration/dagster/dagster.yaml:/opt/dagster/home/dagster.yaml:ro
     # 13001: Grafana (profile monitoring) already defaults to 13000.
     ports: ["127.0.0.1:${TOHAKU_DAGSTER_PORT:-13001}:3000"]
