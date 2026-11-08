@@ -18,8 +18,18 @@ class LakeFixture:
         self._prefix: str | None = None
 
     @property
-    def namespace(self) -> str:
-        return f"test_{self.run_id}"
+    def prefix(self) -> str:
+        """Prefix of every namespace of this run (dbt var ``schema_prefix``)."""
+        return f"test_{self.run_id}_"
+
+    @property
+    def namespaces(self) -> tuple[str, str, str]:
+        """The run's ``raw``, ``events`` and ``core`` namespaces."""
+        return tuple(f"{self.prefix}{layer}" for layer in ("raw", "events", "core"))  # type: ignore[return-value]
+
+    @property
+    def raw_namespace(self) -> str:
+        return self.namespaces[0]
 
     @property
     def s3_prefix(self) -> str:
@@ -35,28 +45,42 @@ class LakeFixture:
             self._prefix = response.json()["defaults"]["prefix"]
         return f"{self._url}/catalog/v1/{self._prefix}"
 
-    def create_namespace(self) -> None:
-        response = httpx.post(
-            f"{self._catalog()}/namespaces", json={"namespace": [self.namespace]}, timeout=10
-        )
-        if response.status_code != 409:  # 409: already exists
-            response.raise_for_status()
+    def create_namespaces(self) -> None:
+        for namespace in self.namespaces:
+            response = httpx.post(
+                f"{self._catalog()}/namespaces", json={"namespace": [namespace]}, timeout=10
+            )
+            if response.status_code != 409:  # 409: already exists
+                response.raise_for_status()
 
-    def drop_namespace(self) -> None:
-        """Drop every table of this run's namespace (with purge), then the namespace itself."""
-        namespace = quote(self.namespace, safe="")
-        tables = httpx.get(f"{self._catalog()}/namespaces/{namespace}/tables", timeout=10)
+    def drop_namespaces(self) -> None:
+        """Purge every table and view of this run's namespaces, then the namespaces."""
+        for namespace in self.namespaces:
+            self._drop_namespace(namespace)
+
+    def _drop_namespace(self, namespace: str) -> None:
+        quoted = quote(namespace, safe="")
+        base = f"{self._catalog()}/namespaces/{quoted}"
+        tables = httpx.get(f"{base}/tables", timeout=10)
         if tables.status_code == 404:
             return
         tables.raise_for_status()
         for identifier in tables.json().get("identifiers", []):
             response = httpx.delete(
-                f"{self._catalog()}/namespaces/{namespace}/tables/{quote(identifier['name'], safe='')}",
+                f"{base}/tables/{quote(identifier['name'], safe='')}",
                 params={"purgeRequested": "true"},
                 timeout=60,
             )
             if response.status_code != 404:
                 response.raise_for_status()
-        response = httpx.delete(f"{self._catalog()}/namespaces/{namespace}", timeout=10)
+        views = httpx.get(f"{base}/views", timeout=10)
+        if views.status_code == 200:
+            for identifier in views.json().get("identifiers", []):
+                response = httpx.delete(
+                    f"{base}/views/{quote(identifier['name'], safe='')}", timeout=30
+                )
+                if response.status_code != 404:
+                    response.raise_for_status()
+        response = httpx.delete(base, timeout=10)
         if response.status_code != 404:
             response.raise_for_status()

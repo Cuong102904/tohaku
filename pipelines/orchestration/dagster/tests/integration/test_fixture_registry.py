@@ -14,6 +14,7 @@ from support.lake import LakeFixture
 from support.producer import AVRO_DIR, TABLES, DebeziumFixtureProducer
 from support.runid import new_run_id
 
+from tohaku_lake import trino
 from tohaku_lake.registry import (
     delete_subject,
     diff_schema,
@@ -84,10 +85,16 @@ def test_added_nullable_column_detected(run):
     assert diff_schema(fixture, fetch_schema(subject, REGISTRY)) == ["loyalty_points"]
 
 
+def _schemas(lake: LakeFixture) -> set[str]:
+    return {row[0] for row in trino.query("SHOW SCHEMAS FROM iceberg")} & set(lake.namespaces)
+
+
 def test_lake_namespace_is_created_and_dropped():
-    """LakeFixture round trip on Lakekeeper (namespace only; tables arrive with later tasks)."""
+    """LakeFixture round trip on Lakekeeper: all three layer namespaces appear and vanish."""
     lake = LakeFixture(new_run_id())
-    lake.create_namespace()
-    lake.create_namespace()  # idempotent
-    lake.drop_namespace()
-    lake.drop_namespace()  # nothing left: not an error
+    lake.create_namespaces()
+    lake.create_namespaces()  # idempotent
+    assert _schemas(lake) == set(lake.namespaces)
+    lake.drop_namespaces()
+    lake.drop_namespaces()  # nothing left: not an error
+    assert _schemas(lake) == set()
