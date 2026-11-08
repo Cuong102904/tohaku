@@ -1,45 +1,50 @@
-# dbt: bronze `cdc_<bảng>`
+# dbt: `events` và `core.stg_<bảng>`
 
-Project dbt biến `bronze.cdc_<bảng>_raw` (sink Iceberg ghi, lồng nhau, kiểu thô của Avro) thành `bronze.cdc_<bảng>`: mỗi thay đổi một dòng, kiểu dữ liệu đúng nghĩa, ghi vĩnh viễn. Hợp đồng cột nằm ở `docs/superpowers/specs/2026-11-06-bronze-iceberg-ingest-design.md` §4.2. dbt không có virtualenv riêng: `dbt-core` và `dbt-trino` là dependency của project Dagster (`pipelines/orchestration/dagster/`).
+Project dbt biến `raw.<bảng>` (sink Iceberg ghi, lồng nhau, kiểu thô của Avro) thành hai lớp: `events.<bảng>` (mỗi event một dòng, kiểu đúng nghĩa, còn bản trùng kỹ thuật, ghi vĩnh viễn) và `core.stg_<bảng>` (view khử trùng `(pk, source_lsn)`). Thiết kế ở `docs/superpowers/specs/2026-11-07-bronze-raw-redesign-design.md` §4 và §5 (thay phần dbt của spec `2026-11-06`). dbt không có virtualenv riêng: `dbt-core` và `dbt-trino` là dependency của project Dagster (`pipelines/orchestration/dagster/`).
 
-**Phụ thuộc:** Trino (profile `lake`) đọc/ghi catalog `iceberg` qua Lakekeeper. **Đầu vào:** `bronze.cdc_<bảng>_raw` (sink Iceberg ghi). **Đầu ra:** `bronze.cdc_<bảng>` và kết quả 8 data test. Lịch chạy và backfill do Dagster lo (`pipelines/orchestration/dagster/README.md`).
+**Phụ thuộc:** Trino (profile `lake`) đọc/ghi catalog `iceberg` qua Lakekeeper. **Đầu vào:** `raw.<bảng>` (sink Iceberg ghi). **Đầu ra:** `events.<bảng>`, `core.stg_<bảng>` và kết quả data test. Lịch chạy do Dagster lo (`pipelines/orchestration/dagster/README.md`).
 
 ## Chạy
 
 ```bash
 cp pipelines/transform/dbt/profiles.yml.example "$HOME/.dbt/profiles.yml"   # hoặc đặt DBT_PROFILES_DIR
 uv run --project pipelines/orchestration/dagster dbt build \
-  --project-dir pipelines/transform/dbt --select bronze
+  --project-dir pipelines/transform/dbt --select "events core"
+# dựng lại events từ raw (raw giữ mọi event nên an toàn):
+uv run --project pipelines/orchestration/dagster dbt run \
+  --project-dir pipelines/transform/dbt --select events --full-refresh
 ```
 
-Profile mẫu trỏ `127.0.0.1:${TOHAKU_TRINO_PORT:-18080}`, catalog `iceberg`, schema `bronze`, không xác thực. Khi chạy trong Dagster, profile thật do project Dagster cấp qua `DBT_PROFILES_DIR`.
+Profile mẫu trỏ `127.0.0.1:${TOHAKU_TRINO_PORT:-18080}`, catalog `iceberg`, schema mặc định `events`, không xác thực. Khi chạy trong Dagster, profile thật do project Dagster cấp qua `DBT_PROFILES_DIR`.
 
 | Biến | Tác dụng |
 |---|---|
-| `--vars '{schema: test_<run>}'` | Đổi namespace của cả nguồn `_raw` lẫn bảng đích (test tích hợp dùng một namespace cho mỗi lần chạy). Không đặt: dùng schema của profile. |
-| `received_window_start`, `received_window_end` | Cửa sổ ISO-8601 trên `_raw.received_at`, để chạy lại một khoảng. |
-| `received_window_overlap_hours` | Lùi bao nhiêu giờ so với `max(received_at)` của bảng đích khi không có `received_window_start` (mặc định 1). |
-| `allow_full_refresh` | `true` mới cho `--full-refresh` dựng lại bảng (chỉ test). Mặc định `false`: `--full-refresh` bị bỏ qua, xem "Full refresh bị khoá". |
+| `--vars '{schema_prefix: test_<run>_}'` | Thêm tiền tố vào cả nguồn `raw` lẫn schema đích (`test_<run>_raw`, `_events`, `_core`); test tích hợp dùng một bộ namespace cho mỗi lần chạy. Không đặt: dùng tên production `raw`, `events`, `core`. |
 
 ## Cách hoạt động
 
-- **Type map là nguồn duy nhất cho kiểu cột.** `type_maps/<bảng>.yml` do `pipelines/orchestration/dagster/scripts/gen-type-map.py <Value.avsc>` sinh từ schema Avro (`uv run --project pipelines/orchestration/dagster python pipelines/orchestration/dagster/scripts/gen-type-map.py pipelines/orchestration/dagster/tests/fixtures/avro/payment_attempt.Value.avsc > pipelines/transform/dbt/type_maps/payment_attempt.yml`), commit vào repo, không sửa tay; test đơn vị so file đã commit với đầu ra của script. File là property file của dbt: khai báo `_raw` như một source (`bronze_raw.cdc_<bảng>_raw`) với `meta.type_map = [{name, raw_type, target_type, cast}]`. Macro `cdc_type_map()` đọc nó qua `graph.sources` lúc compile (dbt không đọc được file tuỳ ý trong Jinja). Source, không phải model, mang type map vì dbt chỉ cho một mục property cho mỗi model và mục đó chứa test.
-- **Quy tắc kiểu:** `MicroTimestamp` (long) → `timestamp(6)`; `ZonedTimestamp` (string) → `timestamp(6) with time zone`; `Date` (int) → `date`; `MicroTime` (long) → `time(6)`; decimal giữ `decimal(38,s)`; còn lại giữ nguyên. Timestamp luôn đặt về UTC (`at_timezone(..., 'UTC')`) trước khi bỏ múi giờ, nên kết quả không phụ thuộc time zone của session Trino. `MicroTime` chưa có cột nào dùng nên chưa được kiểm trên dữ liệu thật.
-- **`cdc_flatten(raw_relation, type_map, pk_columns)`** (`macros/cdc_flatten.sql`): với `op = 'd'` lấy cột từ `before`, còn lại từ `after`; thêm `op`, `is_deleted`, `source_lsn`, `source_ts_ms` (cast `timestamp(6)`), `source_txid`, `source_snapshot`, `kafka_offset`, `received_at`, `loaded_at = current_timestamp`. Trong một lô, bản trùng `(pk, source_lsn)` được loại bằng `row_number()` (giữ bản đến sớm nhất). Thêm bảng mới: thêm file `.avsc` → sinh type map → một file model vài dòng.
-- **Insert-only** (`macros/insert_only.sql`, `materialized='incremental'`, `incremental_strategy='append'`): chỉ chèn dòng chưa có `(pk kép, source_lsn)` trong bảng đích, dòng đã có không bao giờ bị ghi đè. Khóa là cặp cột (`payment_id, merchant_id` và `attempt_id, merchant_id`): mọi dòng snapshot dùng chung một `source.lsn`, nên khóa một cột sẽ làm mất dòng cùng id khác merchant. Nguồn lọc `received_at >= cửa sổ`. Kiểm tra tồn tại **không** cắt theo `received_at`. `received_at` là timestamp của record Kafka: nạp lại từ Kafka giữ nguyên `received_at` cũ, còn Debezium phát lại (snapshot lại) thì có `received_at` mới; cả hai giữ nguyên `source_ts_ms`, nên đích chỉ bị giới hạn theo khoảng ngày nghiệp vụ của lô đang xử lý (`source_ts_ms` từ min đến max + 1 ngày, Iceberg cắt theo partition ngày). Bản gốc cũ bao nhiêu cũng vẫn bị so khớp, nên khử trùng đúng bất kể cửa sổ nào nạp dòng đó.
-- **Dòng tới trễ:** watermark mặc định (`max(received_at)` của đích trừ 1 giờ) **không** bảo đảm nhặt dòng sink commit muộn, vì `received_at` là lúc ghi vào Kafka chứ không phải lúc commit. Dagster luôn truyền cửa sổ tường minh (lịch: 3 ngày gần nhất, bằng retention của `_raw`), nên dòng muộn trong phạm vi đó vẫn vào; cũ hơn thì backfill partition ngày đó, check `raw_unloaded` báo khi còn dòng như vậy (xem `pipelines/orchestration/dagster/README.md`). Chạy dbt tay không có `received_window_start` thì chỉ dựa vào watermark 1 giờ.
-- **Partition:** `day(source_ts_ms)`, đặt qua `properties.partitioning` (dbt-trino không có config `partitioned_by` cho Iceberg). Thuộc tính khác: Parquet, zstd, file đích 256 MB. Hết hạn snapshot 7 ngày (spec §4.2) do job `expire` của Dagster (Task 5, bảo trì hằng ngày, giữ 7 ngày cho `cdc_<bảng>`) đảm nhiệm, không phải dbt. dbt không đặt được thuộc tính bảng `history.expire.max-snapshot-age-ms`: Trino 484 từ chối khoá đó trong `extra_properties` ("Illegal keys in extra_properties"), và `ALTER TABLE ... SET PROPERTIES` dùng cùng kiểm tra. Cố ý không dùng `post_hook`: nó thêm một commit catalog mỗi lần chạy và gắn bảo trì vào nạp dữ liệu.
-- **Full refresh bị khoá.** `cdc_<bảng>` là lịch sử vĩnh viễn, còn `_raw` chỉ giữ 3 ngày. Dựng lại từ `_raw` chỉ cho cùng kết quả với incremental (IC-08, trừ `loaded_at`) **khi `_raw` còn đủ toàn bộ lịch sử**, tức là trong 3 ngày đầu đời của bảng; sau đó full refresh xoá mất mọi thay đổi cũ hơn 3 ngày mà không báo lỗi. Vì vậy model đặt `full_refresh: false` (qua `var('allow_full_refresh', false)`): `dbt ... --full-refresh` vẫn chạy như incremental, không đụng dòng cũ. Chỉ test IC-08 (namespace riêng) truyền `--vars '{allow_full_refresh: true}'`. Muốn dựng lại thật ở production thì phải nạp lại từ Kafka trước (retention 7 ngày, runbook trong README Dagster), và vẫn mất phần cũ hơn đó.
-- **Đổi schema** (`on_schema_change: append_new_columns`): cột mới ở nguồn (sink tự thêm vào `_raw`, sinh lại type map) được `ALTER TABLE ... ADD COLUMN` vào `cdc_<bảng>`, dòng cũ đọc `NULL`. Cột bị bỏ khỏi type map vẫn nằm trong bảng (dòng mới `NULL`), không bao giờ bị xoá. Đã thử trên Trino 484/Iceberg với dbt-trino 1.11.0 (thêm một cột vào model incremental append, lần chạy sau thêm cột và chèn tiếp).
+- **Type map là nguồn duy nhất cho kiểu cột.** `type_maps/<bảng>.yml` do `pipelines/orchestration/dagster/scripts/gen-type-map.py <Value.avsc>` sinh từ schema Avro (`uv run --project pipelines/orchestration/dagster python pipelines/orchestration/dagster/scripts/gen-type-map.py pipelines/orchestration/dagster/tests/fixtures/avro/payment_attempt.Value.avsc > pipelines/transform/dbt/type_maps/payment_attempt.yml`), commit vào repo, không sửa tay; test đơn vị so file đã commit với đầu ra của script. File là property file của dbt: khai báo `raw.<bảng>` như một source với `meta.type_map = [{name, raw_type, target_type, cast}]`. Macro `cdc_type_map()` đọc nó qua `graph.sources` lúc compile. Source, không phải model, mang type map vì dbt chỉ cho một mục property cho mỗi model và mục đó chứa test. **Chỉ cột có `cast` mới được ép kiểu**: `target_type` không có `cast` chỉ là tài liệu.
+- **Quy tắc kiểu:** `MicroTimestamp` (long) → `timestamp(6)`; `ZonedTimestamp` (string) → `timestamp(6) with time zone`; `Date` (int) → `date`; `MicroTime` (long) → `time(6)`; decimal giữ `decimal(38,s)`; còn lại giữ nguyên. Timestamp luôn đặt về UTC (`at_timezone(..., 'UTC')`) trước khi bỏ múi giờ, nên kết quả không phụ thuộc time zone của session Trino.
+- **`cdc_flatten(raw_relation, type_map, from_sql=none, snapshot_columns=none)`** (`macros/cdc_flatten.sql`): với `op = 'd'` lấy cột từ `before`, còn lại từ `after`; thêm `op`, `is_deleted`, `source_lsn`, `source_ts` (`timestamp(6)` UTC), `source_txid`, `source_snapshot`, `kafka_offset`, `kafka_ts`, `raw_snapshot_id`, `raw_committed_at`, `events_loaded_at`. **Không khử trùng.** Cột mới ở nguồn đến `after` ngay nhưng chỉ vào struct `before` khi có event mang `before` khác null, nên cột chưa có trong `before` đọc `NULL` cho dòng delete thay vì lỗi `INVALID_COLUMN_REFERENCE` (`cdc_before_fields` đọc danh sách field từ `SHOW COLUMNS`).
+- **Nạp theo snapshot của `raw`** (`macros/events_load.sql`, cách D của spec §4.2; `materialized='incremental'`, `incremental_strategy='append'`):
+  - Lần đầu, `--full-refresh` hoặc `events` còn rỗng: đọc cả `raw`, mọi dòng mang snapshot mới nhất của `raw` (`raw_snapshot_id`, `raw_committed_at`).
+  - Lần sau: mốc là `raw_snapshot_id` của dòng có `raw_committed_at` lớn nhất trong `events`; đọc `table_changes` của `raw` từ mốc đến snapshot mới nhất. Mốc nằm ngay trong `events`, ghi nguyên tử cùng dữ liệu, và theo thứ tự commit của sink chứ không theo giá trị cột, nên record commit muộn (`kafka_ts` cũ) vẫn được nạp ở lần chạy sau.
+  - Không có snapshot mới: thêm 0 dòng. Snapshot mốc đã bị expire: lỗi biên dịch có câu `run: dbt run --full-refresh` (check `events_watermark_valid` của Dagster đỏ trước đó).
+  - `table_changes` không đọc được snapshot có delete file: `raw` không bao giờ được `DELETE` (check `raw_has_no_delete_files`).
+- **`core.stg_<bảng>`** (`macros/cdc_dedup.sql`, view): `row_number() OVER (PARTITION BY pk kép, source_lsn ORDER BY kafka_ts, kafka_offset) = 1`. Khóa là cặp cột (`payment_id, merchant_id` và `attempt_id, merchant_id`): mọi dòng snapshot dùng chung một `source.lsn`, nên khóa một cột sẽ làm mất dòng cùng id khác merchant. View đọc danh sách cột của `events` lúc chạy (`adapter.get_columns_in_relation`), nên `dbt compile` trên stack chưa có `events` sẽ báo lỗi. Có thành bảng hay không do spike S3 quyết (spec §8).
+- **Partition:** `day(source_ts)`, đặt qua `properties.partitioning` (dbt-trino không có config `partitioned_by` cho Iceberg). Thuộc tính khác: Parquet, zstd, file đích 256 MB. Hết hạn snapshot 7 ngày do job `maintenance` của Dagster đảm nhiệm, không phải dbt: Trino 484 từ chối khoá `history.expire.max-snapshot-age-ms` trong `extra_properties`. Cố ý không dùng `post_hook`: nó thêm một commit catalog mỗi lần chạy và gắn bảo trì vào nạp dữ liệu.
+- **Đổi schema** (`on_schema_change: append_new_columns`): cột mới ở nguồn (sink tự thêm vào `raw`, sinh lại type map) được `ALTER TABLE ... ADD COLUMN` vào `events.<bảng>`, dòng cũ đọc `NULL`. Cột bị bỏ khỏi type map vẫn nằm trong bảng (dòng mới `NULL`), không bao giờ bị xoá.
 
 ## Giới hạn đã biết
 
-- Khóa khử trùng là `(pk, source_lsn)`; một replay có `source_ts_ms` khác bản gốc (không xảy ra với Debezium thật) sẽ nằm ngoài khoảng ngày được so khớp.
+- `table_changes` là phụ thuộc vào Trino: bản 467 đổi tên tham số, bản 469 sửa kết quả thiếu. Ghim Trino 484; đổi phiên bản phải chạy lại IC-18 đến IC-20 trước.
+- Chưa thử với nhiều task sink, nhiều partition Kafka và dữ liệu lớn (spec §8, §12).
+- Nhiều bản copy project dùng chung một `--target-path` cần `--no-partial-parse` (test IC-16 và IC-21 làm vậy), nếu không dbt dùng lại manifest của bản kia.
 - Không dùng `seeds/` (thư mục giữ chỗ).
 
 ## Test
 
-- Đơn vị (không cần stack): `tests/unit/test_type_map.py`, `tests/unit/test_cdc_flatten_render.py` trong project Dagster.
+- Đơn vị (không cần stack): `tests/unit/test_type_map.py`, `tests/unit/test_cdc_flatten_render.py`, `tests/unit/test_cdc_dedup_render.py` trong project Dagster.
 - `dbt parse` không mở kết nối tới Trino, nên chạy được offline với profile mẫu (CI `.github/workflows/lake.yml` làm vậy, đặt `TOHAKU_TRINO_PORT=1` để mọi lần thử kết nối đều lỗi):
 
 ```bash
@@ -48,4 +53,4 @@ TOHAKU_TRINO_PORT=1 uv run --project pipelines/orchestration/dagster dbt parse \
   --project-dir pipelines/transform/dbt --profiles-dir /tmp/dbt-profiles --no-partial-parse
 ```
 
-- Tích hợp (cần stack profile `lake`): `tests/integration/test_dbt_bronze.py`, IC-04, IC-06, IC-08, IC-10. Mỗi lần chạy dùng namespace `test_<run_id>` và connector sink riêng, dọn khi xong.
+- Tích hợp (cần stack profile `lake`): `tests/integration/test_dbt_events.py`: IC-04, IC-06, IC-08, IC-10, IC-16, IC-18 đến IC-21. Mỗi lần chạy dùng ba namespace `test_<run_id>_raw|_events|_core` và connector sink riêng, dọn khi xong.

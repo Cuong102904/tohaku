@@ -1,4 +1,4 @@
-name: tohaku_bronze
+name: tohaku_lake
 version: "0.1.0"
 config-version: 2
 profile: tohaku
@@ -12,23 +12,21 @@ target-path: "target"
 clean-targets: ["target", "dbt_packages"]
 
 vars:
-  # Optional overrides, all unset by default:
-  #   schema: namespace of both the raw source and the target (tests use test_<run_id>);
-  #           unset means the profile schema.
-  #   received_window_start / received_window_end: ISO-8601 bounds over _raw.received_at.
-  #   allow_full_refresh: true lets --full-refresh rebuild the bronze tables (tests only, IC-08).
-  # Overlap behind max(received_at) of the target when no explicit start is given.
-  received_window_overlap_hours: 1
+  # Optional override, unset by default (production):
+  #   schema_prefix: prefix of every namespace and of the raw source; tests use test_<run_id>_.
 
 models:
-  tohaku_bronze:
-    bronze:
+  tohaku_lake:
+    events:
+      +schema: events
       +materialized: incremental
       +incremental_strategy: append
-      # cdc_<table> is the permanent history; _raw keeps 3 days only. A rebuild from _raw would
-      # silently drop every change older than that, so --full-refresh is ignored (the run stays
-      # incremental) unless allow_full_refresh is set.
-      +full_refresh: "{{ var('allow_full_refresh', false) | as_bool }}"
-      # A column added at the source (sink adds it to _raw, type map regenerated) is added to
-      # cdc_<table>; older rows read NULL. Removed or retyped columns are never dropped.
+      # events is loaded by raw snapshot (macros/events_load.sql); a --full-refresh rebuilds it from
+      # raw, which keeps every event forever, so it is safe. A column added at the source is
+      # added here; older rows read NULL. Removed or retyped columns are never dropped.
       +on_schema_change: append_new_columns
+    core:
+      +schema: core
+      # The first step of core is a view: nothing is stored twice. Whether it should become a
+      # table is a measurement (spike S3, spec section 8), not a guess.
+      +materialized: view

@@ -10,6 +10,6 @@ tohaku:
       host: 127.0.0.1
       port: "{{ env_var('TOHAKU_TRINO_PORT', '18080') | as_number }}"
       database: iceberg
-      schema: bronze
+      schema: events
       threads: 2
       http_scheme: http

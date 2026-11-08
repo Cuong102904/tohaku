@@ -82,6 +82,33 @@ class DebeziumFixtureProducer:
             )
             self._ids[table] = (key_id, value_id)
 
+    def evolve_value_schema(self, table: str, value: dict) -> None:
+        """Register a new version of the table's Value schema (and of the envelope that references
+        it) and encode the following events with it. The registry's compatibility rule applies:
+        adding a nullable field passes, retyping a field is rejected unless the test relaxed the
+        rule for its own subjects."""
+        topic = self.topic(table)
+        self._table_ids(table)  # registers the fixtures first
+        envelope = _fixture(f"{table}-value.avsc")
+        register_schema(f"{topic}.Value", value, registry_url=self._registry_url)
+        references = [
+            self._reference(_SOURCE_TYPE, f"{self._run_prefix}.{_SOURCE_TYPE}"),
+            self._reference(_BLOCK_TYPE, f"{self._run_prefix}.{_BLOCK_TYPE}"),
+            self._reference(_full_name(value), f"{topic}.Value"),
+        ]
+        value_id = register_schema(
+            f"{topic}-value", envelope, references=references, registry_url=self._registry_url
+        )
+        named: dict = {}
+        for name in ("Source.avsc", "event.block.avsc"):
+            fastavro.parse_schema(_fixture(name), named_schemas=named)
+        fastavro.parse_schema(value, named_schemas=named)
+        self._ids[table] = (self._ids[table][0], value_id)
+        self._parsed[table] = (
+            self._schemas(table)[0],
+            fastavro.parse_schema(envelope, named_schemas=named),
+        )
+
     def _reference(self, type_name: str, subject: str) -> dict:
         version = fetch_latest(subject, self._registry_url)["version"]
         return {"name": type_name, "subject": subject, "version": version}
@@ -214,7 +241,7 @@ class DebeziumFixtureProducer:
         timestamp_ms: int | None = None,
     ) -> None:
         """``timestamp_ms``: Kafka record timestamp (default: now). The sink copies it into
-        ``received_at``, so an old value models a record the sink commits late."""
+        ``kafka_ts``, so an old value models a record the sink commits late."""
         key_bytes, value_bytes = self._encode(
             table, op, key, before, after, lsn, txid, ts_ms, snapshot
         )

@@ -1,30 +1,33 @@
-"""dbt bronze on the shared stack: IC-04, IC-06, IC-08, IC-10.
+"""dbt events on the shared stack: IC-04, IC-06, IC-08, IC-10, IC-16, IC-18..IC-21.
 
-One run id (topics, namespace ``test_<run>``, sink connector) serves the whole module, because
-every sink commit takes a minute. Tests run in file order and build on the same data:
+One run id (topics, namespaces ``test_<run>_raw|_events|_core``, sink connector) serves the whole
+module, because every sink commit takes a minute. Tests run in file order and build on the same
+data:
 
   1. fixture: 100 payment_attempt events (90 c, 5 u, 5 d), two snapshot rows sharing an
      attempt_id and an lsn (different merchants), three payment_intent events; sink commit;
      ``dbt build`` -> first (full) load
-  2. IC-06 emits 50 replays of existing events, waits for the commit, runs dbt again
-  3. a plain ``--full-refresh`` is ignored (bronze is the permanent history); IC-08 compares
-     the table before and after ``--full-refresh`` with ``allow_full_refresh: true``
+  2. IC-19 runs dbt again with no new raw snapshot; IC-08 compares a ``--full-refresh`` with the
+     incremental table; IC-18 and IC-20 add commits (late, then expiring the watermark)
+  3. IC-16 swaps the type map and restores it; IC-21 evolves the source schema (it adds a
+     column that a plain full refresh would drop); IC-06 replays events and builds ``core``
 """
 
 import hashlib
 import json
+import shutil
 import subprocess
 import sys
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlparse
 
 import pytest
 import yaml
 from support.lake import LakeFixture
-from support.producer import TABLES, DebeziumFixtureProducer
+from support.producer import AVRO_DIR, TABLES, DebeziumFixtureProducer
 from support.runid import new_run_id
 from support.sink import SinkFixture
 
@@ -38,12 +41,13 @@ SETTINGS = Settings.from_env()
 REPO = Path(__file__).resolve().parents[5]
 DBT_PROJECT = REPO / "pipelines" / "transform" / "dbt"
 POLICY = REPO / "pipelines" / "ingestion" / "debezium" / "connectors" / "column-policy.yaml"
-ATTEMPT_RAW = "cdc_payment_attempt_raw"
-INTENT_RAW = "cdc_payment_intent_raw"
+ATTEMPT_RAW = "payment_attempt"
+INTENT_RAW = "payment_intent"
 BASE_US = 1_760_000_000_000_000  # microseconds since epoch
 BASE_TIME = datetime.fromtimestamp(BASE_US / 1_000_000, UTC).replace(tzinfo=None)
 CREATES, UPDATES, DELETES = 90, 5, 5  # 100 events on att_0 .. att_89 (+ updates/deletes of some)
-EXCLUDED_FROM_HASH = {"loaded_at"}
+# Per-load stamps: a full refresh restamps every row, the event itself is unchanged.
+EXCLUDED_FROM_HASH = {"events_loaded_at", "raw_snapshot_id", "raw_committed_at"}
 
 
 @dataclass
@@ -56,31 +60,50 @@ class World:
     target_dir: Path
 
     @property
-    def namespace(self) -> str:
-        return self.sink.namespace
+    def raw_namespace(self) -> str:
+        return self.lake.namespaces[0]
 
-    def table(self, name: str) -> str:
-        return f'iceberg.{self.namespace}."{name}"'
+    @property
+    def events_namespace(self) -> str:
+        return self.lake.namespaces[1]
 
-    def dbt(self, *args: str, variables: dict | None = None) -> str:
-        """Run dbt against this run's namespace; fail with its output on a non-zero exit."""
+    def raw(self, name: str) -> str:
+        return f'iceberg.{self.raw_namespace}."{name}"'
+
+    def events(self, name: str) -> str:
+        return f'iceberg.{self.events_namespace}."{name}"'
+
+    def dbt(
+        self,
+        *args: str,
+        variables: dict | None = None,
+        project: Path = DBT_PROJECT,
+        check: bool = True,
+    ) -> str:
+        """Run dbt against this run's namespaces; fail with its output on a non-zero exit
+        (``check=False``: return stdout and stderr for the caller to inspect)."""
         command = [
             str(Path(sys.executable).parent / "dbt"),
             *args,
             "--project-dir",
-            str(DBT_PROJECT),
+            str(project),
             "--profiles-dir",
             str(self.profiles_dir),
+            # Several project copies share this target path (IC-16, IC-21): partial parsing would
+            # reuse the manifest of another copy and compile the wrong type map.
+            "--no-partial-parse",
             "--target-path",
             str(self.target_dir),
             "--log-path",
             str(self.target_dir / "logs"),
             "--vars",
-            json.dumps({"schema": self.namespace, **(variables or {})}),  # JSON is valid YAML
+            json.dumps({"schema_prefix": self.lake.prefix, **(variables or {})}),  # valid YAML
         ]
-        result = subprocess.run(command, capture_output=True, text=True, cwd=DBT_PROJECT)
-        assert result.returncode == 0, f"dbt {args} failed:\n{result.stdout}\n{result.stderr}"
-        return result.stdout
+        result = subprocess.run(command, capture_output=True, text=True, cwd=project)
+        output = f"{result.stdout}\n{result.stderr}"
+        if check:
+            assert result.returncode == 0, f"dbt {args} failed:\n{output}"
+        return output
 
 
 def _subjects(producer: DebeziumFixtureProducer, run_id: str) -> list[str]:
@@ -106,7 +129,7 @@ def _write_profile(directory: Path) -> None:
                     "host": url.hostname,
                     "port": url.port,
                     "database": "iceberg",
-                    "schema": "bronze",
+                    "schema": "events",
                     "threads": 2,
                     "http_scheme": url.scheme,
                 }
@@ -197,17 +220,17 @@ def world(tmp_path_factory) -> Iterator[World]:
     )
     world = World(run_id, producer, SinkFixture(run_id), LakeFixture(run_id), workdir, workdir)
     try:
-        world.lake.create_namespace()
+        world.lake.create_namespaces()
         producer.ensure_topics()
         _emit_events(world)
         world.sink.register()
         world.sink.wait_commit(ATTEMPT_RAW, 102)
         world.sink.wait_commit(INTENT_RAW, 3)
-        world.dbt("build", "--select", "bronze")
+        world.dbt("build", "--select", "events")
         yield world
     finally:
         world.sink.delete()
-        world.lake.drop_namespace()
+        world.lake.drop_namespaces()
         producer.delete_topics()
         for subject in _subjects(producer, run_id):
             delete_subject(subject, SETTINGS.registry_url)
@@ -217,173 +240,107 @@ def _scalar(sql: str):
     return trino.query(sql)[0][0]
 
 
+def _run_dbt_events(world: World, *extra: str) -> str:
+    return world.dbt("run", "--select", "events", *extra)
+
+
 def test_ic04_flatten(world: World):
-    cdc = world.table("cdc_payment_attempt")
-    assert _scalar(f"SELECT count(*) FROM {cdc} WHERE attempt_id LIKE 'att_%'") == 100
-    assert _scalar(f"SELECT count(*) FROM {cdc}") == 102
-    assert _scalar(f"SELECT count(*) FROM {world.table('cdc_payment_intent')}") == 3
+    events = world.events("payment_attempt")
+    assert _scalar(f"SELECT count(*) FROM {events} WHERE attempt_id LIKE 'att_%'") == 100
+    assert _scalar(f"SELECT count(*) FROM {events}") == 102
+    assert _scalar(f"SELECT count(*) FROM {world.events('payment_intent')}") == 3
 
     # Types: the raw bigint micros became real timestamps, at the right instant (UTC).
-    assert _scalar(f"SELECT typeof(created_at) FROM {cdc} LIMIT 1") == "timestamp(6)"
-    assert _scalar(f"SELECT typeof(source_ts_ms) FROM {cdc} LIMIT 1") == "timestamp(6)"
-    assert _scalar(f"SELECT typeof(amount) FROM {cdc} LIMIT 1") == "bigint"
-    assert _scalar(f"SELECT typeof(is_deleted) FROM {cdc} LIMIT 1") == "boolean"
-    assert _scalar(f"SELECT min(created_at) FROM {cdc} WHERE attempt_id LIKE 'att_%'") == BASE_TIME
-    assert (
-        _scalar(f"SELECT min(source_ts_ms) FROM {cdc} WHERE attempt_id LIKE 'att_%'") == BASE_TIME
+    assert _scalar(f"SELECT typeof(created_at) FROM {events} LIMIT 1") == "timestamp(6)"
+    assert _scalar(f"SELECT typeof(source_ts) FROM {events} LIMIT 1") == "timestamp(6)"
+    assert _scalar(f"SELECT typeof(amount) FROM {events} LIMIT 1") == "bigint"
+    assert _scalar(f"SELECT typeof(is_deleted) FROM {events} LIMIT 1") == "boolean"
+    assert _scalar(f"SELECT min(created_at) FROM {events} WHERE attempt_id LIKE 'att_%'") == (
+        BASE_TIME
+    )
+    assert _scalar(f"SELECT min(source_ts) FROM {events} WHERE attempt_id LIKE 'att_%'") == (
+        BASE_TIME
     )
 
     # Values per operation: updates carry the new status, creates the original one.
     by_op = dict(
-        trino.query(f"SELECT op, count(*) FROM {cdc} WHERE attempt_id LIKE 'att_%' GROUP BY op")
+        trino.query(f"SELECT op, count(*) FROM {events} WHERE attempt_id LIKE 'att_%' GROUP BY op")
     )
     assert by_op == {"c": CREATES, "u": UPDATES, "d": DELETES}
     statuses = dict(
-        trino.query(f"SELECT op, min(status) FROM {cdc} WHERE attempt_id LIKE 'att_%' GROUP BY op")
+        trino.query(
+            f"SELECT op, min(status) FROM {events} WHERE attempt_id LIKE 'att_%' GROUP BY op"
+        )
     )
     assert statuses == {"c": "started", "u": "charged", "d": "started"}
     assert (
-        _scalar(f"SELECT count(DISTINCT source_lsn) FROM {cdc} WHERE attempt_id LIKE 'att_%'")
+        _scalar(f"SELECT count(DISTINCT source_lsn) FROM {events} WHERE attempt_id LIKE 'att_%'")
         == 100
     )
     assert (
-        _scalar(f"SELECT count(*) FROM {cdc} WHERE kafka_offset IS NULL OR received_at IS NULL")
+        _scalar(
+            f"SELECT count(*) FROM {events} WHERE kafka_offset IS NULL OR kafka_ts IS NULL "
+            "OR raw_snapshot_id IS NULL OR raw_committed_at IS NULL OR events_loaded_at IS NULL"
+        )
         == 0
     )
-    assert _scalar(f"SELECT count(*) FROM {cdc} WHERE loaded_at IS NULL") == 0
 
     # Partition spec of the table dbt created: days of the business time.
     partition_type = _scalar(
-        f'SELECT typeof(partition) FROM iceberg.{world.namespace}."cdc_payment_attempt$partitions" LIMIT 1'
+        f'SELECT typeof(partition) FROM iceberg.{world.events_namespace}."payment_attempt$partitions" LIMIT 1'
     )
-    assert "source_ts_ms_day" in partition_type, partition_type
+    assert "source_ts_day" in partition_type, partition_type
 
 
 def test_delete_row_uses_before(world: World):
     """A delete has after = NULL; the row's columns must come from before."""
-    cdc = world.table("cdc_payment_attempt")
+    events = world.events("payment_attempt")
     rows = trino.query(
-        f"SELECT attempt_id, is_deleted, merchant_id, amount, created_at FROM {cdc} WHERE op = 'd' ORDER BY attempt_id"
+        f"SELECT attempt_id, is_deleted, merchant_id, amount, created_at FROM {events} "
+        "WHERE op = 'd' ORDER BY attempt_id"
     )
     assert [row[0] for row in rows] == [f"att_{i}" for i in range(CREATES, CREATES + DELETES)]
     assert all(row[1] is True for row in rows)
     assert all(row[2] == "m_1" and row[3] is not None and row[4] is not None for row in rows)
-    assert _scalar(f"SELECT count(*) FROM {cdc} WHERE op <> 'd' AND is_deleted") == 0
+    assert _scalar(f"SELECT count(*) FROM {events} WHERE op <> 'd' AND is_deleted") == 0
     # The raw rows really have no after image.
-    raw = world.table(ATTEMPT_RAW)
+    raw = world.raw(ATTEMPT_RAW)
     assert _scalar(f"SELECT count(*) FROM {raw} WHERE op = 'd' AND after IS NOT NULL") == 0
 
 
-def test_ic06_duplicates_collapsed(world: World):
-    raw = world.table(ATTEMPT_RAW)
-    cdc = world.table("cdc_payment_attempt")
-    before = _scalar(f"SELECT count(*) FROM {raw}")
-    assert before == 102
-
-    for index in range(50):  # replay of 50 existing events: same keys, same lsn
-        _emit_attempt(world, "c", index, lsn=1000 + index)
-    world.producer.flush()
-    world.sink.wait_commit(ATTEMPT_RAW, before + 50)
-
-    assert (
-        _scalar(
-            f"SELECT count(*) FROM {raw} "
-            "WHERE coalesce(after.attempt_id, before.attempt_id) LIKE 'att_%'"
-        )
-        == 150
-    )
-    world.dbt("run", "--select", "bronze")
-    assert _scalar(f"SELECT count(*) FROM {cdc} WHERE attempt_id LIKE 'att_%'") == 100
-    assert _scalar(f"SELECT count(*) FROM {cdc}") == 102
-
-    world.dbt("run", "--select", "bronze")  # a run with nothing new changes nothing
-    assert _scalar(f"SELECT count(*) FROM {cdc}") == 102
-
-
-def test_ic06_replay_after_originals_left_the_window(world: World):
-    """A replay re-enters _raw with a fresh received_at; its original in cdc is older than the
-    window. The anti-join must still find the original (it prunes by source_ts_ms)."""
-    raw = world.table(ATTEMPT_RAW)
-    cdc = world.table("cdc_payment_attempt")
-    clean = _scalar(f"SELECT count(*) FROM {cdc}")
-    assert clean == 102
-    raw_count = _scalar(f"SELECT count(*) FROM {raw}")
-
-    for index in range(50):  # same pk and lsn as the originals
-        _emit_attempt(world, "c", index, lsn=1000 + index)
-    world.producer.flush()
-    world.sink.wait_commit(ATTEMPT_RAW, raw_count + 50)
-
-    # Window that starts after every original row, so only replays are in it.
-    newest_original = _scalar(f"SELECT max(received_at) FROM {cdc}")
-    start = (newest_original + timedelta(seconds=1)).astimezone(UTC)
-    assert (
-        _scalar(
-            f"SELECT count(*) FROM {cdc} WHERE received_at >= from_iso8601_timestamp('{start.isoformat()}')"
-        )
-        == 0
-    )
-    in_window = _scalar(
-        f"SELECT count(*) FROM {raw} WHERE received_at >= from_iso8601_timestamp('{start.isoformat()}')"
-    )
-    assert in_window >= 50, "precondition: the replays must be inside the window"
-
-    world.dbt(
-        "run",
-        "--select",
-        "bronze",
-        variables={"received_window_start": start.strftime("%Y-%m-%d %H:%M:%S UTC")},
-    )
-    assert _scalar(f"SELECT count(*) FROM {cdc}") == clean
-
-
 def test_same_id_different_merchant_both_kept(world: World):
-    cdc = world.table("cdc_payment_attempt")
+    events = world.events("payment_attempt")
     rows = trino.query(
-        f"SELECT merchant_id, source_lsn, op, source_snapshot FROM {cdc} WHERE attempt_id = 'snap_1' ORDER BY merchant_id"
+        "SELECT merchant_id, source_lsn, op, source_snapshot FROM "
+        f"{events} WHERE attempt_id = 'snap_1' ORDER BY merchant_id"
     )
     assert rows == [("m_1", 5000, "r", "true"), ("m_2", 5000, "r", "true")]
 
 
-def _table_digest(world: World) -> tuple[int, str]:
-    cdc = world.table("cdc_payment_attempt")
-    columns = [
+_METADATA_COLUMNS = {
+    "op",
+    "is_deleted",
+    "source_lsn",
+    "source_ts",
+    "source_txid",
+    "source_snapshot",
+    "kafka_offset",
+    "kafka_ts",
+    "raw_snapshot_id",
+    "raw_committed_at",
+    "events_loaded_at",
+}
+
+
+def _columns(world: World, table: str) -> list[str]:
+    return [
         row[0]
         for row in trino.query(
             "SELECT column_name FROM iceberg.information_schema.columns "
-            f"WHERE table_schema = '{world.namespace}' AND table_name = 'cdc_payment_attempt' "
+            f"WHERE table_schema = '{world.events_namespace}' AND table_name = '{table}' "
             "ORDER BY ordinal_position"
         )
-        if row[0] not in EXCLUDED_FROM_HASH
     ]
-    selected = ", ".join(f'"{column}"' for column in columns)
-    rows = trino.query(f"SELECT {selected} FROM {cdc} ORDER BY attempt_id, merchant_id, source_lsn")
-    return len(rows), hashlib.sha256(repr(rows).encode()).hexdigest()
-
-
-def _loaded_at_range(world: World):
-    return trino.query(
-        f"SELECT min(loaded_at), max(loaded_at), count(*) FROM {world.table('cdc_payment_attempt')}"
-    )[0]
-
-
-def test_full_refresh_is_ignored_without_the_var(world: World):
-    """cdc_ is the permanent history and _raw keeps 3 days: a plain --full-refresh must not
-    rebuild the table. It runs as incremental, so no row is rewritten (loaded_at unchanged)."""
-    before = _loaded_at_range(world)
-    world.dbt("run", "--select", "bronze", "--full-refresh")
-    assert _loaded_at_range(world) == before
-
-
-def test_ic08_full_refresh_equals_incremental(world: World):
-    incremental = _table_digest(world)
-    assert incremental[0] == 102
-    loaded_before = _loaded_at_range(world)
-
-    world.dbt("run", "--select", "bronze", "--full-refresh", variables={"allow_full_refresh": True})
-
-    assert _table_digest(world) == incremental
-    assert _loaded_at_range(world)[0] > loaded_before[1]  # really rebuilt
 
 
 def test_ic10_column_policy_respected(world: World):
@@ -392,30 +349,238 @@ def test_ic10_column_policy_respected(world: World):
         excluded = {c["name"] for c in policy[f"public.{table}"] if not c["include"]}
         included = {c["name"] for c in policy[f"public.{table}"] if c["include"]}
         assert excluded, "the policy must exclude something, or this test checks nothing"
-        columns = {
-            row[0]
-            for row in trino.query(
-                "SELECT column_name FROM iceberg.information_schema.columns "
-                f"WHERE table_schema = '{world.namespace}' AND table_name = 'cdc_{table}'"
-            )
-        }
-        assert columns, f"cdc_{table} has no columns"
-        assert not (columns & excluded), (
-            f"cdc_{table} exposes excluded columns {columns & excluded}"
-        )
+        columns = set(_columns(world, table))
+        assert columns, f"{table} has no columns"
+        assert not (columns & excluded), f"{table} exposes excluded columns {columns & excluded}"
         assert not (columns - included - _METADATA_COLUMNS), (
-            f"cdc_{table} has columns outside the policy: {columns - included - _METADATA_COLUMNS}"
+            f"{table} has columns outside the policy: {columns - included - _METADATA_COLUMNS}"
         )
 
 
-_METADATA_COLUMNS = {
-    "op",
-    "is_deleted",
-    "source_lsn",
-    "source_ts_ms",
-    "source_txid",
-    "source_snapshot",
-    "kafka_offset",
-    "received_at",
-    "loaded_at",
-}
+def _digest(world: World) -> tuple[int, str]:
+    """Row count and hash of events.payment_attempt without the per-load stamps."""
+    events = world.events("payment_attempt")
+    selected = ", ".join(
+        f'"{column}"'
+        for column in _columns(world, "payment_attempt")
+        if column not in EXCLUDED_FROM_HASH
+    )
+    rows = trino.query(
+        f"SELECT {selected} FROM {events} ORDER BY attempt_id, merchant_id, source_lsn, kafka_offset"
+    )
+    return len(rows), hashlib.sha256(repr(rows).encode()).hexdigest()
+
+
+def _keys(table: str) -> list[tuple]:
+    """Sorted multiset of (attempt_id, merchant_id, lsn) of a raw or events table."""
+    if "_raw." in table:
+        sql = (
+            "SELECT coalesce(after.attempt_id, before.attempt_id), "
+            "coalesce(after.merchant_id, before.merchant_id), source.lsn "
+            f"FROM {table}"
+        )
+    else:
+        sql = f"SELECT attempt_id, merchant_id, source_lsn FROM {table}"
+    return sorted(trino.query(sql))
+
+
+def test_ic19_no_new_snapshot_adds_nothing(world: World):
+    events = world.events("payment_attempt")
+    before = _scalar(f"SELECT count(*) FROM {events}")
+    _run_dbt_events(world)
+    _run_dbt_events(world)  # two runs in a row, raw has not changed
+    assert _scalar(f"SELECT count(*) FROM {events}") == before == 102
+
+
+def test_ic08_full_refresh_equals_incremental(world: World):
+    incremental = _digest(world)
+    assert incremental[0] == 102
+    stamped_before = _scalar(f"SELECT max(events_loaded_at) FROM {world.events('payment_attempt')}")
+
+    _run_dbt_events(world, "--full-refresh")
+
+    assert _digest(world) == incremental
+    assert _scalar(f"SELECT min(events_loaded_at) FROM {world.events('payment_attempt')}") > (
+        stamped_before
+    )  # really rebuilt
+
+
+def test_ic18_late_commit_loaded(world: World):
+    """A record with a three-hour-old Kafka timestamp that the sink commits after dbt has run
+    must still reach events: the watermark follows commits, not kafka_ts."""
+    raw = world.raw(ATTEMPT_RAW)
+    events = world.events("payment_attempt")
+    count = _scalar(f"SELECT count(*) FROM {raw}")
+    now_ms = int(datetime.now(UTC).timestamp() * 1000)
+
+    for index in range(3):  # fresh events: dbt advances its watermark past them
+        _emit_attempt(world, "c", 300 + index, lsn=8000 + index)
+    world.producer.flush()
+    world.sink.wait_commit(ATTEMPT_RAW, count + 3)
+    _run_dbt_events(world)
+    assert _scalar(f"SELECT count(*) FROM {events} WHERE attempt_id LIKE 'att_30_'") == 3
+
+    old_ms = now_ms - 3 * 3600 * 1000
+    for index in range(3):  # committed now, stamped three hours ago
+        key, row = _attempt(400 + index)
+        world.producer.emit(
+            "payment_attempt",
+            "c",
+            key,
+            None,
+            row,
+            lsn=8100 + index,
+            txid=7,
+            ts_ms=old_ms,
+            timestamp_ms=old_ms,
+        )
+    world.producer.flush()
+    world.sink.wait_commit(ATTEMPT_RAW, count + 6)
+    assert _scalar(f"SELECT count(*) FROM {raw} WHERE kafka_ts < now() - INTERVAL '2' HOUR") >= 3
+
+    _run_dbt_events(world)
+    assert _keys(raw) == _keys(events)
+
+
+def test_ic20_expired_watermark_fails_loudly(world: World):
+    raw_name = f"iceberg.{world.raw_namespace}.{ATTEMPT_RAW}"
+    events = world.events("payment_attempt")
+    count = _scalar(f"SELECT count(*) FROM {world.raw(ATTEMPT_RAW)}")
+
+    # A newer snapshot, so the one the watermark points to is no longer the current one.
+    _emit_attempt(world, "c", 500, lsn=8200)
+    world.producer.flush()
+    world.sink.wait_commit(ATTEMPT_RAW, count + 1)
+    trino.execute_all(
+        [
+            "SET SESSION iceberg.expire_snapshots_min_retention = '0s'",
+            f"ALTER TABLE {raw_name} EXECUTE expire_snapshots(retention_threshold => '0s')",
+        ]
+    )
+
+    output = world.dbt("run", "--select", "events", check=False)
+    assert "dbt run --full-refresh" in output, output
+    assert _scalar(f"SELECT count(*) FROM {events}") == count  # nothing half-loaded
+
+    _run_dbt_events(world, "--full-refresh")
+    assert _scalar(f"SELECT count(*) FROM {events}") == count + 1
+    assert _keys(world.raw(ATTEMPT_RAW)) == _keys(events)
+
+
+def _project_with_type_map(world: World, name: str, mutate) -> Path:
+    """A throwaway copy of the dbt project whose payment_attempt type map is changed by
+    ``mutate(document)``; the committed project is never touched."""
+    project = world.target_dir / name
+    shutil.copytree(DBT_PROJECT, project, ignore=shutil.ignore_patterns("target", "logs"))
+    path = project / "type_maps" / "payment_attempt.yml"
+    document = yaml.safe_load(path.read_text())
+    mutate(document)
+    path.write_text(yaml.safe_dump(document, sort_keys=False))
+    return project
+
+
+def test_ic16_fix_type_map_and_full_refresh(world: World):
+    good = _digest(world)
+
+    def wrong_amount(document: dict) -> None:
+        for column in document["sources"][0]["tables"][0]["meta"]["type_map"]:
+            if column["name"] == "amount":
+                # The macro casts only when the map has a cast expression ("x" = the raw value).
+                column["target_type"], column["cast"] = "varchar", "x"
+
+    wrong = _project_with_type_map(world, "wrong-map", wrong_amount)
+    world.dbt("run", "--select", "events", "--full-refresh", project=wrong)
+    events = world.events("payment_attempt")
+    assert _scalar(f"SELECT typeof(amount) FROM {events} LIMIT 1") == "varchar"
+
+    _run_dbt_events(world, "--full-refresh")  # the fixed (committed) map, rebuilt from raw
+    assert _scalar(f"SELECT typeof(amount) FROM {events} LIMIT 1") == "bigint"
+    assert _digest(world) == good
+    assert _keys(world.raw(ATTEMPT_RAW)) == _keys(events)
+
+
+def test_ic21_new_nullable_column_without_before(world: World):
+    """A column added at the source reaches ``after`` at once, ``before`` only with a later
+    event that has a non-null ``before``. The flatten must not fail in between."""
+    producer = world.producer
+    value = json.loads((AVRO_DIR / "payment_attempt.Value.avsc").read_text())
+    value["fields"].append({"name": "loyalty_points", "type": ["null", "long"], "default": None})
+    producer.evolve_value_schema("payment_attempt", value)
+
+    raw = world.raw(ATTEMPT_RAW)
+    events = world.events("payment_attempt")
+    count = _scalar(f"SELECT count(*) FROM {raw}")
+    for index in range(3):  # new column in after, before is NULL (creates)
+        key, row = _attempt(600 + index)
+        producer.emit(
+            "payment_attempt",
+            "c",
+            key,
+            None,
+            dict(row, loyalty_points=index + 10),
+            lsn=8300 + index,
+            txid=7,
+            ts_ms=BASE_US // 1000,
+        )
+    producer.flush()
+    world.sink.wait_commit(ATTEMPT_RAW, count + 3)
+
+    def with_loyalty(document: dict) -> None:
+        document["sources"][0]["tables"][0]["meta"]["type_map"].append(
+            {"name": "loyalty_points", "raw_type": "long", "target_type": "bigint", "cast": None}
+        )
+
+    project = _project_with_type_map(world, "loyalty-map", with_loyalty)
+    world.dbt("run", "--select", "events", project=project)  # no INVALID_COLUMN_REFERENCE
+    assert _scalar(f"SELECT count(*) FROM {events} WHERE loyalty_points IS NOT NULL") == 3
+    assert (
+        _scalar(
+            f"SELECT count(*) FROM {events} WHERE attempt_id NOT LIKE 'att_60_' AND loyalty_points IS NOT NULL"
+        )
+        == 0
+    )
+
+    key, row = _attempt(600)  # an update: before is non-null, so the struct evolves
+    producer.emit(
+        "payment_attempt",
+        "u",
+        key,
+        dict(row, loyalty_points=10),
+        dict(row, loyalty_points=99, status="charged"),
+        lsn=8400,
+        txid=7,
+        ts_ms=BASE_US // 1000,
+    )
+    producer.flush()
+    world.sink.wait_commit(ATTEMPT_RAW, count + 4)
+    world.dbt("run", "--select", "events", project=project)
+    assert (
+        _scalar(f"SELECT loyalty_points FROM {events} WHERE op = 'u' AND attempt_id = 'att_600'")
+        == 99
+    )
+    assert _scalar(f"SELECT count(*) FROM {events}") == _scalar(f"SELECT count(*) FROM {raw}")
+
+
+def test_ic06_duplicates_kept_in_events_collapsed_in_stg(world: World):
+    raw = world.raw(ATTEMPT_RAW)
+    events = world.events("payment_attempt")
+    stg = f'iceberg.{world.lake.namespaces[2]}."stg_payment_attempt"'
+    replayed = "attempt_id IN (" + ", ".join(f"'att_{i}'" for i in range(50)) + ")"
+    raw_before = _scalar(f"SELECT count(*) FROM {raw}")
+
+    for index in range(50):  # replay of 50 existing events: same keys, same lsn
+        _emit_attempt(world, "c", index, lsn=1000 + index)
+    world.producer.flush()
+    world.sink.wait_commit(ATTEMPT_RAW, raw_before + 50)
+
+    world.dbt("run", "--select", "events")
+    world.dbt("build", "--select", "core")  # views plus their unique / not_null tests
+    # events keeps both deliveries of each replayed (pk, lsn) ...
+    assert _scalar(f"SELECT count(*) FROM {events} WHERE {replayed} AND op = 'c'") == 100
+    assert _scalar(f"SELECT count(*) FROM {events}") == _scalar(f"SELECT count(*) FROM {raw}")
+    # ... and the stg_ view shows each once.
+    assert _scalar(f"SELECT count(*) FROM {stg} WHERE {replayed} AND op = 'c'") == 50
+    assert _scalar(f"SELECT count(*) FROM {stg}") == _scalar(
+        f"SELECT count(*) FROM (SELECT DISTINCT attempt_id, merchant_id, source_lsn FROM {events})"
+    )
+    assert _scalar(f"SELECT count(*) FROM {stg}") < _scalar(f"SELECT count(*) FROM {events}")

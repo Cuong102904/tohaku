@@ -13,12 +13,53 @@
   {{- exceptions.raise_compiler_error('no type map for source ' ~ source_name ~ '.' ~ table_name) -}}
 {%- endmacro %}
 
+{#- Field names of the `before` struct of a raw table, as a JSON list (read it with `fromjson`;
+    a macro cannot hand a list to a plain-Jinja caller). The sink adds a field to `before` only
+    once an event with a non-null `before` carries it, while `after` gets it at once, so the
+    two structs can differ right after a schema change. -#}
+{% macro cdc_before_fields(raw_relation) -%}
+  {%- set names = [] -%}
+  {%- if execute -%}
+    {%- set ns = namespace(type=none) -%}
+    {%- for row in run_query('SHOW COLUMNS FROM ' ~ raw_relation).rows -%}
+      {%- if row[0] == 'before' -%}{%- set ns.type = row[1] -%}{%- endif -%}
+    {%- endfor -%}
+    {%- if ns.type is not none -%}
+      {#- Split `row(a t, "b c" decimal(38,2), ...)` at depth-1 commas; a field name is the first
+          token of each part, with its quotes removed. -#}
+      {%- set body = ns.type[ns.type.find('(') + 1 : -1] -%}
+      {%- set st = namespace(depth=0, part='') -%}
+      {%- for ch in body ~ ',' -%}
+        {%- if ch == ',' and st.depth == 0 -%}
+          {%- set part = st.part | trim -%}
+          {%- if part.startswith('"') -%}
+            {%- do names.append(part[1:].split('"')[0]) -%}
+          {%- else -%}
+            {%- do names.append(part.split(' ')[0]) -%}
+          {%- endif -%}
+          {%- set st.part = '' -%}
+        {%- else -%}
+          {%- if ch == '(' -%}{%- set st.depth = st.depth + 1 -%}{%- endif -%}
+          {%- if ch == ')' -%}{%- set st.depth = st.depth - 1 -%}{%- endif -%}
+          {%- set st.part = st.part ~ ch -%}
+        {%- endif -%}
+      {%- endfor -%}
+    {%- endif -%}
+  {%- endif -%}
+  {{- names | tojson -}}
+{%- endmacro %}
+
 {#- Value of one source column of a change event: `before` for deletes, `after` otherwise,
-    cast to the target type. `x` in the cast expression stands for the raw value. Timestamps
-    are pinned to UTC before the zone is dropped, so the result does not depend on the session
-    time zone. -#}
-{% macro cdc_column_expr(column) -%}
-  {%- set raw -%}CASE WHEN op = 'd' THEN before."{{ column.name }}" ELSE after."{{ column.name }}" END{%- endset -%}
+    cast to the target type. `x` in the cast expression stands for the raw value. A column that
+    is not (yet) a field of the `before` struct reads NULL for deletes instead of failing with
+    INVALID_COLUMN_REFERENCE. Timestamps are pinned to UTC before the zone is dropped, so the
+    result does not depend on the session time zone. -#}
+{% macro cdc_column_expr(column, before_fields) -%}
+  {%- if column.name in before_fields -%}
+    {%- set raw -%}CASE WHEN op = 'd' THEN before."{{ column.name }}" ELSE after."{{ column.name }}" END{%- endset -%}
+  {%- else -%}
+    {%- set raw -%}CASE WHEN op = 'd' THEN NULL ELSE after."{{ column.name }}" END{%- endset -%}
+  {%- endif -%}
   {%- if column.cast is none -%}
     {{ raw }}
   {%- else -%}
@@ -31,58 +72,29 @@
   {%- endif -%}
 {%- endmacro %}
 
-{#- SELECT of bronze.cdc_<table>: one row per change event, deduplicated by (pk, source_lsn).
-    raw_relation: the sink's cdc_<table>_raw; type_map: see cdc_type_map; pk_columns: the
-    composite business key (both columns matter: snapshot rows share one lsn). -#}
-{% macro cdc_flatten(raw_relation, type_map, pk_columns) -%}
-{%- set incremental = is_incremental() -%}
-{%- set filters = [] -%}
-{%- if incremental -%}{%- do filters.append('received_at >= ' ~ cdc_window_start()) -%}{%- endif -%}
-{%- set end_filter = cdc_window_end_filter() | trim -%}
-{%- if end_filter -%}{%- do filters.append(end_filter) -%}{%- endif -%}
-WITH flat AS (
-  SELECT
-{%- for column in type_map %}
-    {{ cdc_column_expr(column) }} AS "{{ column.name }}",
-{%- endfor %}
-    op,
-    (op = 'd') AS is_deleted,
-    source.lsn AS source_lsn,
-    CAST(at_timezone(from_unixtime_nanos(source.ts_ms * 1000000), 'UTC') AS timestamp(6)) AS source_ts_ms,
-    source.txid AS source_txid,
-    source.snapshot AS source_snapshot,
-    "_kafka".offset AS kafka_offset,
-    received_at
-  FROM {{ raw_relation }}
-{%- if filters %}
-  WHERE {{ filters | join('\n    AND ') }}
-{%- endif %}
-),
-ranked AS (
-  SELECT
-    flat.*,
-    row_number() OVER (
-      PARTITION BY {% for column in pk_columns %}{{ column }}, {% endfor %}source_lsn
-      ORDER BY received_at, kafka_offset
-    ) AS dedup_rank
-  FROM flat
-)
+{#- SELECT of events.<table>: one row per raw change event, flattened and typed; no
+    deduplication (core.stg_<table> does that). raw_relation: the sink's raw.<table>; type_map:
+    see cdc_type_map. from_sql: the relation to read instead of raw_relation (the
+    table_changes table function); snapshot_columns: [id_expr, committed_at_expr], the SQL that
+    yields raw_snapshot_id and raw_committed_at (NULL when absent). -#}
+{% macro cdc_flatten(raw_relation, type_map, from_sql=none, snapshot_columns=none) -%}
+{%- set before_fields = fromjson(cdc_before_fields(raw_relation)) if execute else [] -%}
+{%- set snapshot_id = snapshot_columns[0] if snapshot_columns else 'CAST(NULL AS bigint)' -%}
+{%- set committed_at = snapshot_columns[1] if snapshot_columns else 'CAST(NULL AS timestamp(6) with time zone)' -%}
 SELECT
 {%- for column in type_map %}
-  s."{{ column.name }}",
+  {{ cdc_column_expr(column, before_fields) }} AS "{{ column.name }}",
 {%- endfor %}
-  s.op,
-  s.is_deleted,
-  s.source_lsn,
-  s.source_ts_ms,
-  s.source_txid,
-  s.source_snapshot,
-  s.kafka_offset,
-  s.received_at,
-  CAST(current_timestamp AS timestamp(6) with time zone) AS loaded_at
-FROM ranked s
-WHERE s.dedup_rank = 1
-{%- if incremental %}
-  AND {{ insert_only(pk_columns, 's') }}
-{%- endif %}
+  op,
+  (op = 'd') AS is_deleted,
+  source.lsn AS source_lsn,
+  CAST(at_timezone(from_unixtime_nanos(source.ts_ms * 1000000), 'UTC') AS timestamp(6)) AS source_ts,
+  source.txid AS source_txid,
+  source.snapshot AS source_snapshot,
+  "_kafka".offset AS kafka_offset,
+  kafka_ts,
+  {{ snapshot_id }} AS raw_snapshot_id,
+  {{ committed_at }} AS raw_committed_at,
+  CAST(current_timestamp AS timestamp(6) with time zone) AS events_loaded_at
+FROM {{ from_sql if from_sql else raw_relation }}
 {%- endmacro %}

@@ -1,13 +1,11 @@
 version: 2
 
 # Column documentation comes from the type map (type_maps/); only the contract tests live here.
+# events keeps technical duplicates on purpose (the same (pk, source_lsn) can appear twice after a
+# replay), so uniqueness is tested on core.stg_<table>, not here.
 models:
-  - name: cdc_payment_attempt
-    description: "Một dòng cho mỗi thay đổi của payment_attempt (insert-only theo (attempt_id, merchant_id, source_lsn))."
-    data_tests:
-      - unique:
-          arguments:
-            column_name: "attempt_id || '|' || merchant_id || '|' || cast(source_lsn as varchar)"
+  - name: payment_attempt
+    description: "Một dòng cho mỗi event của payment_attempt trong raw, đã flatten và ép kiểu; còn bản trùng kỹ thuật."
     columns:
       - name: attempt_id
         data_tests: [not_null]
@@ -15,17 +13,17 @@ models:
         data_tests: [not_null]
       - name: source_lsn
         data_tests: [not_null]
+      - name: raw_snapshot_id
+        data_tests: [not_null]
 
-  - name: cdc_payment_intent
-    description: "Một dòng cho mỗi thay đổi của payment_intent (insert-only theo (payment_id, merchant_id, source_lsn))."
-    data_tests:
-      - unique:
-          arguments:
-            column_name: "payment_id || '|' || merchant_id || '|' || cast(source_lsn as varchar)"
+  - name: payment_intent
+    description: "Một dòng cho mỗi event của payment_intent trong raw, đã flatten và ép kiểu; còn bản trùng kỹ thuật."
     columns:
       - name: payment_id
         data_tests: [not_null]
       - name: merchant_id
         data_tests: [not_null]
       - name: source_lsn
+        data_tests: [not_null]
+      - name: raw_snapshot_id
         data_tests: [not_null]

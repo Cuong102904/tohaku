@@ -3,11 +3,11 @@
 
     gen-type-map.py <payment_attempt.Value.avsc> > pipelines/transform/dbt/type_maps/payment_attempt.yml
 
-Output is a dbt property file declaring the sink's raw table ``bronze_raw.cdc_<table>_raw`` as
+Output is a dbt property file declaring the sink's table ``raw.<table>`` as
 a source whose ``meta.type_map`` is a list of ``{name, raw_type, target_type, cast}`` in Avro
 field order. (A source, not the model, carries it: dbt allows one property entry per model, and
 that entry holds the contract tests.) ``raw_type`` is the Debezium/Connect
-logical type (or the Avro primitive); ``target_type`` is the Trino type of the bronze column;
+logical type (or the Avro primitive); ``target_type`` is the Trino type of the events column;
 ``cast`` is the expression turning the raw value ``x`` into it (null when the raw value is
 already right). Rules (spec 4.2):
 
@@ -55,7 +55,7 @@ TEMPORAL = {
         "at_timezone(from_unixtime_nanos(x * 1000), 'UTC')",
     ),
 }
-SOURCE_NAME = "bronze_raw"
+SOURCE_NAME = "raw"
 DECIMAL_NAME = "org.apache.kafka.connect.data.Decimal"
 
 
@@ -114,11 +114,11 @@ def generate(avsc: Path) -> dict:
         "sources": [
             {
                 "name": SOURCE_NAME,
-                # The namespace of the run: the schema var, else the profile schema.
-                "schema": "{{ var('schema', target.schema) }}",
+                # The run's raw namespace: <schema_prefix>raw (the prefix is empty in production).
+                "schema": "{{ var('schema_prefix', '') }}raw",
                 "tables": [
                     {
-                        "name": f"cdc_{table}_raw",
+                        "name": table,
                         "meta": {"type_map": [_column(field) for field in schema["fields"]]},
                     }
                 ],
