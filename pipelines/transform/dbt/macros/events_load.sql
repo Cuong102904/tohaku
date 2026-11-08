@@ -18,10 +18,10 @@
   {%- endif -%}
   {%- if newest | length == 0 -%}
     {#- No commit yet: nothing to read. -#}
-    SELECT * FROM ({{ cdc_flatten(raw_relation, type_map, snapshot_columns=['0', "CAST('1970-01-01 00:00:00 UTC' AS timestamp(6) with time zone)"]) }}) WHERE false
+    SELECT * FROM ({{ cdc_flatten(raw_relation, type_map, snapshot_columns=['CAST(0 AS bigint)', "CAST('1970-01-01 00:00:00 UTC' AS timestamp(6) with time zone)"]) }}) WHERE false
   {%- else -%}
     {%- set end_id = newest[0][0] -%}
-    {%- set stamp = [end_id ~ '', "CAST('" ~ newest[0][1] ~ "' AS timestamp(6) with time zone)"] -%}
+    {%- set stamp = ['CAST(' ~ end_id ~ ' AS bigint)', "CAST('" ~ newest[0][1] ~ "' AS timestamp(6) with time zone)"] -%}
     {%- if start is none -%}
       {{ cdc_flatten(raw_relation, type_map, snapshot_columns=stamp) }}
     {%- else -%}

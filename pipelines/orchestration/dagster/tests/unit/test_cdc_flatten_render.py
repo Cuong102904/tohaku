@@ -104,7 +104,7 @@ def test_first_run_reads_whole_raw_with_end_snapshot():
     sql = _render("payment_intent", incremental=False)
     assert "FROM iceberg.raw.payment_intent" in sql
     assert "table_changes" not in sql
-    assert f"{END_ID} AS raw_snapshot_id" in sql
+    assert f"CAST({END_ID} AS bigint) AS raw_snapshot_id" in sql
     assert f"CAST('{END_AT}' AS timestamp(6) with time zone) AS raw_committed_at" in sql
 
 
@@ -138,7 +138,7 @@ def test_empty_target_reads_whole_raw_even_when_incremental():
     warehouse = _Warehouse("payment_attempt", watermark=None, known_snapshots={END_ID})
     sql = _render("payment_attempt", incremental=True, warehouse=warehouse)
     assert "table_changes" not in sql
-    assert f"{END_ID} AS raw_snapshot_id" in sql
+    assert f"CAST({END_ID} AS bigint) AS raw_snapshot_id" in sql
 
 
 def test_before_column_missing_from_struct_is_null():
@@ -245,3 +245,28 @@ def test_before_fields_parse_nested_and_quoted_types():
         },
     )
     assert json.loads(template.render()) == ["a", "b c", "d"]
+
+
+def test_snapshot_id_stamp_is_always_bigint_even_before_the_first_commit():
+    """An integer-typed first stamp would make events.raw_snapshot_id integer and every later
+    insert of a 64-bit snapshot id fail with a type mismatch."""
+    empty = _Warehouse("payment_attempt", watermark=None, known_snapshots=set())
+    empty.run_query_rows_override = []
+    original = empty.run_query
+
+    def no_snapshots(sql: str):
+        if sql.startswith("SELECT snapshot_id, committed_at"):
+            return SimpleNamespace(rows=[])
+        return original(sql)
+
+    empty.run_query = no_snapshots
+    sql = _render("payment_attempt", incremental=False, warehouse=empty)
+    assert "WHERE false" in sql
+    assert "CAST(0 AS bigint) AS raw_snapshot_id" in sql
+
+
+def test_table_changes_path_reads_only_inserted_rows(incremental_sql):
+    """A snapshot that drops whole data files reports them as _change_type = 'delete'; they
+    must not be loaded again as new events."""
+    assert "WHERE _change_type = 'insert'" in incremental_sql
+    assert "_change_type" not in _render("payment_intent", incremental=False)

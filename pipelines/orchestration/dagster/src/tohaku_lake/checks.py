@@ -53,9 +53,11 @@ def delete_has_payload_sql(source: str, prefix: str = "") -> str:
 
 
 def raw_to_events_lag_sql(source: str, prefix: str = "") -> str:
-    """(newest raw commit, newest raw commit already loaded into events)."""
+    """(newest raw data commit, newest raw commit already loaded into events); compaction's
+    "replace" snapshots add no rows, never move the watermark, and are left out."""
     return (
-        f"SELECT (SELECT max(committed_at) FROM {_snapshots(source, prefix)}), "
+        f"SELECT (SELECT max(committed_at) FROM {_snapshots(source, prefix)} "
+        "WHERE operation <> 'replace'), "
         f"(SELECT max(raw_committed_at) FROM {qualified('events', source, prefix)})"
     )
 
@@ -256,7 +258,10 @@ def raw_to_events_lag(
             yield _missing("events", source, "raw_to_events_lag", f"raw.{source}")
             continue
         if source not in events_tables:
-            sql = f"SELECT max(committed_at), NULL FROM {_snapshots(source, lake.schema_prefix)}"
+            sql = (
+                f"SELECT max(committed_at), NULL FROM {_snapshots(source, lake.schema_prefix)} "
+                "WHERE operation <> 'replace'"
+            )
         else:
             sql = raw_to_events_lag_sql(source, lake.schema_prefix)
         raw_max, events_max = trino.query(sql, lake.trino_url)[0]

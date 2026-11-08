@@ -97,4 +97,8 @@ SELECT
   {{ committed_at }} AS raw_committed_at,
   CAST(current_timestamp AS timestamp(6) with time zone) AS events_loaded_at
 FROM {{ from_sql if from_sql else raw_relation }}
+{%- if from_sql %}
+-- table_changes also reports rows of snapshots that dropped data files as 'delete': not new events
+WHERE _change_type = 'insert'
+{%- endif %}
 {%- endmacro %}
