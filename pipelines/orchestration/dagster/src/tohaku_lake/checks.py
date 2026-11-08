@@ -1,12 +1,11 @@
-"""Asset checks on the two clean tables (spec section 6, plus ``raw_unloaded``): one check
-definition per rule, each evaluated for both ``bronze/cdc_payment_intent`` and
-``bronze/cdc_payment_attempt``.
+"""Asset checks on ``raw``, ``events`` and ``core`` (spec section 6): one check definition per
+rule, each evaluated for both source tables.
 
 A table that does not exist yet passes with a note: there is nothing wrong in it.
 """
 
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
 from dagster import (
     AssetCheckExecutionContext,
@@ -18,13 +17,13 @@ from dagster import (
 )
 
 from . import kafka_admin, trino
-from .maintenance import SOURCE_TABLES, clean_table, qualified, raw_table, unloaded_raw_sql
+from .maintenance import SOURCE_TABLES, qualified
 from .resources import LakeResource
 
-RAW_TO_BRONZE_MAX_LAG = timedelta(minutes=20)
-# _raw rows younger than this may legitimately wait for the next 10-minute dbt tick.
-RAW_UNLOADED_GRACE = timedelta(hours=1)
+RAW_TO_EVENTS_MAX_LAG = timedelta(minutes=20)
 SINK_LAG_THRESHOLD = 1000  # messages
+# Share of events rows that core.stg_ collapses; a replay is normal, a steady stream is not.
+DUPLICATE_RATE_WARN = 0.01
 
 
 def _key_columns(source: str) -> tuple[str, ...]:
@@ -36,64 +35,93 @@ def _key_columns(source: str) -> tuple[str, ...]:
 # -- SQL ------------------------------------------------------------------------------------------
 
 
-def no_duplicate_key_sql(source: str, schema: str = "bronze") -> str:
+def no_duplicate_key_sql(source: str, prefix: str = "") -> str:
+    """After the technical dedup of ``core.stg_<table>`` no (pk, source_lsn) repeats."""
     columns = ", ".join((*_key_columns(source), "source_lsn"))
     return (
         f"SELECT count(*), count(distinct ({columns})) "
-        f"FROM {qualified(clean_table(source), schema)}"
+        f"FROM {qualified('core', 'stg_' + source, prefix)}"
     )
 
 
-def delete_has_payload_sql(source: str, schema: str = "bronze") -> str:
+def delete_has_payload_sql(source: str, prefix: str = "") -> str:
     missing = " OR ".join(f"{column} IS NULL" for column in _key_columns(source))
     return (
-        f"SELECT count(*) FROM {qualified(clean_table(source), schema)} "
+        f"SELECT count(*) FROM {qualified('events', source, prefix)} "
         f"WHERE is_deleted AND ({missing})"
     )
 
 
-def raw_to_bronze_lag_sql(source: str, schema: str = "bronze") -> str:
+def raw_to_events_lag_sql(source: str, prefix: str = "") -> str:
+    """(newest raw commit, newest raw commit already loaded into events)."""
     return (
-        f"SELECT (SELECT max(received_at) FROM {qualified(raw_table(source), schema)}), "
-        f"(SELECT max(received_at) FROM {qualified(clean_table(source), schema)})"
+        f"SELECT (SELECT max(committed_at) FROM {_snapshots(source, prefix)}), "
+        f"(SELECT max(raw_committed_at) FROM {qualified('events', source, prefix)})"
     )
 
 
-def raw_unloaded_sql(
-    source: str, now: datetime, schema: str = "bronze", clean_exists: bool = True
-) -> str:
-    """``count(*), min(received_at)`` of the ``_raw`` rows received more than an hour before
-    ``now`` whose (pk, source_lsn) is not in ``cdc_<table>`` (anti-join, every received day)."""
+def _snapshots(source: str, prefix: str) -> str:
+    """The ``$snapshots`` metadata table of ``raw.<table>``."""
     _key_columns(source)
-    return unloaded_raw_sql(raw_table(source), now - RAW_UNLOADED_GRACE, schema, clean_exists)
+    table = qualified("raw", source, prefix)
+    return table[:-1] + '$snapshots"'
 
 
-def raw_offsets_sql(source: str, schema: str = "bronze") -> str:
-    """Newest Kafka offset the sink wrote to ``_raw``, per partition."""
+def events_watermark_valid_sql(source: str, prefix: str = "") -> str:
+    """(watermark snapshot id of events, how many snapshots of raw still have that id). A count
+    of 0 means the next dbt run fails: the watermark snapshot was expired. No row: events is
+    empty, nothing to protect."""
+    return (
+        "SELECT w.raw_snapshot_id, "
+        f"(SELECT count(*) FROM {_snapshots(source, prefix)} s "
+        "WHERE s.snapshot_id = w.raw_snapshot_id) "
+        f"FROM (SELECT raw_snapshot_id FROM {qualified('events', source, prefix)} "
+        "ORDER BY raw_committed_at DESC LIMIT 1) w"
+    )
+
+
+def raw_has_no_delete_files_sql(source: str, prefix: str = "") -> str:
+    """Number of non-data files (position or equality deletes) in raw: ``table_changes`` cannot
+    read a range with delete files, and raw must never be deleted from."""
+    _key_columns(source)
+    table = qualified("raw", source, prefix)
+    return f'SELECT count(*) FROM {table[:-1]}$files" WHERE content <> 0'
+
+
+def duplicate_rate_sql(source: str, prefix: str = "") -> str:
+    """(rows of events, rows of core.stg_<table>): the difference is the technical duplicates."""
+    _key_columns(source)
+    return (
+        f"SELECT (SELECT count(*) FROM {qualified('events', source, prefix)}), "
+        f"(SELECT count(*) FROM {qualified('core', 'stg_' + source, prefix)})"
+    )
+
+
+def raw_offsets_sql(source: str, prefix: str = "") -> str:
+    """Newest Kafka offset the sink wrote to ``raw``, per partition."""
     _key_columns(source)
     return (
         f'SELECT "_kafka".partition, max("_kafka".offset) '
-        f"FROM {qualified(raw_table(source), schema)} GROUP BY 1"
+        f"FROM {qualified('raw', source, prefix)} GROUP BY 1"
     )
 
 
-def clean_offset_sql(source: str, schema: str = "bronze") -> str:
-    """Newest Kafka offset loaded into ``cdc_<table>`` (kept forever, unlike ``_raw``)."""
+def events_offset_sql(source: str, prefix: str = "") -> str:
+    """Newest Kafka offset loaded into ``events``."""
     _key_columns(source)
-    return f"SELECT max(kafka_offset) FROM {qualified(clean_table(source), schema)}"
+    return f"SELECT max(kafka_offset) FROM {qualified('events', source, prefix)}"
 
 
 def newest_consumed(
-    raw_offsets: dict[int, int], clean_offset: int | None, partitions: list[int]
+    raw_offsets: dict[int, int], events_offset: int | None, partitions: list[int]
 ) -> dict[int, int]:
-    """Newest offset the sink is known to have written, per partition: max over ``_raw`` (3 days)
-    and ``cdc_`` (forever), so an idle table whose ``_raw`` was emptied by retention still has
-    one. ``cdc_`` has no partition column, so its offset only counts for a single-partition
-    topic (the fixed topology, infra/services/kafka/init-topics.sh)."""
+    """Newest offset the sink is known to have written, per partition: max over ``raw`` and
+    ``events``. ``events`` has no partition column, so its offset only counts for a
+    single-partition topic (the fixed topology, infra/services/kafka/init-topics.sh)."""
     consumed = dict(raw_offsets)
-    if clean_offset is not None and len(partitions) == 1:
+    if events_offset is not None and len(partitions) == 1:
         partition = partitions[0]
-        consumed[partition] = max(consumed.get(partition, -1), clean_offset)
+        consumed[partition] = max(consumed.get(partition, -1), events_offset)
     return consumed
 
 
@@ -109,16 +137,16 @@ def sink_lag_violations(
 ) -> list[str]:
     """The rules of ``sink_lag``.
 
-    0. The topic is gone while its ``_raw`` table exists: the sink has nothing to read, which
+    0. The topic is gone while its ``raw`` table exists: the sink has nothing to read, which
        must not look like "no lag".
     1. The group's committed lag is above ``threshold``.
     2. Only while the group still lags: the newest offset written (``consumed``, see
        ``newest_consumed``) is more than ``threshold`` behind the end. Compares offsets, not
        counts: transaction markers leave gaps in offsets. Skipped at lag 0, where the group has
-       committed everything (an idle table after ``_raw`` retention).
+       committed everything (an idle topic).
     """
     if not topic_exists:
-        return [f"{topic}: topic does not exist but its _raw table does"] if raw_exists else []
+        return [f"{topic}: topic does not exist but its raw table does"] if raw_exists else []
     violations = []
     for (name_topic, partition), end in sorted(ends.items()):
         name = f"{name_topic}[{partition}]"
@@ -138,29 +166,29 @@ def sink_lag_violations(
 # -- checks ---------------------------------------------------------------------------------------
 
 
-def _asset(source: str) -> AssetKey:
-    return AssetKey(["bronze", clean_table(source)])
+def _asset(layer: str, source: str) -> AssetKey:
+    return AssetKey([layer, "stg_" + source if layer == "core" else source])
 
 
-def _specs(name: str, description: str) -> list[AssetCheckSpec]:
+def _specs(name: str, description: str, layer: str = "events") -> list[AssetCheckSpec]:
     return [
-        AssetCheckSpec(name, asset=_asset(source), description=description)
+        AssetCheckSpec(name, asset=_asset(layer, source), description=description)
         for source in SOURCE_TABLES
     ]
 
 
-def _existing(lake: LakeResource) -> set[str]:
+def _existing(lake: LakeResource, layer: str) -> set[str]:
     rows = trino.query(
         "SELECT table_name FROM iceberg.information_schema.tables "
-        f"WHERE table_schema = '{lake.schema_name}'",
+        f"WHERE table_schema = '{lake.namespace(layer)}'",
         lake.trino_url,
     )
     return {row[0] for row in rows}
 
 
-def _missing(source: str, name: str, table: str) -> AssetCheckResult:
+def _missing(layer: str, source: str, name: str, table: str) -> AssetCheckResult:
     return AssetCheckResult(
-        asset_key=_asset(source),
+        asset_key=_asset(layer, source),
         check_name=name,
         passed=True,
         metadata={"note": f"{table} does not exist yet"},
@@ -168,21 +196,23 @@ def _missing(source: str, name: str, table: str) -> AssetCheckResult:
 
 
 @multi_asset_check(
-    specs=_specs("no_duplicate_key", "count(*) = count(distinct (pk, source_lsn))"),
+    specs=_specs(
+        "no_duplicate_key", "count(*) = count(distinct (pk, source_lsn)) in core.stg_", "core"
+    ),
 )
 def no_duplicate_key(
     context: AssetCheckExecutionContext, lake: LakeResource
 ) -> Iterator[AssetCheckResult]:
-    existing = _existing(lake)
+    existing = _existing(lake, "core")
     for source in SOURCE_TABLES:
-        if clean_table(source) not in existing:
-            yield _missing(source, "no_duplicate_key", clean_table(source))
+        if f"stg_{source}" not in existing:
+            yield _missing("core", source, "no_duplicate_key", f"stg_{source}")
             continue
         total, distinct = trino.query(
-            no_duplicate_key_sql(source, lake.schema_name), lake.trino_url
+            no_duplicate_key_sql(source, lake.schema_prefix), lake.trino_url
         )[0]
         yield AssetCheckResult(
-            asset_key=_asset(source),
+            asset_key=_asset("core", source),
             check_name="no_duplicate_key",
             passed=total == distinct,
             metadata={"rows": total, "distinct_keys": distinct, "duplicates": total - distinct},
@@ -190,19 +220,21 @@ def no_duplicate_key(
 
 
 @multi_asset_check(
-    specs=_specs("delete_has_payload", "no is_deleted row has a null key column"),
+    specs=_specs("delete_has_payload", "no is_deleted row of events has a null key column"),
 )
 def delete_has_payload(
     context: AssetCheckExecutionContext, lake: LakeResource
 ) -> Iterator[AssetCheckResult]:
-    existing = _existing(lake)
+    existing = _existing(lake, "events")
     for source in SOURCE_TABLES:
-        if clean_table(source) not in existing:
-            yield _missing(source, "delete_has_payload", clean_table(source))
+        if source not in existing:
+            yield _missing("events", source, "delete_has_payload", source)
             continue
-        empty = trino.query(delete_has_payload_sql(source, lake.schema_name), lake.trino_url)[0][0]
+        empty = trino.query(delete_has_payload_sql(source, lake.schema_prefix), lake.trino_url)[0][
+            0
+        ]
         yield AssetCheckResult(
-            asset_key=_asset(source),
+            asset_key=_asset("events", source),
             check_name="delete_has_payload",
             passed=empty == 0,
             metadata={"deletes_without_key": empty},
@@ -210,75 +242,124 @@ def delete_has_payload(
 
 
 @multi_asset_check(
-    specs=_specs("raw_to_bronze_lag", "max(received_at) of _raw minus that of cdc_ < 20 min"),
+    specs=_specs(
+        "raw_to_events_lag",
+        "newest raw commit minus the newest raw commit loaded into events < 20 min",
+    ),
 )
-def raw_to_bronze_lag(
+def raw_to_events_lag(
     context: AssetCheckExecutionContext, lake: LakeResource
 ) -> Iterator[AssetCheckResult]:
-    existing = _existing(lake)
+    raw_tables, events_tables = _existing(lake, "raw"), _existing(lake, "events")
     for source in SOURCE_TABLES:
-        if raw_table(source) not in existing:
-            yield _missing(source, "raw_to_bronze_lag", raw_table(source))
+        if source not in raw_tables:
+            yield _missing("events", source, "raw_to_events_lag", f"raw.{source}")
             continue
-        if clean_table(source) not in existing:
-            sql = f"SELECT max(received_at), NULL FROM {qualified(raw_table(source), lake.schema_name)}"
+        if source not in events_tables:
+            sql = f"SELECT max(committed_at), NULL FROM {_snapshots(source, lake.schema_prefix)}"
         else:
-            sql = raw_to_bronze_lag_sql(source, lake.schema_name)
-        raw_max, clean_max = trino.query(sql, lake.trino_url)[0]
+            sql = raw_to_events_lag_sql(source, lake.schema_prefix)
+        raw_max, events_max = trino.query(sql, lake.trino_url)[0]
         if raw_max is None:
             lag = timedelta(0)
-        elif clean_max is None:
-            lag = None  # rows in _raw, none loaded
+        elif events_max is None:
+            lag = None  # commits in raw, none loaded
         else:
-            lag = max(timedelta(0), raw_max - clean_max)
-        passed = lag is not None and lag < RAW_TO_BRONZE_MAX_LAG
+            lag = max(timedelta(0), raw_max - events_max)
         yield AssetCheckResult(
-            asset_key=_asset(source),
-            check_name="raw_to_bronze_lag",
-            passed=passed,
+            asset_key=_asset("events", source),
+            check_name="raw_to_events_lag",
+            passed=lag is not None and lag < RAW_TO_EVENTS_MAX_LAG,
             metadata={
                 "lag_seconds": None if lag is None else lag.total_seconds(),
-                "raw_max_received_at": str(raw_max),
-                "clean_max_received_at": str(clean_max),
+                "raw_newest_commit": str(raw_max),
+                "events_newest_commit": str(events_max),
             },
         )
 
 
 @multi_asset_check(
     specs=_specs(
-        "raw_unloaded",
-        "no _raw row received more than 1 hour ago is missing from cdc_ (pk, source_lsn)",
+        "events_watermark_valid",
+        "the raw snapshot events was loaded up to still exists (else dbt needs --full-refresh)",
     ),
 )
-def raw_unloaded(
+def events_watermark_valid(
     context: AssetCheckExecutionContext, lake: LakeResource
 ) -> Iterator[AssetCheckResult]:
-    """The schedule only loads the last 3 received days: a row older than that (sink stopped,
-    Kafka replay, a failed day) stays in _raw unloaded until someone backfills its day. This
-    check is the signal for it."""
-    existing = _existing(lake)
-    now = datetime.now(UTC)
+    raw_tables, events_tables = _existing(lake, "raw"), _existing(lake, "events")
     for source in SOURCE_TABLES:
-        if raw_table(source) not in existing:
-            yield _missing(source, "raw_unloaded", raw_table(source))
+        if source not in raw_tables or source not in events_tables:
+            yield _missing("events", source, "events_watermark_valid", f"raw/events {source}")
             continue
-        sql = raw_unloaded_sql(
-            source, now, lake.schema_name, clean_exists=clean_table(source) in existing
-        )
-        count, oldest = trino.query(sql, lake.trino_url)[0]
-        count = int(count)
-        oldest_text = "none" if oldest is None else oldest.astimezone(UTC).isoformat()
+        rows = trino.query(events_watermark_valid_sql(source, lake.schema_prefix), lake.trino_url)
+        watermark, matching = rows[0] if rows else (None, 1)
+        passed = int(matching) > 0
         yield AssetCheckResult(
-            asset_key=_asset(source),
-            check_name="raw_unloaded",
-            passed=count == 0,
+            asset_key=_asset("events", source),
+            check_name="events_watermark_valid",
+            passed=passed,
             description=(
                 None
-                if count == 0
-                else f"{count} _raw row(s) not in {clean_table(source)}, oldest received_at "
-                f"{oldest_text}: backfill the bronze_dbt partitions of those days"
+                if passed
+                else f"snapshot {watermark} is gone from raw.{source}: run `dbt run --full-refresh`"
             ),
-            metadata={"unloaded_rows": count, "oldest_received_at": oldest_text},
+            metadata={"watermark_snapshot_id": str(watermark), "matching_snapshots": matching},
+        )
+
+
+@multi_asset_check(
+    specs=_specs(
+        "raw_has_no_delete_files",
+        "raw has no delete files: table_changes cannot read them and raw is never deleted from",
+    ),
+)
+def raw_has_no_delete_files(
+    context: AssetCheckExecutionContext, lake: LakeResource
+) -> Iterator[AssetCheckResult]:
+    raw_tables = _existing(lake, "raw")
+    for source in SOURCE_TABLES:
+        if source not in raw_tables:
+            yield _missing("events", source, "raw_has_no_delete_files", f"raw.{source}")
+            continue
+        deletes = int(
+            trino.query(raw_has_no_delete_files_sql(source, lake.schema_prefix), lake.trino_url)[0][
+                0
+            ]
+        )
+        yield AssetCheckResult(
+            asset_key=_asset("events", source),
+            check_name="raw_has_no_delete_files",
+            passed=deletes == 0,
+            metadata={"delete_files": deletes},
+        )
+
+
+@multi_asset_check(
+    specs=_specs(
+        "duplicate_rate",
+        "share of events rows collapsed by core.stg_ stays under 1% (warning only)",
+    ),
+)
+def duplicate_rate(
+    context: AssetCheckExecutionContext, lake: LakeResource
+) -> Iterator[AssetCheckResult]:
+    events_tables, core_tables = _existing(lake, "events"), _existing(lake, "core")
+    for source in SOURCE_TABLES:
+        if source not in events_tables or f"stg_{source}" not in core_tables:
+            yield _missing("events", source, "duplicate_rate", f"events/core {source}")
+            continue
+        total, distinct = trino.query(
+            duplicate_rate_sql(source, lake.schema_prefix), lake.trino_url
+        )[0]
+        total, distinct = int(total), int(distinct)
+        rate = 0.0 if total == 0 else (total - distinct) / total
+        yield AssetCheckResult(
+            asset_key=_asset("events", source),
+            check_name="duplicate_rate",
+            passed=rate <= DUPLICATE_RATE_WARN,
+            severity=AssetCheckSeverity.WARN,
+            metadata={"events_rows": total, "stg_rows": distinct, "duplicate_rate": rate},
         )
 
 
@@ -290,27 +371,27 @@ def raw_unloaded(
     ),
 )
 def sink_lag(context: AssetCheckExecutionContext, lake: LakeResource) -> Iterator[AssetCheckResult]:
-    existing = _existing(lake)
+    raw_tables, events_tables = _existing(lake, "raw"), _existing(lake, "events")
     for source in SOURCE_TABLES:
         topic = lake.topic(source)
-        raw_exists = raw_table(source) in existing
+        raw_exists = source in raw_tables
         topic_exists = topic in kafka_admin.existing_topics([topic], lake.kafka_bootstrap)
         lag = kafka_admin.consumer_lag(lake.sink_group, [topic], lake.kafka_bootstrap)
         ends = kafka_admin.end_offsets([topic], lake.kafka_bootstrap)
         raw_offsets: dict[int, int] = {}
         if raw_exists:
-            rows = trino.query(raw_offsets_sql(source, lake.schema_name), lake.trino_url)
+            rows = trino.query(raw_offsets_sql(source, lake.schema_prefix), lake.trino_url)
             raw_offsets = {int(partition): int(offset) for partition, offset in rows}
-        clean_offset = None
-        if clean_table(source) in existing:
-            value = trino.query(clean_offset_sql(source, lake.schema_name), lake.trino_url)[0][0]
-            clean_offset = None if value is None else int(value)
-        consumed = newest_consumed(raw_offsets, clean_offset, [p for _, p in ends])
+        events_offset = None
+        if source in events_tables:
+            value = trino.query(events_offset_sql(source, lake.schema_prefix), lake.trino_url)[0][0]
+            events_offset = None if value is None else int(value)
+        consumed = newest_consumed(raw_offsets, events_offset, [p for _, p in ends])
         violations = sink_lag_violations(
             lag, ends, consumed, topic=topic, topic_exists=topic_exists, raw_exists=raw_exists
         )
         yield AssetCheckResult(
-            asset_key=_asset(source),
+            asset_key=_asset("events", source),
             check_name="sink_lag",
             passed=not violations,
             severity=AssetCheckSeverity.ERROR,
@@ -321,10 +402,18 @@ def sink_lag(context: AssetCheckExecutionContext, lake: LakeResource) -> Iterato
                 "consumer_lag": sum(lag.values()),
                 "end_offsets": str({p: e for (_, p), e in ends.items()}),
                 "raw_max_offsets": str(raw_offsets),
-                "clean_max_offset": "none" if clean_offset is None else clean_offset,
+                "events_max_offset": "none" if events_offset is None else events_offset,
                 "violations": "; ".join(violations) or "none",
             },
         )
 
 
-ALL_CHECKS = [no_duplicate_key, delete_has_payload, raw_to_bronze_lag, raw_unloaded, sink_lag]
+ALL_CHECKS = [
+    no_duplicate_key,
+    delete_has_payload,
+    raw_to_events_lag,
+    events_watermark_valid,
+    raw_has_no_delete_files,
+    duplicate_rate,
+    sink_lag,
+]

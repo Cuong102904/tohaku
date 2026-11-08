@@ -1,45 +1,44 @@
-"""Dagster over the shared lake stack: IC-07, IC-09, IC-11, IC-12, IC-14 and the two
-review-focus cases (late sink commit, raw retention while dbt is stale).
+"""Dagster over the shared lake stack: IC-07, IC-09, IC-11, IC-12, IC-14, IC-17, IC-20, IC-22,
+IC-23.
 
 Assets, checks and jobs run in-process (``materialize`` / ``execute_in_process``) with the
-``lake`` resource pointed at this run's namespace ``test_<run_id>``, its topics and its sink
-connector; the dagster container is not needed. One run id serves the module (every sink commit
-takes a minute), so the tests run in file order and build on the same data. The multipart case
-has its own run id and connector. Set ``TOHAKU_EVIDENCE_DIR`` to keep the replay transcript.
+``lake`` resource pointed at this run's namespaces ``test_<run_id>_raw|_events|_core``, its topics
+and its sink connector; the dagster container is not needed. One run id serves the module (every
+sink commit takes a minute), so the tests run in file order and build on the same data. The
+multipart case and the poison-pill case have their own run ids and connectors. Set
+``TOHAKU_EVIDENCE_DIR`` to keep the replay transcript.
 
 IC-07 (SIGKILL of the shared Connect worker) and IC-12 (restart of the shared Lakekeeper)
 interrupt the production sink and Debezium too: they are skipped unless
 ``TOHAKU_ALLOW_DISRUPTIVE_TESTS=1``. Every other test is self-contained.
 """
 
+import json
 import os
 import secrets
 import subprocess
+import sys
+import tempfile
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 import pytest
-from dagster import AssetSelection, DagsterInstance, RunRequest, materialize
+from dagster import AssetSelection, DagsterInstance, materialize
 from support.disruptive import requires_disruptive
 from support.lake import LakeFixture
-from support.producer import TABLES, DebeziumFixtureProducer
+from support.producer import AVRO_DIR, TABLES, DebeziumFixtureProducer
 from support.runid import new_run_id
 from support.sink import COMMIT_MS, SinkFixture
 
 from tohaku_lake import kafka_admin, trino
-from tohaku_lake.assets_dbt import (
-    RANGE_END_TAG,
-    RANGE_START_TAG,
-    bronze_dbt,
-    dbt_resource,
-    evaluate_bronze_schedule,
-)
-from tohaku_lake.checks import ALL_CHECKS
-from tohaku_lake.maintenance import expire, optimize_bronze, optimize_raw, raw_retention_cutoff
+from tohaku_lake.assets_dbt import dbt_resource, lake_dbt
+from tohaku_lake.checks import ALL_CHECKS, DUPLICATE_RATE_WARN
+from tohaku_lake.maintenance import maintenance
 from tohaku_lake.registry import delete_subject
 from tohaku_lake.resources import LakeResource
 from tohaku_lake.settings import Settings
@@ -50,11 +49,12 @@ SETTINGS = Settings.from_env()
 REPO = Path(__file__).resolve().parents[5]
 REPLAY = REPO / "pipelines" / "ingestion" / "iceberg-sink" / "scripts" / "replay.sh"
 SINK_SECRET = REPO / ".secrets" / "iceberg-sink.properties"
-ATTEMPT_RAW = "cdc_payment_attempt_raw"
-INTENT_RAW = "cdc_payment_intent_raw"
-ATTEMPT = "cdc_payment_attempt"
-INTENT = "cdc_payment_intent"
-ALL_TABLES = (ATTEMPT_RAW, INTENT_RAW, ATTEMPT, INTENT)
+DBT_PROJECT = REPO / "pipelines" / "transform" / "dbt"
+DBT_PROFILES = REPO / "pipelines" / "orchestration" / "dagster" / "dbt_profiles"
+ATTEMPT = "payment_attempt"
+INTENT = "payment_intent"
+STG_ATTEMPT = "stg_payment_attempt"
+STG_INTENT = "stg_payment_intent"
 COMMIT_S = COMMIT_MS / 1000
 MB = 1024 * 1024
 
@@ -68,28 +68,30 @@ class World:
     instance: DagsterInstance
 
     @property
-    def namespace(self) -> str:
-        return self.sink.namespace
-
-    @property
     def resource(self) -> LakeResource:
         return LakeResource(
             trino_url=SETTINGS.trino_url,
             kafka_bootstrap=SETTINGS.kafka_bootstrap,
             topic_prefix=self.sink.topic_prefix,
             sink_connector=self.sink.name,
-            schema_name=self.namespace,
+            schema_prefix=self.lake.prefix,
         )
 
     @property
     def resources(self) -> dict:
         return {"lake": self.resource, "dbt": dbt_resource()}
 
-    def table(self, name: str) -> str:
-        return f'iceberg.{self.namespace}."{name}"'
+    def raw(self, name: str) -> str:
+        return f'iceberg.{self.lake.namespaces[0]}."{name}"'
 
-    def count(self, name: str, where: str = "TRUE") -> int:
-        return _scalar(f"SELECT count(*) FROM {self.table(name)} WHERE {where}")
+    def events(self, name: str) -> str:
+        return f'iceberg.{self.lake.namespaces[1]}."{name}"'
+
+    def core(self, name: str) -> str:
+        return f'iceberg.{self.lake.namespaces[2]}."{name}"'
+
+    def count(self, relation: str, where: str = "TRUE") -> int:
+        return _scalar(f"SELECT count(*) FROM {relation} WHERE {where}")
 
 
 def _scalar(sql: str):
@@ -140,7 +142,7 @@ def emit_attempts(
     extra=None,
 ) -> None:
     """``count`` create events ``<prefix>_<i>``; ``ts_ms`` is the business time (source.ts_ms),
-    ``timestamp_ms`` the Kafka record timestamp (becomes ``received_at``)."""
+    ``timestamp_ms`` the Kafka record timestamp (becomes ``kafka_ts``)."""
     ts_ms = ts_ms or _now_ms()
     for index in range(count):
         key, row = _attempt(f"{prefix}_{index}", ts_ms * 1000, extra(index) if extra else None)
@@ -177,34 +179,60 @@ def emit_intents(world: World, prefix: str, count: int, lsn_base: int) -> None:
     world.producer.flush()
 
 
-def materialize_day(world: World, day: date) -> None:
-    result = materialize(
-        [bronze_dbt],
-        partition_key=day.isoformat(),
-        resources=world.resources,
-        instance=world.instance,
-    )
+def materialize_lake(world: World) -> None:
+    result = materialize([lake_dbt], resources=world.resources, instance=world.instance)
     assert result.success
 
 
-def _count_or_zero(world: World, table: str) -> int:
+def _raw_count_or_zero(world: World, table: str) -> int:
     exists = _scalar(
         "SELECT count(*) FROM iceberg.information_schema.tables "
-        f"WHERE table_schema = '{world.namespace}' AND table_name = '{table}'"
+        f"WHERE table_schema = '{world.lake.namespaces[0]}' AND table_name = '{table}'"
     )
-    return world.count(table) if exists else 0
+    return world.count(world.raw(table)) if exists else 0
 
 
-def received_days(world: World, table: str) -> list[date]:
-    rows = trino.query(
-        f"SELECT DISTINCT CAST(at_timezone(received_at, 'UTC') AS date) FROM {world.table(table)}"
+def _dbt_cli(world: World, *args: str) -> str:
+    """The dbt CLI against this run's namespaces (for what the asset does not do: --full-refresh)."""
+    with tempfile.TemporaryDirectory() as target:
+        result = subprocess.run(
+            [
+                str(Path(sys.executable).parent / "dbt"),
+                *args,
+                "--project-dir",
+                str(DBT_PROJECT),
+                "--profiles-dir",
+                str(DBT_PROFILES),
+                "--no-partial-parse",
+                "--target-path",
+                target,
+                "--log-path",
+                target,
+                "--vars",
+                f'{{"schema_prefix": "{world.lake.prefix}"}}',
+            ],
+            capture_output=True,
+            text=True,
+            cwd=DBT_PROJECT,
+        )
+    assert result.returncode == 0, f"dbt {args} failed:\n{result.stdout}\n{result.stderr}"
+    return result.stdout
+
+
+def expire_raw_snapshots(world: World, table: str) -> None:
+    """Expire every raw snapshot but the current one (test-only: the maintenance job never goes
+    below the 7-day catalog minimum, so the session minimum is lowered here)."""
+    trino.execute_all(
+        [
+            "SET SESSION iceberg.expire_snapshots_min_retention = '0s'",
+            f"ALTER TABLE {world.raw(table)} EXECUTE expire_snapshots(retention_threshold => '0s')",
+        ]
     )
-    return sorted(row[0] for row in rows)
 
 
 def run_checks(world: World) -> dict[tuple[str, str], bool]:
     result = materialize(
-        [bronze_dbt, *ALL_CHECKS],
+        [lake_dbt, *ALL_CHECKS],
         selection=AssetSelection.checks(*ALL_CHECKS),
         resources=world.resources,
         instance=world.instance,
@@ -227,15 +255,6 @@ def failure_text(result) -> str:
             texts.append(error.message)
             error = error.cause
     return "\n".join(texts)
-
-
-def run_expire(world: World, **config):
-    return expire.execute_in_process(
-        run_config={"ops": {"expire_tables": {"config": config}}},
-        resources={"lake": world.resource},
-        instance=world.instance,
-        raise_on_error=False,
-    )
 
 
 def _evidence(name: str, text: str) -> None:
@@ -261,7 +280,7 @@ def _new_world(overrides: dict | None = None) -> World:
 
 def _teardown(world: World) -> None:
     world.sink.delete()
-    world.lake.drop_namespace()
+    world.lake.drop_namespaces()
     world.producer.delete_topics()
     for subject in _subjects(world.producer, world.run_id):
         delete_subject(subject, SETTINGS.registry_url)
@@ -271,7 +290,7 @@ def _teardown(world: World) -> None:
 def world() -> Iterator[World]:
     world = _new_world()
     try:
-        world.lake.create_namespace()
+        world.lake.create_namespaces()
         world.producer.ensure_topics()
         world.sink.register()
         yield world
@@ -289,17 +308,17 @@ def test_ic07_restart_no_loss(world: World):
     time.sleep(2)  # the sink has read the batch but not committed it
     world.sink.kill_connect_task()
 
-    world.sink.wait_commit(ATTEMPT_RAW, 1000, timeout_s=600)
-    world.sink.wait_commit(INTENT_RAW, 3, timeout_s=300)
+    world.sink.wait_commit(ATTEMPT, 1000, timeout_s=600)
+    world.sink.wait_commit(INTENT, 3, timeout_s=300)
     time.sleep(COMMIT_S + 15)  # one more commit interval: nothing extra may arrive
     total, offsets = trino.query(
-        f'SELECT count(*), count(DISTINCT "_kafka".offset) FROM {world.table(ATTEMPT_RAW)}'
+        f'SELECT count(*), count(DISTINCT "_kafka".offset) FROM {world.raw(ATTEMPT)}'
     )[0]
     assert (total, offsets) == (1000, 1000)
 
-    materialize_day(world, datetime.now(UTC).date())
-    assert world.count(ATTEMPT) == 1000
-    assert world.count(INTENT) == 3
+    materialize_lake(world)
+    assert world.count(world.events(ATTEMPT)) == 1000
+    assert world.count(world.events(INTENT)) == 3
 
 
 # -- IC-11 ----------------------------------------------------------------------------------------
@@ -307,133 +326,115 @@ def test_ic07_restart_no_loss(world: World):
 
 def test_ic11_checks(world: World):
     # Own rows, so the test does not depend on IC-07 (skipped without disruptive tests).
-    raw_before = _count_or_zero(world, ATTEMPT_RAW)
-    intents_before = _count_or_zero(world, INTENT_RAW)
+    raw_before = _raw_count_or_zero(world, ATTEMPT)
+    intents_before = _raw_count_or_zero(world, INTENT)
     emit_intents(world, "ic11i", 2, lsn_base=8_000)
     emit_attempts(world, "ic11", 10, lsn_base=8_100)
-    world.sink.wait_commit(ATTEMPT_RAW, raw_before + 10)
-    world.sink.wait_commit(INTENT_RAW, intents_before + 2)
-    materialize_day(world, datetime.now(UTC).date())
-    clean = world.count(ATTEMPT)
+    world.sink.wait_commit(ATTEMPT, raw_before + 10)
+    world.sink.wait_commit(INTENT, intents_before + 2)
+    materialize_lake(world)
 
     results = run_checks(world)
-    assert len(results) == 10  # 5 checks x 2 assets
+    assert len(results) == 14  # 7 checks x 2 tables
     assert all(results.values()), results
 
-    cdc = world.table(ATTEMPT)
-    trino.execute(f"INSERT INTO {cdc} SELECT * FROM {cdc} WHERE attempt_id = 'ic11_0'")
-    assert world.count(ATTEMPT) == clean + 1
+    # core.stg_ is a view, so a duplicate is planted by standing a table of that name in for it.
+    stg = world.core(STG_ATTEMPT)
+    events = world.events(ATTEMPT)
+    trino.execute(f"DROP VIEW {stg}")
+    trino.execute(
+        f"CREATE TABLE {stg} AS SELECT * FROM {events} "
+        f"UNION ALL SELECT * FROM {events} WHERE attempt_id = 'ic11_0'"
+    )
     results = run_checks(world)
-    assert results[("no_duplicate_key", ATTEMPT)] is False
-    assert results[("no_duplicate_key", INTENT)] is True
+    assert results[("no_duplicate_key", STG_ATTEMPT)] is False
+    assert results[("no_duplicate_key", STG_INTENT)] is True
     assert results[("delete_has_payload", ATTEMPT)] is True
 
-    # Repair: drop both copies; the next partition run re-inserts the row from _raw once.
-    trino.execute(f"DELETE FROM {cdc} WHERE attempt_id = 'ic11_0'")
-    materialize_day(world, datetime.now(UTC).date())
-    assert world.count(ATTEMPT) == clean
+    # Repair: drop the stand-in; the next dbt run recreates the view.
+    trino.execute(f"DROP TABLE {stg}")
+    materialize_lake(world)
     assert all(run_checks(world).values())
-
-
-# -- Review focus 3 -------------------------------------------------------------------------------
-
-
-def test_late_commit_not_dropped(world: World):
-    """A row whose received_at (Kafka record timestamp) is two days ago, older than the bare dbt
-    watermark max(received_at) - 1 h, committed by the sink only now: the scheduled run (one
-    ranged run over the last three days, exactly what bronze_dbt_schedule requests) loads it,
-    and raw_unloaded flags it until then. Also runs on its own: it emits its own baseline rows."""
-    now = datetime.now(UTC)
-    raw_before = _count_or_zero(world, ATTEMPT_RAW)
-    intents_before = _count_or_zero(world, INTENT_RAW)
-
-    emit_intents(world, "latei", 2, lsn_base=22_000)  # dbt builds both models
-    emit_attempts(world, "latebase", 1, lsn_base=23_000)  # received now: sets the watermark
-    # (a) business time ten days old, received now
-    old_business = now - timedelta(days=10)
-    emit_attempts(world, "lateold", 5, lsn_base=20_000, ts_ms=int(old_business.timestamp() * 1000))
-    # (b) received two days ago 12:00 UTC (record timestamp), committed now
-    two_days_ago = now.date() - timedelta(days=2)
-    late_received = datetime(
-        two_days_ago.year, two_days_ago.month, two_days_ago.day, 12, tzinfo=UTC
-    )
-    late_ms = int(late_received.timestamp() * 1000)
-    emit_attempts(world, "laterecv", 5, lsn_base=21_000, ts_ms=late_ms, timestamp_ms=late_ms)
-    world.sink.wait_commit(ATTEMPT_RAW, raw_before + 11)
-    world.sink.wait_commit(INTENT_RAW, intents_before + 2)
-
-    # The sink's received_at is the record timestamp, so (b) really is "late".
-    received = _scalar(
-        f"SELECT max(received_at) FROM {world.table(ATTEMPT_RAW)} "
-        "WHERE after.attempt_id LIKE 'laterecv_%'"
-    )
-    assert received == late_received
-    # Not loaded yet: raw_unloaded reports it (the other rows are younger than its 1 h grace).
-    unloaded = run_checks(world)
-    assert unloaded[("raw_unloaded", ATTEMPT)] is False
-    assert unloaded[("raw_unloaded", INTENT)] is True
-
-    request = evaluate_bronze_schedule(world.instance, datetime.now(UTC))
-    assert isinstance(request, RunRequest), request
-    assert request.tags[RANGE_START_TAG] == two_days_ago.isoformat()
-    assert request.tags[RANGE_END_TAG] == now.date().isoformat()
-    result = materialize(
-        [bronze_dbt], tags=request.tags, resources=world.resources, instance=world.instance
-    )
-    assert result.success
-
-    clean_max = _scalar(f"SELECT max(received_at) FROM {world.table(ATTEMPT)}")
-    assert received < clean_max - timedelta(hours=1)  # the bare watermark would miss it
-    assert world.count(ATTEMPT, "attempt_id LIKE 'lateold_%'") == 5
-    assert world.count(ATTEMPT, "attempt_id LIKE 'laterecv_%'") == 5
-    assert world.count(INTENT, "payment_id LIKE 'latei_%'") == 2
-    oldest = _scalar(f"SELECT min(source_ts_ms) FROM {world.table(ATTEMPT)}")
-    assert oldest.date() == old_business.date()
-    assert run_checks(world)[("raw_unloaded", ATTEMPT)] is True
 
 
 # -- IC-09 ----------------------------------------------------------------------------------------
 
 
-def _files(world: World, table: str) -> int:
-    return _scalar(f'SELECT count(*) FROM iceberg.{world.namespace}."{table}$files"')
+def _files(world: World, layer_index: int, table: str) -> int:
+    return _scalar(
+        f'SELECT count(*) FROM iceberg.{world.lake.namespaces[layer_index]}."{table}$files"'
+    )
 
 
-def _snapshots(world: World, table: str) -> int:
-    return _scalar(f'SELECT count(*) FROM iceberg.{world.namespace}."{table}$snapshots"')
+def _snapshots(world: World, layer_index: int, table: str) -> int:
+    return _scalar(
+        f'SELECT count(*) FROM iceberg.{world.lake.namespaces[layer_index]}."{table}$snapshots"'
+    )
 
 
 def test_ic09_optimize_and_expire(world: World):
-    expected = world.count(INTENT_RAW)
+    expected = world.count(world.raw(INTENT))
     for batch in range(3):  # three sink commits -> at least three new data files
         emit_intents(world, f"ic09b{batch}", 5, lsn_base=30_000 + 100 * batch)
         expected += 5
-        world.sink.wait_commit(INTENT_RAW, expected)
-    assert _files(world, INTENT_RAW) >= 3
-    materialize_day(world, datetime.now(UTC).date())
-    counts = {table: world.count(table) for table in ALL_TABLES}
-    files_before = {table: _files(world, table) for table in ALL_TABLES}
+        world.sink.wait_commit(INTENT, expected)
+        materialize_lake(world)  # one events commit per raw commit
+    assert _files(world, 0, INTENT) >= 3
+    relations = {
+        "raw": (world.raw(INTENT), world.raw(ATTEMPT)),
+        "events": (world.events(INTENT), world.events(ATTEMPT)),
+    }
+    counts = {name: world.count(name) for pair in relations.values() for name in pair}
+    files_before = {(0, INTENT): _files(world, 0, INTENT), (1, INTENT): _files(world, 1, INTENT)}
+    assert files_before[(1, INTENT)] >= 3
 
     tomorrow = (datetime.now(UTC) + timedelta(days=1)).date().isoformat()
-    for job in (optimize_raw, optimize_bronze):
-        op_name = job.graph.node_defs[0].name
-        result = job.execute_in_process(
-            run_config={"ops": {op_name: {"config": {"before_day": tomorrow}}}},
-            resources={"lake": world.resource},
-            instance=world.instance,
-        )
-        assert result.success
-    assert _files(world, INTENT_RAW) == 1  # one received day, one file
-    assert _files(world, ATTEMPT_RAW) == len(received_days(world, ATTEMPT_RAW))
-    for table in ALL_TABLES:
-        assert _files(world, table) <= files_before[table], table
-    assert {table: world.count(table) for table in ALL_TABLES} == counts
-
-    result = run_expire(world, raw_snapshot_retention="0s", bronze_snapshot_retention="0s")
+    result = maintenance.execute_in_process(
+        run_config={"ops": {"maintenance_tables": {"config": {"before_day": tomorrow}}}},
+        resources={"lake": world.resource},
+        instance=world.instance,
+    )
     assert result.success, failure_text(result)
-    for table in ALL_TABLES:
-        assert _snapshots(world, table) == 1, table
-    assert {table: world.count(table) for table in ALL_TABLES} == counts
+    assert _files(world, 0, INTENT) == 1  # one received day, one file
+    assert _files(world, 1, INTENT) == 1  # one business day, one file
+    assert {name: world.count(name) for name in counts} == counts
+
+    # Compaction wrote "replace" snapshots to raw: the next load reads through them and adds
+    # nothing (the rewritten files hold rows events already has), and moves the watermark.
+    materialize_lake(world)
+    assert {name: world.count(name) for name in counts} == counts
+
+    # The job never goes below the catalog minimum (7 days): a shorter retention is refused by
+    # Trino instead of being forced through a session override.
+    refused = maintenance.execute_in_process(
+        run_config={"ops": {"maintenance_tables": {"config": {"snapshot_retention": "1d"}}}},
+        resources={"lake": world.resource},
+        instance=world.instance,
+        raise_on_error=False,
+    )
+    assert not refused.success
+
+    # The expire statements themselves (test-only session override) leave one snapshot and
+    # every row.
+    expire_raw_snapshots(world, INTENT)
+    trino.execute_all(
+        [
+            "SET SESSION iceberg.expire_snapshots_min_retention = '0s'",
+            f"ALTER TABLE {world.events(INTENT)} EXECUTE expire_snapshots(retention_threshold => '0s')",
+        ]
+    )
+    assert _snapshots(world, 0, INTENT) == 1
+    assert _snapshots(world, 1, INTENT) == 1
+    assert {name: world.count(name) for name in counts} == counts
+
+    # The watermark is the snapshot of the newest loaded *row*; compaction's "replace" snapshot
+    # adds none, so expiring every older snapshot also drops it. Production keeps 7 days and runs
+    # dbt every 10 minutes, so this takes 7 idle days; the failure is loud and --full-refresh
+    # (raw keeps everything) restores it.
+    _dbt_cli(world, "run", "--select", "events", "--full-refresh")
+    materialize_lake(world)
+    assert {name: world.count(name) for name in counts} == counts
+    assert world.count(world.events(INTENT)) == counts[world.events(INTENT)]
 
 
 @pytest.fixture(scope="module")
@@ -447,7 +448,7 @@ def big() -> Iterator[World]:
         }
     )
     try:
-        world.lake.create_namespace()
+        world.lake.create_namespaces()
         world.producer.ensure_topics()
         world.sink.register()
         yield world
@@ -507,11 +508,11 @@ def test_ic09_multipart_large_file(big: World):
         }
 
     emit_attempts(big, "mp", events, lsn_base=1_000_000, extra=payload)
-    big.sink.wait_commit(ATTEMPT_RAW, events, timeout_s=600)
+    big.sink.wait_commit(ATTEMPT, events, timeout_s=600)
 
     files = trino.query(
         "SELECT file_path, file_size_in_bytes, record_count "
-        f'FROM iceberg.{big.namespace}."{ATTEMPT_RAW}$files" ORDER BY file_size_in_bytes DESC'
+        f'FROM iceberg.{big.lake.namespaces[0]}."{ATTEMPT}$files" ORDER BY file_size_in_bytes DESC'
     )
     path, size, records = files[0]
     etag = _s3_etag(path)
@@ -521,11 +522,9 @@ def test_ic09_multipart_large_file(big: World):
     )
     assert size > 5 * MB, files
     assert "-" in etag, f"largest file ({size} bytes) was not a multipart upload: ETag {etag}"
-    assert big.count(ATTEMPT_RAW) == events
+    assert big.count(big.raw(ATTEMPT)) == events
     assert sum(row[2] for row in files) == events
-    assert (
-        _scalar(f"SELECT count(DISTINCT after.attempt_id) FROM {big.table(ATTEMPT_RAW)}") == events
-    )
+    assert _scalar(f"SELECT count(DISTINCT after.attempt_id) FROM {big.raw(ATTEMPT)}") == events
     assert records > 0
 
 
@@ -546,7 +545,7 @@ def _lakekeeper_ready(timeout_s: float = 120) -> None:
 
 @requires_disruptive
 def test_ic12_lakekeeper_restart(world: World):
-    raw_before = world.count(ATTEMPT_RAW)
+    raw_before = world.count(world.raw(ATTEMPT))
     subprocess.run(
         ["docker", "compose", "--profile", "lake", "restart", "lakekeeper"],
         cwd=REPO,
@@ -556,12 +555,12 @@ def test_ic12_lakekeeper_restart(world: World):
     _lakekeeper_ready()
 
     emit_attempts(world, "ic12", 20, lsn_base=50_000)
-    world.sink.wait_commit(ATTEMPT_RAW, raw_before + 20)
+    world.sink.wait_commit(ATTEMPT, raw_before + 20)
     assert world.sink.task_states() == ["RUNNING"]
-    tables = {row[0] for row in trino.query(f"SHOW TABLES FROM iceberg.{world.namespace}")}
-    assert set(ALL_TABLES) <= tables
-    assert world.count(ATTEMPT_RAW) == raw_before + 20
-    assert _scalar(f'SELECT count(*) FROM iceberg.{world.namespace}."{ATTEMPT_RAW}$files"') > 0
+    tables = {row[0] for row in trino.query(f"SHOW TABLES FROM iceberg.{world.lake.namespaces[0]}")}
+    assert {ATTEMPT, INTENT} <= tables
+    assert world.count(world.raw(ATTEMPT)) == raw_before + 20
+    assert _files(world, 0, ATTEMPT) > 0
 
 
 # -- IC-14 ----------------------------------------------------------------------------------------
@@ -569,10 +568,10 @@ def test_ic12_lakekeeper_restart(world: World):
 
 def test_ic14_replay(world: World):
     topic = world.producer.topic("payment_attempt")
-    for day in received_days(world, ATTEMPT_RAW):  # bring cdc_ up to date first
-        materialize_day(world, day)
-    raw_before = world.count(ATTEMPT_RAW)
-    clean_before = world.count(ATTEMPT)
+    materialize_lake(world)  # bring events up to date first
+    raw_before = world.count(world.raw(ATTEMPT))
+    events_before = world.count(world.events(ATTEMPT))
+    stg_before = world.count(world.core(STG_ATTEMPT))
     end = kafka_admin.end_offsets([topic], SETTINGS.kafka_bootstrap)[(topic, 0)]
 
     replay = subprocess.run(
@@ -584,51 +583,164 @@ def test_ic14_replay(world: World):
     _evidence("ic14-replay.txt", replay.stdout + replay.stderr)
     assert replay.returncode == 0, replay.stdout + replay.stderr
 
-    world.sink.wait_commit(ATTEMPT_RAW, raw_before + end, timeout_s=420)
-    assert world.count(ATTEMPT_RAW) == raw_before + end
+    world.sink.wait_commit(ATTEMPT, raw_before + end, timeout_s=420)
+    assert world.count(world.raw(ATTEMPT)) == raw_before + end
 
-    for day in received_days(world, ATTEMPT_RAW):  # replays keep their received_at day
-        materialize_day(world, day)
-    assert world.count(ATTEMPT) == clean_before
-    assert all(run_checks(world).values())
+    materialize_lake(world)  # the replay is a new raw commit: events takes it, duplicates and all
+    assert world.count(world.events(ATTEMPT)) == events_before + end
+    assert world.count(world.core(STG_ATTEMPT)) == stg_before  # stg_ collapses them again
+    results = run_checks(world)
+    assert results.pop(("duplicate_rate", ATTEMPT)) is False  # the replay is a warning, only
+    assert all(results.values()), results
 
 
-# -- Review focus 4 -------------------------------------------------------------------------------
+# -- IC-17 ----------------------------------------------------------------------------------------
 
 
-def test_raw_retention_blocked_when_dbt_stale(world: World):
-    now = datetime.now(UTC)
-    old = now - timedelta(days=4)
-    old_ms = int(old.timestamp() * 1000)
-    raw_before = world.count(ATTEMPT_RAW)
-    emit_attempts(world, "stale", 20, lsn_base=60_000, ts_ms=old_ms, timestamp_ms=old_ms)
-    world.sink.wait_commit(ATTEMPT_RAW, raw_before + 20)
-    cutoff = raw_retention_cutoff(now)
-    doomed = world.count(
-        ATTEMPT_RAW, f"received_at < from_iso8601_timestamp('{cutoff.isoformat()}')"
+def test_ic17_duplicate_rate(world: World):
+    raw_before = world.count(world.raw(ATTEMPT))
+    emit_attempts(world, "ic17", 200, lsn_base=70_000)
+    world.sink.wait_commit(ATTEMPT, raw_before + 200)
+    emit_attempts(world, "ic17", 200, lsn_base=70_000)  # the same 200 events again
+    world.sink.wait_commit(ATTEMPT, raw_before + 400)
+    materialize_lake(world)
+
+    events, stg = trino.query(
+        f"SELECT (SELECT count(*) FROM {world.events(ATTEMPT)}), "
+        f"(SELECT count(*) FROM {world.core(STG_ATTEMPT)})"
+    )[0]
+    assert world.count(world.events(ATTEMPT), "attempt_id LIKE 'ic17_%'") == 400
+    assert world.count(world.core(STG_ATTEMPT), "attempt_id LIKE 'ic17_%'") == 200
+    assert (events - stg) / events > DUPLICATE_RATE_WARN
+
+    result = materialize(
+        [lake_dbt, *ALL_CHECKS],
+        selection=AssetSelection.checks(*ALL_CHECKS),
+        resources=world.resources,
+        instance=world.instance,
     )
-    assert doomed == 20
-    # Outside the 3 scheduled days: only the raw_unloaded check sees them.
-    assert run_checks(world)[("raw_unloaded", ATTEMPT)] is False
+    assert result.success  # a WARN-severity failure does not fail the run
+    rate = [
+        e
+        for e in result.get_asset_check_evaluations()
+        if e.asset_check_key.name == "duplicate_rate" and e.asset_key.path[-1] == ATTEMPT
+    ]
+    assert len(rate) == 1 and rate[0].passed is False
+    assert rate[0].severity.value == "WARN"
+    assert rate[0].metadata["events_rows"].value == events
+    assert rate[0].metadata["stg_rows"].value == stg
 
-    # dbt last succeeded five days ago: those rows were never loaded -> refuse, delete nothing
-    result = run_expire(world, last_dbt_success=(now - timedelta(days=5)).isoformat())
-    assert not result.success
-    message = failure_text(result)
-    assert "refusing to delete old rows of cdc_payment_attempt_raw" in message, message
-    assert world.count(ATTEMPT_RAW) == raw_before + 20
 
-    # dbt ran recently, but never for the day those rows were received -> still refuse
-    result = run_expire(world, last_dbt_success=now.isoformat())
-    assert not result.success
-    assert "20 row(s) are not in cdc_payment_attempt" in failure_text(result)
-    assert world.count(ATTEMPT_RAW) == raw_before + 20
+# -- IC-20 ----------------------------------------------------------------------------------------
 
-    # Backfill that day; the default (no override) reads the last success from the instance.
-    materialize_day(world, old.date())
-    assert world.count(ATTEMPT, "attempt_id LIKE 'stale_%'") == 20
-    result = run_expire(world)
-    assert result.success, failure_text(result)
-    assert world.count(ATTEMPT_RAW, "after.attempt_id LIKE 'stale_%'") == 0
-    assert world.count(ATTEMPT_RAW) == raw_before
-    assert world.count(ATTEMPT, "attempt_id LIKE 'stale_%'") == 20
+
+def test_ic20_watermark_check_goes_red_before_expiry_breaks_dbt(world: World):
+    materialize_lake(world)  # the watermark is the current raw snapshot
+    assert run_checks(world)[("events_watermark_valid", ATTEMPT)] is True
+
+    raw_before = world.count(world.raw(ATTEMPT))
+    emit_attempts(world, "ic20", 3, lsn_base=80_000)  # a newer raw snapshot
+    world.sink.wait_commit(ATTEMPT, raw_before + 3)
+    expire_raw_snapshots(world, ATTEMPT)  # the watermark snapshot is gone
+
+    results = run_checks(world)
+    assert results[("events_watermark_valid", ATTEMPT)] is False
+    assert results[("events_watermark_valid", INTENT)] is True
+
+    failed = materialize(
+        [lake_dbt], resources=world.resources, instance=world.instance, raise_on_error=False
+    )
+    assert not failed.success
+    assert "full-refresh" in failure_text(failed), failure_text(failed)
+    assert world.count(world.events(ATTEMPT)) == raw_before  # nothing half-loaded
+
+    _dbt_cli(world, "run", "--select", "events", "--full-refresh")
+    materialize_lake(world)
+    assert world.count(world.events(ATTEMPT)) == raw_before + 3
+    assert run_checks(world)[("events_watermark_valid", ATTEMPT)] is True
+
+
+# -- IC-22 ----------------------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def poison() -> Iterator[World]:
+    world = _new_world()
+    try:
+        world.lake.create_namespaces()
+        world.producer.ensure_topics()
+        world.sink.register()
+        yield world
+    finally:
+        _teardown(world)
+
+
+def _relax_compatibility(world: World) -> None:
+    """NONE compatibility for THIS run's two subjects only (never the global rule)."""
+    topic = world.producer.topic("payment_attempt")
+    for subject in (f"{topic}.Value", f"{topic}-value"):
+        response = httpx.put(
+            f"{SETTINGS.registry_url}/apis/ccompat/v7/config/{quote(subject, safe='')}",
+            json={"compatibility": "NONE"},
+            headers={"Content-Type": "application/vnd.schemaregistry.v1+json"},
+            timeout=10,
+        )
+        response.raise_for_status()
+
+
+def _wait_task_state(world: World, wanted: str, timeout_s: float = 150) -> None:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if wanted in world.sink.task_states():
+            return
+        time.sleep(3)
+    raise TimeoutError(f"sink never reached {wanted}: {world.sink.task_states()}")
+
+
+def test_ic22_poison_pill_recovery(poison: World):
+    """A value the sink cannot convert makes its task FAILED; a restart does not help because
+    the record is still the next one. ``replay.sh`` past the bad offset gets the sink going; the
+    bad records stay in Kafka and are the only ones missing from raw."""
+    topic = poison.producer.topic("payment_attempt")
+    emit_attempts(poison, "good", 10, lsn_base=1_000)
+    poison.sink.wait_commit(ATTEMPT, 10)
+
+    # long -> string is rejected by the production rule (FULL_TRANSITIVE): relax it for this run.
+    _relax_compatibility(poison)
+    value = json.loads((AVRO_DIR / "payment_attempt.Value.avsc").read_text())
+    next(f for f in value["fields"] if f["name"] == "amount")["type"] = "string"
+    poison.producer.evolve_value_schema("payment_attempt", value)
+    bad = 5
+    emit_attempts(poison, "bad", bad, lsn_base=2_000, extra=lambda _i: {"amount": "not-a-number"})
+    _wait_task_state(poison, "FAILED")
+    assert poison.count(poison.raw(ATTEMPT)) == 10  # the bad records never reached raw
+
+    end = kafka_admin.end_offsets([topic], SETTINGS.kafka_bootstrap)[(topic, 0)]
+    assert end == 10 + bad
+    skip = subprocess.run(
+        ["bash", str(REPLAY), poison.sink.name, topic, "0", str(end)],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "CONNECT_URL": SETTINGS.connect_url},
+    )
+    assert skip.returncode == 0, skip.stdout + skip.stderr
+    assert poison.sink.task_states() == ["RUNNING"]
+
+    emit_attempts(poison, "after", 5, lsn_base=3_000, extra=lambda _i: {"amount": "12345"})
+    poison.sink.wait_commit(ATTEMPT, 15)
+    assert poison.count(poison.raw(ATTEMPT)) == end + 5 - bad  # missing == the bad records
+
+
+# -- IC-23 ----------------------------------------------------------------------------------------
+
+
+def test_ic23_delete_file_turns_check_red(world: World):
+    """table_changes cannot read a snapshot range that holds delete files, so raw must never get
+    row deletes. Last test of the module: it leaves delete files in this run's raw table."""
+    materialize_lake(world)
+    assert run_checks(world)[("raw_has_no_delete_files", ATTEMPT)] is True
+
+    trino.execute(f"DELETE FROM {world.raw(ATTEMPT)} WHERE after.attempt_id = 'ic17_0'")
+    results = run_checks(world)
+    assert results[("raw_has_no_delete_files", ATTEMPT)] is False
+    assert results[("raw_has_no_delete_files", INTENT)] is True
