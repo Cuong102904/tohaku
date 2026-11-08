@@ -8,14 +8,14 @@ run_coordinator:
 
 concurrency:
   runs:
-    # One run of bronze_dbt_job at a time (tag set on the job, tohaku_lake.assets_dbt):
-    # two overlapping insert-only loads would both append the same rows.
+    # One run of lake_dbt_job at a time (tag set on the job, tohaku_lake.assets_dbt): two
+    # overlapping loads would read the same snapshot range of raw and append it twice.
     tag_concurrency_limits:
-      - key: "tohaku/dbt-bronze"
+      - key: "tohaku/dbt-lake"
         limit: 1
   pools:
-    # Pool dbt_bronze (on the dbt assets) also covers asset backfills launched from the UI,
-    # which do not carry the job tag. No other op uses a pool.
+    # Pool dbt_lake (on the dbt assets) also covers launches from the UI, which do not carry the
+    # job tag. No other op uses a pool.
     default_limit: 1
 
 telemetry:

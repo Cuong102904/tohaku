@@ -1,4 +1,4 @@
-"""The ``lake`` Dagster resource: where the lake is and which namespace a run works on."""
+"""The ``lake`` Dagster resource: where the lake is and which namespaces a run works on."""
 
 from dagster import ConfigurableResource
 
@@ -6,24 +6,29 @@ from .settings import Settings
 
 
 class LakeResource(ConfigurableResource):
-    """Endpoints plus the Iceberg namespace (``bronze`` in production, ``test_<run_id>`` in tests)."""
+    """Endpoints plus the prefix of the ``raw``/``events``/``core`` namespaces (empty in
+    production, ``test_<run_id>_`` in tests)."""
 
     trino_url: str
     kafka_bootstrap: str
     topic_prefix: str
     sink_connector: str
-    schema_name: str = "bronze"
+    schema_prefix: str = ""
 
     @classmethod
-    def from_settings(cls, settings: Settings | None = None, schema_name: str = "bronze"):
+    def from_settings(cls, settings: Settings | None = None, schema_prefix: str = ""):
         settings = settings or Settings.from_env()
         return cls(
             trino_url=settings.trino_url,
             kafka_bootstrap=settings.kafka_bootstrap,
             topic_prefix=settings.topic_prefix,
             sink_connector=settings.sink_connector,
-            schema_name=schema_name,
+            schema_prefix=schema_prefix,
         )
+
+    def namespace(self, layer: str) -> str:
+        """Namespace of a layer (``raw``, ``events``, ``core``) for this prefix."""
+        return f"{self.schema_prefix}{layer}"
 
     def topic(self, table: str) -> str:
         return f"{self.topic_prefix}.public.{table}"

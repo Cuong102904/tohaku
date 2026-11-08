@@ -1,45 +1,38 @@
 """Dagster code location: ``dagster dev -m tohaku_lake.definitions``.
 
-2 assets (dbt bronze models), 5 asset checks (each on both assets), 4 schedules. Schedules
-start STOPPED unless ``TOHAKU_DAGSTER_SCHEDULES=running``: turn them on once the production
-``_raw`` tables exist (a dbt run on a missing source fails).
+1 asset (the dbt ``events`` and ``core`` models), 7 asset checks (each on both source tables),
+2 jobs (``lake_dbt_job``, ``maintenance``) and 2 schedules. Schedules start STOPPED unless
+``TOHAKU_DAGSTER_SCHEDULES=running``: turn them on once the production ``raw`` tables exist (a
+dbt run on a missing source fails).
 """
 
 from dagster import Definitions, ScheduleDefinition
 
 from .assets_dbt import (
     SCHEDULE_STATUS,
-    bronze_dbt,
-    bronze_dbt_job,
-    bronze_dbt_schedule,
     dbt_resource,
+    lake_dbt,
+    lake_dbt_job,
+    lake_dbt_schedule,
 )
 from .checks import ALL_CHECKS
-from .maintenance import expire, optimize_bronze, optimize_raw
+from .maintenance import maintenance
 from .resources import LakeResource
 
+maintenance_schedule = ScheduleDefinition(
+    name="maintenance_schedule",
+    job=maintenance,
+    cron_schedule="0 3 * * *",
+    execution_timezone="UTC",
+    default_status=SCHEDULE_STATUS,
+)
 
-def _maintenance_schedule(job, cron: str) -> ScheduleDefinition:
-    return ScheduleDefinition(
-        name=f"{job.name}_schedule",
-        job=job,
-        cron_schedule=cron,
-        execution_timezone="UTC",
-        default_status=SCHEDULE_STATUS,
-    )
-
-
-SCHEDULES = [
-    bronze_dbt_schedule,
-    _maintenance_schedule(optimize_raw, "0 * * * *"),
-    _maintenance_schedule(optimize_bronze, "0 2 * * *"),
-    _maintenance_schedule(expire, "0 3 * * *"),
-]
+SCHEDULES = [lake_dbt_schedule, maintenance_schedule]
 
 defs = Definitions(
-    assets=[bronze_dbt],
+    assets=[lake_dbt],
     asset_checks=ALL_CHECKS,
-    jobs=[bronze_dbt_job, optimize_raw, optimize_bronze, expire],
+    jobs=[lake_dbt_job, maintenance],
     schedules=SCHEDULES,
     resources={"dbt": dbt_resource(), "lake": LakeResource.from_settings()},
 )
