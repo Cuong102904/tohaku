@@ -261,6 +261,7 @@ Các IC khác giữ nguyên. Test đơn vị: `cdc_flatten` (render SQL cho nhá
 |---|---|
 | Phụ thuộc `table_changes` của Trino, từng đổi tham số (467) và từng trả kết quả thiếu (469) | Ghim Trino 484; chạy lại IC-18..20 khi nâng Trino |
 | Snapshot mốc bị expire | Giữ 7 ngày; `events_watermark_valid`; IC-20 |
+| Mốc là snapshot của dòng nạp mới nhất, nên snapshot "replace" của compaction (không thêm dòng) không đẩy mốc đi; `raw` im lặng hơn 7 ngày mà vẫn có compaction thì mốc bị expire dù không mất dữ liệu | Lỗi to và gỡ được bằng `--full-refresh` (`raw` giữ đủ); `events_watermark_valid` đỏ trước đó. Chưa làm quy tắc đi theo `parent_id` qua snapshot replace (xem §15); IC-09 |
 | Delete file lọt vào `raw` làm `table_changes` hỏng | `raw_has_no_delete_files`; PII xử lý trước `raw` (§7) |
 | Hai run dbt chồng nhau nạp đôi | Tag và pool một run (giữ) |
 | `raw` vĩnh viễn làm dung lượng tăng | Đo S3; zstd, optimize; theo dõi RustFS |
@@ -276,3 +277,29 @@ Xem plan `docs/superpowers/plans/2026-11-07-raw-events-core.md`.
 ## 14. Dựng lại hoàn toàn
 
 Chưa chạy production, dữ liệu trong stack là dữ liệu giả, nên **không có migration**. Triển khai = xóa connector `tohaku-iceberg-cdc`, xóa namespace `bronze` (kèm bảng, purge) trên Lakekeeper, tạo namespace `raw`, `events`, `core`, đăng ký lại connector với bảng đích mới, rồi chạy dbt. Dữ liệu cũ hơn 7 ngày trong Kafka (retention topic) không dựng lại được và không cần, vì chỉ là dữ liệu giả. Runbook ghi ở README module.
+
+## 15. Findings khi xây (2026-11-08)
+
+Kết quả chạy trên stack dùng chung, một partition, một task sink; số liệu dưới là thời gian thật của một lần chạy, không phải benchmark.
+
+| Tập test | Kết quả | Thời gian |
+|---|---|---|
+| Unit (`tests/unit`) | 121 xanh | ~10 giây |
+| `test_sink.py`, `test_fixture_registry.py` (IC-01..03, 05, 13, 15) | 8 xanh | ~7 phút |
+| `test_dbt_events.py` (IC-04, 06, 08, 10, 16, 18, 19, 20, 21 và hai test giữ lại) | 11 xanh | ~9 phút |
+| `test_dagster_lake.py` (IC-09 hai ca, 11, 14, 17, 20, 22, 23) | 8 xanh, 2 bỏ qua (gián đoạn) | ~17 phút |
+| `test_dagster_lake.py -k "ic07 or ic12"` với `TOHAKU_ALLOW_DISRUPTIVE_TESTS=1` | 2 xanh | ~6 phút |
+| `ruff check`, `ruff format --check`, `dbt parse` offline | sạch | |
+
+Điểm lệch so với chữ spec và plan (mỗi điểm đã ghi `Ruling` trong sổ của lần chạy):
+
+1. **Mốc nạp là snapshot của dòng nạp mới nhất, không phải snapshot cuối của lần chạy trước.** Compaction của `raw` ghi snapshot "replace" không thêm dòng vào `events`, nên mốc đứng nguyên. Hệ quả: expire mọi snapshot cũ hơn snapshot hiện tại (ngưỡng 0 giây trong IC-09) làm mất mốc và lần dbt sau lỗi to có hướng dẫn `--full-refresh`. Với ngưỡng 7 ngày điều này chỉ xảy ra khi `raw` không có commit dữ liệu nào hơn 7 ngày mà compaction vẫn chạy. Chưa làm quy tắc đi theo `parent_id` qua các snapshot replace (muốn làm thì sửa spec §4.2); đã ghi vào §12.
+2. **`target_type` trong type map chỉ có tác dụng khi có `cast`.** Cột `cast: null` đọc nguyên giá trị raw, không `CAST`. IC-16 vì vậy đổi cả `target_type` và `cast` để mô phỏng "đặt sai một kiểu".
+3. **`cdc_before_fields` trả chuỗi JSON** đọc bằng `fromjson` thay vì danh sách: macro dbt không trả danh sách được cho caller là Jinja thuần trong test đơn vị.
+4. **IC-18 không dừng sink** (không có helper tạm dừng): sau lần dbt thứ nhất ghi record có `kafka_ts` cách 3 giờ, sink commit nó, lần dbt thứ hai phải nạp. Cùng hiệu ứng với commit muộn.
+5. **IC-09 kiểm hai việc tách nhau:** job `maintenance` bị Trino từ chối khi retention < 7 ngày (không có `SET SESSION`), còn ngữ nghĩa của câu `expire_snapshots` được kiểm bằng câu lệnh trực tiếp với session hạ ngưỡng chỉ trong test.
+6. **`core.stg_<bảng>` đọc danh sách cột của `events` lúc chạy** (`adapter.get_columns_in_relation`) để không lộ cột xếp hạng; `dbt compile` trên stack chưa có `events` vì vậy lỗi. `dbt parse` vẫn chạy offline.
+7. **Nhiều bản copy project dbt dùng chung một `--target-path`** (IC-16, IC-21) làm partial parse dùng lại manifest của bản kia và biên dịch sai type map; test dùng `--no-partial-parse`. Production có một project dir nên không gặp.
+8. **Container Trino bị OOM-kill một lần** (exit 137, giới hạn 2 GB, heap 1,5 GB) giữa một lần chạy `test_dagster_lake.py` lúc stack còn tải từ các lần chạy trước; khởi động lại bằng `docker compose --profile lake start trino`, chạy lại xanh. RustFS lúc đó dùng 508/512 MiB. Chưa đổi giới hạn nào; khi dữ liệu lớn hơn cần xem lại (spike S3).
+9. **Dựng lại stack** (spec §14) đã chạy thật: DELETE connector 204, xoá consumer group `connect-tohaku-iceberg-cdc`, xoá và tạo lại control topic, xoá namespace `bronze` (rỗng) 204, `lakekeeper-init` (ba namespace, 409 vì đã có), `register.sh` 201, `smoke.sh` ok. CLI Kafka trong container cần `-e KAFKA_OPTS=` vì agent JMX của broker giữ cổng 9404. Topic production còn rỗng (chưa có nguồn) nên `raw.<bảng>` chưa tồn tại và bước `dbt build` trên tên production **chưa chạy**; luồng đó được các test tích hợp kiểm trên namespace theo `run_id`.
+10. **Kết quả theo test mới:** IC-18 (commit muộn vẫn vào), IC-19 (không snapshot mới thì thêm 0 dòng, hai lần chạy liền), IC-20 (check đỏ trước, dbt lỗi có `--full-refresh`, khôi phục), IC-21 (cột mới ở `after` chưa có ở `before` không gây `INVALID_COLUMN_REFERENCE`; sau update có `before` thì cột có giá trị), IC-22 (sink FAILED, `replay.sh` qua offset hỏng, `raw` thiếu đúng số bản hỏng), IC-23 (delete file trong `raw` làm check đỏ), IC-17 (`duplicate_rate` cảnh báo, run vẫn thành công) đều xanh.

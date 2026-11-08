@@ -126,7 +126,7 @@ groups:
           summary: 'Connector {{ $labels.connector }} RUNNING nhưng không có event nào trong 2 phút'
           runbook: 'Heartbeat luôn tạo event; nếu counter đứng thì kiểm tra registry (treo?) và Kafka'
 
-  # Lake slice (bronze Iceberg), spec 2026-11-06-bronze-iceberg-ingest section 5.
+  # Lake slice (Iceberg raw/events/core), specs 2026-11-06-bronze-iceberg-ingest (alerts) and 2026-11-07-bronze-raw-redesign.
   - name: tohaku-lake
     rules:
       # From the second connect-status exporter (job connect-status-lake, series renamed in

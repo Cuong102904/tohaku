@@ -1,15 +1,15 @@
 # Điều phối lake (Dagster, dbt, test hỗ trợ)
 
-Module Python duy nhất của lát bronze (decision 007: một `pyproject.toml`, `uv.lock`, `.python-version` cho mỗi runtime). Package `tohaku_lake` chứa cấu hình endpoint, client registry và Trino dùng chung, và code location Dagster điều phối dbt (`pipelines/transform/dbt/`) cùng bảo trì Iceberg. `pipelines/ingestion/iceberg-sink/` không có Python riêng.
+Module Python duy nhất của lát lake (`raw` → `events` → `core`) (decision 007: một `pyproject.toml`, `uv.lock`, `.python-version` cho mỗi runtime). Package `tohaku_lake` chứa cấu hình endpoint, client registry và Trino dùng chung, và code location Dagster điều phối dbt (`pipelines/transform/dbt/`) cùng bảo trì Iceberg. `pipelines/ingestion/iceberg-sink/` không có Python riêng.
 
 ```bash
 uv run --project pipelines/orchestration/dagster pytest pipelines/orchestration/dagster/tests/unit -q        # không cần stack
 uv run --project pipelines/orchestration/dagster pytest pipelines/orchestration/dagster/tests/integration -q # cần stack lake đang chạy
 ```
 
-Marker: `runtime` (cần Kafka và registry), `lake` (cần RustFS, Lakekeeper, Trino). Test unit chạy không cần stack. CI (`.github/workflows/lake.yml`) chạy ruff, test unit và `dbt parse` với profile mẫu (không mở kết nối tới Trino); test tích hợp chạy tay (~12 phút cho `test_dagster_lake.py`, ~7 phút cho `test_sink.py`).
+Marker: `runtime` (cần Kafka và registry), `lake` (cần RustFS, Lakekeeper, Trino). Test unit chạy không cần stack. CI (`.github/workflows/lake.yml`) chạy ruff, test unit và `dbt parse` với profile mẫu (không mở kết nối tới Trino); test tích hợp chạy tay (~12 phút cho `test_dagster_lake.py`, ~9 phút cho `test_dbt_events.py`, ~7 phút cho `test_sink.py`).
 
-**Phụ thuộc:** đọc/ghi qua Trino (profile `lake`), đọc offset Kafka (admin API) và trạng thái sink qua Connect REST. Không ghi vào Kafka hay Connect ở production; test tích hợp thì tạo topic, connector và namespace riêng theo `run_id`. **Đầu vào:** `bronze.cdc_<bảng>_raw` (do sink ghi). **Đầu ra:** `bronze.cdc_<bảng>`, kết quả asset check, bảng đã optimize/expire.
+**Phụ thuộc:** đọc/ghi qua Trino (profile `lake`), đọc offset Kafka (admin API) và trạng thái sink qua Connect REST. Không ghi vào Kafka hay Connect ở production; test tích hợp thì tạo topic, connector và namespace riêng theo `run_id`. **Đầu vào:** `raw.<bảng>` (do sink ghi). **Đầu ra:** `events.<bảng>`, `core.stg_<bảng>`, kết quả asset check, bảng đã optimize/expire.
 
 ## Dagster
 
@@ -28,40 +28,38 @@ Trên host (không cần container): `uv run --project pipelines/orchestration/d
 
 Cổng mặc định là 13001 vì Grafana (profile `monitoring`) giữ 13000.
 
-### Asset và partition
+### Asset
 
-- `bronze/cdc_payment_intent`, `bronze/cdc_payment_attempt`: hai model dbt (`@dbt_assets` từ manifest, `dbt build`, nên test dbt cũng chạy và làm run thất bại nếu đỏ). Source `_raw` hiện như asset ngoài (`bronze/cdc_<bảng>_raw`), không materialize được.
-- Partition theo **ngày của `received_at`** (UTC), `DailyPartitionsDefinition(start_date="2026-01-01", end_offset=1)`; `end_offset=1` để ngày hôm nay (chưa hết) cũng là một partition. Một run partition truyền `--vars '{schema, received_window_start: <ngày> 00:00 UTC, received_window_end: <ngày+1> 00:00 UTC}'`. Backfill một ngày là chạy lại insert-only cho đúng các dòng nhận trong ngày đó, idempotent. Chạy nhiều ngày một lúc là một lệnh dbt (`BackfillPolicy.single_run`).
-- Resource `lake` (`LakeResource`): endpoint Trino/Kafka, prefix topic, tên connector sink, và `schema_name` (namespace Iceberg: `bronze` ở production, `test_<run_id>` trong test).
+- Một asset `lake_dbt` (không partition, `@dbt_assets` từ manifest, `select="events core"`, `dbt build`, nên test dbt cũng chạy và làm run thất bại nếu đỏ). Khóa asset: `events/<bảng>` và `core/stg_<bảng>`; source `raw/<bảng>` hiện như asset ngoài, không materialize được.
+- Không có partition theo ngày: `events` nạp theo snapshot Iceberg của `raw` (watermark nằm trong `events`, xem `pipelines/transform/dbt/README.md`), nên mỗi run chỉ đọc phần `raw` mới commit và không cần cửa sổ ngày. Dựng lại toàn bộ là `dbt run --select events --full-refresh` (không có nút trong Dagster: hiếm khi cần, và là thao tác có chủ ý).
+- Resource `lake` (`LakeResource`): endpoint Trino/Kafka, prefix topic, tên connector sink, và `schema_prefix` (rỗng ở production; `test_<run_id>_` trong test). `lake.namespace("raw" | "events" | "core")` ghép tiền tố với tên lớp.
 
 ### Lịch (giờ UTC)
 
 | Lịch | Cron | Job | Việc |
 |---|---|---|---|
-| `bronze_dbt_schedule` | `*/10 * * * *` | `bronze_dbt_job` | mỗi tick một run gộp ba partition **hôm nay, hôm qua và hôm kia** (bằng 3 ngày retention của `_raw`; insert-only nên ngày đã nạp rẻ); bỏ qua tick (`SkipReason`) khi một run của job còn `QUEUED`/`STARTING`/`STARTED`/`CANCELING` |
-| `optimize_raw_schedule` | `0 * * * *` | `optimize_raw` | `ALTER TABLE ... EXECUTE optimize WHERE received_at < TIMESTAMP '<hôm nay> 00:00:00 UTC'` trên hai bảng `_raw`, không đụng partition sink đang ghi |
-| `optimize_bronze_schedule` | `0 2 * * *` | `optimize_bronze` | optimize `cdc_<bảng>` với `source_ts_ms < TIMESTAMP '<hôm nay> 00:00:00'` |
-| `expire_schedule` | `0 3 * * *` | `expire` | `expire_snapshots` rồi `remove_orphan_files` cho cả bốn bảng (`_raw` 3 ngày, `cdc_` 7 ngày), sau đó xoá dòng `_raw` nhận trước nửa đêm UTC của 3 ngày trước, có chốt chặn (dưới) |
+| `lake_dbt_schedule` | `*/10 * * * *` | `lake_dbt_job` | một run `dbt build`; bỏ qua tick (`SkipReason`) khi một run của job còn `QUEUED`/`STARTING`/`STARTED`/`CANCELING` |
+| `maintenance_schedule` | `0 3 * * *` | `maintenance` | một op: `optimize` partition **trước hôm nay** của `raw` (`kafka_ts < TIMESTAMP '<hôm nay> 00:00:00 UTC'`) và `events` (`source_ts < TIMESTAMP '<hôm nay> 00:00:00'`), rồi `expire_snapshots` và `remove_orphan_files` với ngưỡng 7 ngày. **Không bao giờ xoá dòng của `raw`.** |
 
-Các lịch mặc định **STOPPED**; bật trong UI, hoặc đặt `TOHAKU_DAGSTER_SCHEDULES=running`. Lý do: bảng `bronze.cdc_<bảng>_raw` chỉ có sau khi sink nhận event đầu tiên, và dbt build lỗi khi source chưa có. Job bảo trì bỏ qua bảng chưa tồn tại.
+Các lịch mặc định **STOPPED**; bật trong UI, hoặc đặt `TOHAKU_DAGSTER_SCHEDULES=running`. Lý do: bảng `raw.<bảng>` chỉ có sau khi sink nhận event đầu tiên, và dbt build lỗi khi source chưa có. Job bảo trì bỏ qua bảng chưa tồn tại.
 
-**Phạm vi nạp tự động: 3 ngày.** Dòng có `received_at` (timestamp record Kafka) thuộc hôm nay, hôm qua hoặc hôm kia (UTC) được lịch nạp, kể cả khi sink commit muộn (sink dừng qua cuối tuần, nạp lại offset gần). Dòng cũ hơn (sink dừng lâu hơn, nạp lại từ Kafka xa hơn, một ngày từng chạy lỗi) **không** được lịch nạp: phải backfill partition của ngày đó bằng tay (UI: asset -> Materialize -> chọn partition) trước khi job `expire` xoá chúng khỏi `_raw`; nếu đã bị xoá thì theo runbook nạp lại từ Kafka. Tín hiệu là check `raw_unloaded` (dưới): đỏ khi còn dòng `_raw` nhận hơn 1 giờ trước mà chưa có trong `cdc_`, kèm số dòng và `received_at` cũ nhất. Job `expire` cũng từ chối xoá các dòng đó (chốt chặn dưới), nên không mất dữ liệu, chỉ là `_raw` không được dọn cho tới khi backfill.
+**Ngưỡng 7 ngày không có đường tắt.** Đó cũng là mức tối thiểu của catalog Trino 484, nên job không cần `SET SESSION`; một retention ngắn hơn bị Trino từ chối (IC-09 kiểm). Hệ quả: nếu dbt không chạy thành công hơn 7 ngày thì snapshot mốc của `events` bị expire và lần chạy sau lỗi có hướng dẫn `dbt run --full-refresh`; check `events_watermark_valid` đỏ từ trước đó.
 
-**Chạy đồng thời.** Hai lần nạp insert-only chồng nhau trên cùng bảng sẽ cùng qua kiểm tra `NOT EXISTS` và cùng append, sinh dòng trùng trong `cdc_`. Ba lớp chặn: (1) lịch bỏ qua tick khi run trước chưa xong; (2) mọi run của `bronze_dbt_job` mang tag `tohaku/dbt-bronze`, `dagster.yaml` giới hạn tag đó còn 1 run (run coordinator có hàng đợi), nên run tay hay backfill của job xếp hàng thay vì chạy song song; (3) asset dbt nằm trong pool `dbt_bronze` (giới hạn 1, `concurrency.pools.default_limit`), bao cả backfill khởi từ trang asset (không mang tag của job). Giữa các thành phần khác: sink chỉ append vào `_raw`, dbt chỉ append vào `cdc_`, `optimize` là rewrite. Iceberg cho append và rewrite commit song song (rewrite chỉ xung đột khi file nó viết lại bị xoá), commit thua thì thử lại trên metadata mới. `optimize_raw` không đụng partition hôm nay nơi sink đang ghi. `DELETE` của `expire` là thao tác row-level trên partition cũ; nếu đụng commit khác thì Trino/Iceberg thử lại hoặc job đỏ, chạy lại an toàn. `remove_orphan_files` chỉ xoá file cũ hơn retention (3 hoặc 7 ngày), nên không xoá file sink hay dbt đang viết dở.
-
-**Chốt chặn xoá `_raw`** (`check_raw_retention`): job `expire` từ chối xoá (raise `RawRetentionBlocked`, run đỏ, không xoá dòng nào của bảng đó) khi (1) chưa từng có lần materialize thành công của cả hai asset dbt, hoặc lần gần nhất không muộn hơn `received_at` lớn nhất trong phần sẽ xoá (đọc từ Dagster instance; config `last_dbt_success` chỉ để test hoặc ghi đè có chủ ý), hoặc (2) còn dòng sẽ xoá mà `(pk, source_lsn)` chưa có trong `cdc_<bảng>` (anti-join). Điều (2) cần vì asset được partition: một lần chạy thành công của hôm nay không chứng minh ngày bị xoá đã từng được nạp. Cách gỡ: backfill partition của các ngày đó rồi chạy lại `expire`. Ngoài ra chính câu `DELETE` chỉ xoá dòng mà `(pk, source_lsn)` đã có trong `cdc_<bảng>` (`(...) IN (SELECT pk..., source_lsn FROM cdc_<bảng>)`), nên một commit của sink chen vào giữa lúc kiểm tra và lúc xoá cũng không làm mất dòng chưa nạp.
+**Chạy đồng thời.** Hai lần nạp chồng nhau sẽ cùng đọc một khoảng snapshot của `raw` và cùng append, sinh dòng trùng trong `events` (stg_ vẫn gộp được, nhưng không nên). Ba lớp chặn: (1) lịch bỏ qua tick khi run trước chưa xong; (2) mọi run của `lake_dbt_job` mang tag `tohaku/dbt-lake`, `dagster.yaml` giới hạn tag đó còn 1 run (run coordinator có hàng đợi); (3) asset dbt nằm trong pool `dbt_lake` (giới hạn 1, `concurrency.pools.default_limit`), bao cả lần khởi từ trang asset (không mang tag của job). Giữa các thành phần khác: sink chỉ append vào `raw`, dbt chỉ append vào `events`, `optimize` là rewrite. Iceberg cho append và rewrite commit song song (rewrite chỉ xung đột khi file nó viết lại bị xoá), commit thua thì thử lại trên metadata mới. `optimize` không đụng partition hôm nay nơi sink đang ghi. `remove_orphan_files` chỉ xoá file cũ hơn 7 ngày nên không xoá file sink hay dbt đang viết dở. Compaction của `raw` tạo snapshot "replace": lần nạp kế tiếp đọc qua nó và không thêm dòng (IC-09).
 
 ### Asset check
 
-Năm check, mỗi check gắn vào cả hai asset (UI: 5 check, 10 kết quả):
+Bảy check, mỗi check gắn vào cả hai bảng (UI: 7 check, 14 kết quả). `no_duplicate_key` gắn vào `core/stg_<bảng>`, các check còn lại gắn vào `events/<bảng>`.
 
 | Check | Đạt khi |
 |---|---|
-| `no_duplicate_key` | `count(*) = count(distinct (pk, merchant_id, source_lsn))` trên `cdc_<bảng>` |
-| `delete_has_payload` | không có dòng `is_deleted` mà cột khoá null |
-| `raw_to_bronze_lag` | `max(received_at)` của `_raw` trừ của `cdc_<bảng>` < 20 phút |
-| `raw_unloaded` | không có dòng `_raw` nào nhận (`received_at`) hơn 1 giờ trước mà `(pk, source_lsn)` chưa có trong `cdc_<bảng>` (anti-join, mọi ngày còn trong `_raw`, không chỉ 3 ngày của lịch). Đỏ thì mô tả ghi số dòng và `received_at` cũ nhất: backfill partition các ngày đó |
-| `sink_lag` | (0) topic tồn tại khi bảng `_raw` đã có (topic bị xoá thì đỏ, không coi là "không lag"); (1) lag của consumer group `connect-<connector>` (admin API, `read_committed`) ≤ 1.000 message mỗi partition; (2) chỉ khi group còn lag (> 0): offset mới nhất sink đã ghi ≥ end offset − 1 − 1.000 (so offset, không đếm, vì marker transaction để lại khoảng trống). "Offset đã ghi" là max của `_raw._kafka.offset` (3 ngày) và `cdc_<bảng>.kafka_offset` (vĩnh viễn; chỉ dùng khi topic có 1 partition, vì `cdc_` không có cột partition), nên bảng nhàn rỗi mà retention đã làm rỗng `_raw` không bị báo đỏ oan |
+| `no_duplicate_key` | `count(*) = count(distinct (pk, merchant_id, source_lsn))` trên `core.stg_<bảng>` |
+| `delete_has_payload` | không có dòng `is_deleted` của `events` mà cột khoá null |
+| `raw_to_events_lag` | `max(committed_at)` của `raw."<bảng>$snapshots"` trừ `max(raw_committed_at)` của `events` < 20 phút |
+| `events_watermark_valid` | snapshot mốc của `events` (`raw_snapshot_id` của dòng có `raw_committed_at` lớn nhất) còn trong `raw."<bảng>$snapshots"`. Đỏ: lần dbt sau sẽ lỗi, chạy `dbt run --full-refresh` |
+| `raw_has_no_delete_files` | `raw."<bảng>$files"` không có file `content <> 0`: `table_changes` không đọc được snapshot có delete file, và `raw` không bao giờ bị `DELETE` |
+| `duplicate_rate` | tỉ lệ dòng `events` mà `core.stg_` gộp lại ≤ 1%. **Chỉ cảnh báo** (`AssetCheckSeverity.WARN`): replay tạo bản trùng là bình thường, trùng đều đặn thì không |
+| `sink_lag` | (0) topic tồn tại khi bảng `raw` đã có (topic bị xoá thì đỏ, không coi là "không lag"); (1) lag của consumer group `connect-<connector>` (admin API, `read_committed`) ≤ 1.000 message mỗi partition; (2) chỉ khi group còn lag (> 0): offset mới nhất sink đã ghi ≥ end offset − 1 − 1.000 (so offset, không đếm, vì marker transaction để lại khoảng trống). "Offset đã ghi" là max của `raw._kafka.offset` và `events.kafka_offset` (chỉ dùng khi topic có 1 partition, vì `events` không có cột partition) |
 
 Bảng chưa tồn tại thì check đạt kèm ghi chú.
 
@@ -69,13 +67,13 @@ Prometheus không scrape Dagster. `sink_lag` là chỗ duy nhất đo lag theo o
 
 ### Runbook: nạp lại từ Kafka
 
-Backfill từ `_raw` được tối đa 3 ngày (retention `_raw`). Xa hơn, tới 7 ngày retention Kafka:
+`raw` giữ mọi event, nên dựng lại `events` không cần Kafka (`dbt run --select events --full-refresh`). Nạp lại từ Kafka chỉ để đưa lại những record **chưa vào `raw`** (sink FAILED vì bản ghi hỏng, mất topic), trong 7 ngày retention Kafka:
 
 ```bash
 bash pipelines/ingestion/iceberg-sink/scripts/replay.sh tohaku-iceberg-cdc tohaku.oltp.public.payment_attempt 0 <offset>
 ```
 
-Script dừng connector (`PUT /connectors/<c>/stop`), chờ `STOPPED`, `PATCH /connectors/<c>/offsets` về offset cần, `PUT /resume`, chờ `RUNNING` (KIP-875, Kafka Connect 4.1). `_raw` nhận lại các record; record giữ timestamp Kafka nên `received_at` giữ ngày cũ: backfill các partition ngày đó trong Dagster, insert-only chặn trùng nên `cdc_` không đổi số dòng (IC-14). Tìm offset theo thời điểm: `kafka-get-offsets.sh --time <ms>` trong container `kafka`.
+Script dừng connector (`PUT /connectors/<c>/stop`), chờ `STOPPED`, `PATCH /connectors/<c>/offsets` về offset cần, `PUT /resume`, chờ `RUNNING` (KIP-875, Kafka Connect 4.1). `raw` nhận lại các record, lần nạp kế tiếp đưa chúng vào `events` (bản trùng nằm lại ở `events`, `core.stg_` gộp lại; IC-14). Đặt offset **qua** bản ghi hỏng thì bỏ qua nó (IC-22); bản ghi hỏng vẫn nằm trong Kafka. Tìm offset theo thời điểm: `kafka-get-offsets.sh --time <ms>` trong container `kafka`.
 
 ### Test tích hợp (`tests/integration/test_dagster_lake.py`, ~12 phút)
 
@@ -87,14 +85,13 @@ Script dừng connector (`PUT /connectors/<c>/stop`), chờ `STOPPED`, `PATCH /c
 >
 > Sau SIGKILL, worker được bật lại bằng `docker compose ... start connect` (không `up`), nên container không bị tạo lại từ bộ file compose khác (ví dụ thiếu overlay nối network nguồn).
 
-Chạy asset, check và job ngay trong tiến trình (`materialize`, `execute_in_process`), resource trỏ `127.0.0.1` và namespace `test_<run_id>`; không cần container dagster. IC-07 (SIGKILL worker Connect giữa batch 1.000 event, `_raw` = 1.000 offset khác nhau, `cdc_` = 1.000), IC-11 (tự ghi dòng riêng; 10 kết quả check đạt; chèn tay một dòng trùng thì `no_duplicate_key` đỏ; xoá và chạy lại partition thì xanh lại), `test_late_commit_not_dropped` (dòng nhận 2 ngày trước, commit bây giờ: `raw_unloaded` đỏ, run của lịch nạp nó, check xanh lại), IC-09 (3 commit, optimize còn 1 file, expire còn 1 snapshot, số dòng không đổi; ca multipart), IC-12 (restart Lakekeeper), IC-14 (`replay.sh` về offset 0), `test_raw_retention_blocked_when_dbt_stale`. `TOHAKU_EVIDENCE_DIR` giữ transcript replay và danh sách file của ca multipart.
+Chạy asset, check và job ngay trong tiến trình (`materialize`, `execute_in_process`), resource trỏ `127.0.0.1` và ba namespace `test_<run_id>_raw|_events|_core`; không cần container dagster. IC-07 (SIGKILL worker Connect giữa batch 1.000 event, `raw` = 1.000 offset khác nhau, `events` = 1.000), IC-11 (tự ghi dòng riêng; 14 kết quả check đạt; thay view `stg_` bằng bảng có dòng trùng thì `no_duplicate_key` đỏ; chạy lại dbt thì xanh), IC-09 (3 commit, `maintenance` còn 1 file mỗi bảng, số dòng không đổi, retention ngắn hơn 7 ngày bị từ chối, expire còn 1 snapshot; ca multipart), IC-12 (restart Lakekeeper), IC-14 (`replay.sh` về offset 0: `events` thêm bản trùng, `stg_` không đổi), IC-17 (200 event phát hai lần: `duplicate_rate` cảnh báo nhưng run vẫn thành công), IC-20 (expire snapshot mốc: check đỏ trước, dbt lỗi có hướng dẫn, `--full-refresh` khôi phục), IC-22 (sink FAILED vì giá trị không ép được kiểu, `replay.sh` qua offset hỏng, số bản ghi thiếu bằng số bản ghi hỏng), IC-23 (`DELETE` một dòng của `raw`: `raw_has_no_delete_files` đỏ). `TOHAKU_EVIDENCE_DIR` giữ transcript replay và danh sách file của ca multipart.
 
 ### Phát hiện khi dựng
 
-- **Trino 484, `optimize WHERE`**: chỉ nhận vị từ mà partition thực thi trọn. Trên `day(received_at)` phải là `received_at < TIMESTAMP '<ngày> 00:00:00 UTC'`; `received_at < DATE '<ngày>'` hay một mốc giữa ngày đều lỗi `Unexpected FilterNode found in plan`.
-- **Trino 484, anti-join**: `NOT EXISTS` tương quan trên biểu thức `CASE` lỗi `Given correlated subquery is not supported`; chốt chặn retention dùng `LEFT JOIN ... WHERE c.source_lsn IS NULL`.
-- `expire_snapshots`/`remove_orphan_files` với ngưỡng dưới mức tối thiểu của catalog cần `SET SESSION iceberg.expire_snapshots_min_retention`/`remove_orphan_files_min_retention` trên **cùng kết nối** (`trino.execute_all`).
-- `received_at` là timestamp record Kafka (xem README `iceberg-sink`), nên watermark/partition của dbt theo ngày ghi vào Kafka. Một record tới sink trễ hơn `max(received_at) - 1 h` vẫn vào `cdc_` vì run của lịch dùng cửa sổ 3 ngày gần nhất, không dùng watermark mặc định; cũ hơn thì cần backfill (check `raw_unloaded` báo).
+- **Trino 484, `optimize WHERE`**: chỉ nhận vị từ mà partition thực thi trọn. Trên `day(kafka_ts)` phải là `kafka_ts < TIMESTAMP '<ngày> 00:00:00 UTC'`; `kafka_ts < DATE '<ngày>'` hay một mốc giữa ngày đều lỗi `Unexpected FilterNode found in plan`.
+- `expire_snapshots`/`remove_orphan_files` với ngưỡng dưới mức tối thiểu của catalog (7 ngày) cần `SET SESSION iceberg.expire_snapshots_min_retention`; job `maintenance` cố ý không dùng, chỉ test (`expire_raw_snapshots`) hạ mức đó trên kết nối riêng.
+- `kafka_ts` là timestamp record Kafka (xem README `iceberg-sink`), không phải lúc commit. Vì watermark của `events` là snapshot Iceberg chứ không phải `kafka_ts`, record commit muộn vẫn vào ở lần nạp sau (IC-18).
 - Giờ: session Trino theo múi giờ máy khách (ở đây `Asia/Ho_Chi_Minh`); mọi mốc trong code là UTC tường minh.
 
 ## Phiên bản ghim (lấy lúc dựng, 2026-11-06)
@@ -122,14 +119,14 @@ Chạy asset, check và job ngay trong tiến trình (`materialize`, `execute_in
 | `TOHAKU_SINK_CONNECTOR` | `tohaku-iceberg-cdc` (group của `sink_lag`: `connect-<tên>`) |
 | `TOHAKU_TRINO_HOST`, `TOHAKU_TRINO_PORT` | `127.0.0.1`, `18080` (profile dbt) |
 | `TOHAKU_DBT_PROJECT_DIR` | `pipelines/transform/dbt` của checkout (container: `/opt/tohaku/dbt`) |
-| `TOHAKU_DAGSTER_SCHEDULES` | `stopped` (`running` để bật sẵn bốn lịch) |
+| `TOHAKU_DAGSTER_SCHEDULES` | `stopped` (`running` để bật sẵn hai lịch) |
 
 ## Test hỗ trợ (`tests/support/`)
 
-Cô lập theo `run_id` (`^[a-z0-9]{6,16}$`, `new_run_id()` / `require_run_id()`): topic `tohaku.oltp.<run_id>.public.<bảng>`, namespace Iceberg `test_<run_id>`, prefix S3 `test/<run_id>/`.
+Cô lập theo `run_id` (`^[a-z0-9]{6,16}$`, `new_run_id()` / `require_run_id()`): topic `tohaku.oltp.<run_id>.public.<bảng>`, ba namespace Iceberg `test_<run_id>_raw|_events|_core`, prefix S3 `test/<run_id>/`.
 
-- `DebeziumFixtureProducer` ghi event đúng hình dạng envelope Debezium (Avro, wire format `0x00` + contentId 4 byte) từ các `.avsc` fixture. Đăng ký schema dưới subject mang `run_id` rồi mới ghi. `emit_in_aborted_transaction` dùng producer transactional (`transactional.id=fixture-<run_id>`) rồi abort, cho IC-15. Broker không tự tạo topic nên producer tự tạo topic của run (`ensure_topics`) và có `delete_topics` để dọn.
-- `LakeFixture` tạo và xoá namespace qua Lakekeeper REST; `drop_namespace` xoá từng bảng (purge) trước khi xoá namespace.
+- `DebeziumFixtureProducer` ghi event đúng hình dạng envelope Debezium (Avro, wire format `0x00` + contentId 4 byte) từ các `.avsc` fixture. Đăng ký schema dưới subject mang `run_id` rồi mới ghi; `evolve_value_schema` đăng ký thêm một phiên bản schema (cho IC-21, IC-22). `emit_in_aborted_transaction` dùng producer transactional (`transactional.id=fixture-<run_id>`) rồi abort, cho IC-15. Broker không tự tạo topic nên producer tự tạo topic của run (`ensure_topics`) và có `delete_topics` để dọn.
+- `LakeFixture` tạo và xoá ba namespace qua Lakekeeper REST (`create_namespaces`, `drop_namespaces`); xoá từng bảng (purge) và view trước khi xoá namespace. `prefix`, `namespaces`, `raw_namespace` cho tên của run.
 - Code Avro tham khảo `pipelines/ingestion/debezium/src/tohaku_cdc/avro.py` bằng cách viết lại phần cần, không import chéo module (007 mục 8).
 
 Fixture `.avsc` lấy từ registry do Debezium thật đăng ký: xem `tests/fixtures/avro/README.md` (nguồn, ngày export, cách tạo lại).
