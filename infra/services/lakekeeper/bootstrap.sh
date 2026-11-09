@@ -42,6 +42,10 @@ case $info in
   *) post "$LK/management/v1/bootstrap" '{"accept-terms-of-use": true}' "server bootstrap" ;;
 esac
 
+# Table paths are readable: s3://tohaku-lake/warehouse/<namespace>/<table>/ (data/ + metadata/), with no uuid
+# (storage-layout full-hierarchy, Lakekeeper >= 0.13). The layout applies only to namespaces and tables created
+# after it is set, so changing it on an existing warehouse needs the rebuild runbook. Without a uuid in the path,
+# a table renamed or recreated with soft delete on would collide with its old path; the warehouse uses hard delete.
 # A repeat create is rejected with 400 (storage profile overlap), so check for the warehouse first.
 warehouses=$(curl -sSf "$LK/management/v1/warehouse")
 case $warehouses in
@@ -51,7 +55,8 @@ case $warehouses in
   \"storage-profile\": {
     \"type\": \"s3\", \"bucket\": \"$BUCKET\", \"key-prefix\": \"warehouse\",
     \"endpoint\": \"http://rustfs:9000\", \"region\": \"us-east-1\",
-    \"path-style-access\": true, \"flavor\": \"s3-compat\", \"sts-enabled\": false
+    \"path-style-access\": true, \"flavor\": \"s3-compat\", \"sts-enabled\": false,
+    \"storage-layout\": {\"type\": \"full-hierarchy\", \"namespace\": \"{name}\", \"tabular\": \"{name}\"}
   },
   \"storage-credential\": {
     \"type\": \"s3\", \"credential-type\": \"access-key\",

@@ -97,7 +97,8 @@ docker compose exec -T -e KAFKA_OPTS= kafka /opt/kafka/bin/kafka-consumer-groups
 docker compose exec -T -e KAFKA_OPTS= kafka /opt/kafka/bin/kafka-topics.sh \
   --bootstrap-server kafka:9092 --delete --topic tohaku-iceberg-control
 
-# 2. xoá namespace bronze cũ qua Lakekeeper REST: purge từng bảng, rồi namespace
+# 2. xoá namespace cũ qua Lakekeeper REST (đổi layout đường dẫn thì xoá cả raw/events/core và warehouse `tohaku`:
+#    DELETE $LK/management/v1/warehouse/$P, sau đó dọn prefix warehouse/ trong bucket nếu còn file mồ côi): purge từng bảng, rồi namespace
 LK=http://127.0.0.1:18181
 P=$(curl -s "$LK/catalog/v1/config?warehouse=tohaku" | python3 -c 'import json,sys;print(json.load(sys.stdin)["defaults"]["prefix"])')
 curl -s "$LK/catalog/v1/$P/namespaces/bronze/tables"                          # liệt kê bảng

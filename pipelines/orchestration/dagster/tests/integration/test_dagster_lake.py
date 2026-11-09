@@ -324,6 +324,27 @@ def test_ic07_restart_no_loss(world: World):
 # -- IC-11 ----------------------------------------------------------------------------------------
 
 
+def execute_when_location_free(sql: str, timeout_s: float = 60.0) -> None:
+    """Run DDL that creates a table at a path a just-dropped object used.
+
+    Table paths carry no uuid (<namespace>/<table>/), and Lakekeeper deletes the files of a dropped
+    table or view from a background queue. Until that finishes it rejects a create at the same path
+    with "tabular locations have to be empty"; retry until the queue has caught up.
+    """
+    deadline = time.monotonic() + timeout_s
+    while True:
+        try:
+            trino.execute(sql)
+            return
+        except Exception as exc:  # noqa: BLE001 - the Trino client wraps the catalog error
+            message = str(exc)
+            if "have to be empty" not in message and "Failed to create transaction" not in message:
+                raise
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(2)
+
+
 def test_ic11_checks(world: World):
     # Own rows, so the test does not depend on IC-07 (skipped without disruptive tests).
     raw_before = _raw_count_or_zero(world, ATTEMPT)
@@ -342,7 +363,7 @@ def test_ic11_checks(world: World):
     stg = world.core(STG_ATTEMPT)
     events = world.events(ATTEMPT)
     trino.execute(f"DROP VIEW {stg}")
-    trino.execute(
+    execute_when_location_free(
         f"CREATE TABLE {stg} AS SELECT * FROM {events} "
         f"UNION ALL SELECT * FROM {events} WHERE attempt_id = 'ic11_0'"
     )

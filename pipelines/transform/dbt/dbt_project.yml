@@ -25,6 +25,10 @@ models:
       # raw, which keeps every event forever, so it is safe. A column added at the source is
       # added here; older rows read NULL. Removed or retyped columns are never dropped.
       +on_schema_change: append_new_columns
+      # --full-refresh replaces the table in place (CREATE OR REPLACE TABLE). The default (rename) builds
+      # <name>__dbt_tmp and renames it, and Lakekeeper never moves a table's path on rename, so the
+      # table would live under events/<name>__dbt_tmp/ for good.
+      +on_table_exists: replace
     core:
       +schema: core
       # The first step of core is a view: nothing is stored twice. Whether it should become a

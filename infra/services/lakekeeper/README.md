@@ -10,6 +10,7 @@ Profile `lake`, image `quay.io/lakekeeper/catalog:v0.14.2` (digest ghim trong `d
 | Cổng host (chỉ `127.0.0.1`) | `TOHAKU_LAKEKEEPER_PORT` = 18181 |
 | Warehouse | `tohaku` (bucket `tohaku-lake`, key-prefix `warehouse`) |
 | Namespace | `raw`, `events`, `core` (luôn được tạo) |
+| Đường dẫn bảng | `s3://tohaku-lake/warehouse/<namespace>/<bảng>/` với `data/` và `metadata/` bên trong, không có uuid (`storage-layout: full-hierarchy`, `{name}`/`{name}`) |
 | Volume | `lakekeeper-db-data` |
 
 Credential vending không dùng: warehouse giữ key S3 tĩnh (`access-key`, `flavor=s3-compat`,
@@ -43,7 +44,11 @@ Mất `LAKEKEEPER__PG_ENCRYPTION_KEY` thì credential đã lưu trong warehouse 
 
 `lakekeeper-init` (one-shot) chạy `bootstrap.sh` sau khi `lakekeeper` healthy: bootstrap server, tạo warehouse
 `tohaku`, tạo ba namespace `raw`, `events`, `core`. Script idempotent (kiểm tra `bootstrapped` và tên warehouse trước khi tạo,
-409 ở namespace coi là đã có). Chạy lại hoặc thêm namespace (ví dụ cho test):
+409 ở namespace coi là đã có).
+
+**Đường dẫn bảng.** Mỗi bảng có một thư mục cố định, tạo một lần khi bảng được tạo; các lần ghi sau chỉ thêm file Parquet vào `data/` và file snapshot vào `metadata/`, như `_delta_log` của Delta. Layout chỉ áp dụng cho namespace và bảng tạo **sau** khi đặt, và vị trí namespace bị đóng băng lúc tạo, nên đổi layout cho warehouse đã có phải dựng lại (xem runbook trong `pipelines/ingestion/iceberg-sink/README.md`). Không có uuid trong đường dẫn nên: dùng xóa cứng (`delete-profile: hard`, đã đặt sẵn); nếu sau này bật xóa mềm thì tạo lại bảng cùng tên sẽ bị Lakekeeper từ chối vì đường dẫn còn bị giữ; đổi tên bảng hoặc namespace bị từ chối. **Xóa rồi tạo lại cùng tên:** Lakekeeper dọn file của bảng/view đã drop từ một hàng đợi nền (vài giây). Trong lúc đó tạo lại đối tượng cùng tên bị từ chối với `Unexpected files in location, tabular locations have to be empty`. Quy trình thường ngày không gặp (dbt thay view bằng `CREATE OR REPLACE`, `events` dùng `on_table_exists: replace` nên `--full-refresh` thay tại chỗ, không drop). Khi dựng lại thủ công thì chờ vài giây sau lệnh drop, hoặc thử lại; test `execute_when_location_free` làm đúng việc đó. Không dùng cấu hình `rename` mặc định của dbt-trino cho `events`: nó tạo `<bảng>__dbt_tmp` rồi đổi tên, và Lakekeeper không đổi đường dẫn khi đổi tên nên bảng sẽ nằm vĩnh viễn trong thư mục `__dbt_tmp`.
+
+Trino phải đặt `iceberg.unique-table-location=false` (đã có trong `infra/services/trino/catalog/iceberg.properties`), nếu không nó thêm hậu tố ngẫu nhiên vào thư mục bảng. Chạy lại hoặc thêm namespace (ví dụ cho test):
 
 ```bash
 docker compose --profile lake run --rm lakekeeper-init
