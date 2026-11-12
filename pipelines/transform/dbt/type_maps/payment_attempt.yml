@@ -6,6 +6,9 @@ sources:
   tables:
   - name: payment_attempt
     meta:
+      primary_key:
+      - attempt_id
+      - merchant_id
       type_map:
       - name: payment_id
         raw_type: string

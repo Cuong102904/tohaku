@@ -13,6 +13,23 @@
   {{- exceptions.raise_compiler_error('no type map for source ' ~ source_name ~ '.' ~ table_name) -}}
 {%- endmacro %}
 
+{#- Primary key columns of a source table, from its type map (meta.primary_key, declared once in
+    type_maps/column_handling.yml). The Dagster code reads the same meta (tohaku_lake.sources). -#}
+{% macro cdc_primary_key(source_name, table_name) -%}
+  {%- if not execute -%}
+    {{- return([]) -}}
+  {%- endif -%}
+  {%- for node in graph.sources.values() -%}
+    {%- if node.source_name == source_name and node.name == table_name -%}
+      {%- if not node.meta.primary_key -%}
+        {{- exceptions.raise_compiler_error('no primary_key for source ' ~ source_name ~ '.' ~ table_name) -}}
+      {%- endif -%}
+      {{- return(node.meta.primary_key) -}}
+    {%- endif -%}
+  {%- endfor -%}
+  {{- exceptions.raise_compiler_error('no type map for source ' ~ source_name ~ '.' ~ table_name) -}}
+{%- endmacro %}
+
 {#- Field names of the `before` struct of a raw table, as a JSON list (read it with `fromjson`;
     a macro cannot hand a list to a plain-Jinja caller). The sink adds a field to `before` only
     once an event with a non-null `before` carries it, while `after` gets it at once, so the

@@ -9,7 +9,6 @@ struct is never compared: the sink adds a field to it only once an event with a 
 ``before`` carries it, so it legitimately lags ``after``.
 """
 
-import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -18,8 +17,8 @@ import httpx
 import yaml
 
 from . import registry, trino
-from .maintenance import SOURCE_TABLES, qualified
 from .resources import LakeResource
+from .sources import SOURCE_TABLES, qualified
 
 PRIMITIVE_RAW = {
     "string": "varchar",
@@ -38,12 +37,6 @@ TEMPORAL_RAW = {
     "io.debezium.time.Date": "integer",
     "io.debezium.time.MicroTime": "bigint",
 }
-
-# Same resolution as assets_dbt.DBT_PROJECT_DIR (not imported: that module parses dbt on import).
-DEFAULT_DBT_PROJECT_DIR = Path(
-    os.environ.get("TOHAKU_DBT_PROJECT_DIR")
-    or Path(__file__).resolve().parents[4] / "transform" / "dbt"
-)
 
 RUNBOOK = "pipelines/transform/dbt/README.md, section 'Check hợp đồng schema đỏ'"
 

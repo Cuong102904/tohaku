@@ -22,13 +22,9 @@ from dagster import AssetKey, AssetObservation, Config, OpExecutionContext, job,
 
 from . import trino
 from .resources import LakeResource
+from .sources import SOURCE_TABLES, qualified
+from .sources import identifier as _identifier
 
-# Source table -> composite business key (both columns matter: snapshot rows share one lsn).
-SOURCE_TABLES: dict[str, tuple[str, ...]] = {
-    "payment_intent": ("payment_id", "merchant_id"),
-    "payment_attempt": ("attempt_id", "merchant_id"),
-}
-LAYERS = ("raw", "events", "core")
 SNAPSHOT_RETENTION = "7d"
 # raw keeps every snapshot back to the events watermark (spec 2026-11-12 section 3.1): never
 # below the catalog minimum, never above 30 days (past that, dbt has been down for a month and
@@ -36,27 +32,7 @@ SNAPSHOT_RETENTION = "7d"
 RAW_RETENTION_FLOOR_HOURS = 168
 RAW_RETENTION_CAP_HOURS = 720
 
-_IDENTIFIER = re.compile(r"[a-z][a-z0-9_]*")
-_PREFIX = re.compile(r"([a-z][a-z0-9_]*)?")
 _DURATION = re.compile(r"\d+(\.\d+)?(ms|s|m|h|d)")
-
-
-# -- naming ---------------------------------------------------------------------------------------
-
-
-def _identifier(value: str) -> str:
-    if not _IDENTIFIER.fullmatch(value or ""):
-        raise ValueError(f"not a plain lower-case identifier: {value!r}")
-    return value
-
-
-def qualified(layer: str, table: str, prefix: str = "") -> str:
-    """``iceberg.<prefix><layer>."<table>"``; every part is validated."""
-    if layer not in LAYERS:
-        raise ValueError(f"unknown layer {layer!r}")
-    if not _PREFIX.fullmatch(prefix):
-        raise ValueError(f"not a valid namespace prefix: {prefix!r}")
-    return f'iceberg.{prefix}{layer}."{_identifier(table)}"'
 
 
 def _utc_literal(moment: datetime) -> str:

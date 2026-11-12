@@ -19,8 +19,8 @@ from dagster import (
 
 from . import trino
 from .assets_dbt import SCHEDULE_STATUS
-from .maintenance import SOURCE_TABLES, qualified
 from .resources import LakeResource
+from .sources import SOURCE_TABLES, qualified
 
 NO_TABLE = "none"
 

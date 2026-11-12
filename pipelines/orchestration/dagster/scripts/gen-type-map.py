@@ -24,7 +24,8 @@ already right). Rules (spec 4.2):
 
 Column handling (spec 6.2). ``--policy`` is the Debezium column policy (``pg_type`` per column,
 tables keyed ``public.<table>``); ``--handling`` is the hand-written ``column_handling.yml``
-(``<table>: {ignored_columns: [{name, reason}], toast: {<column>: fail}}``). A column whose
+(``<table>: {primary_key: [...], ignored_columns: [{name, reason}], toast: {<column>: fail}}``);
+``primary_key`` is copied to ``meta.primary_key``, the single declaration of the table's key. A column whose
 Postgres type can be stored out of line (TEXT, JSON, JSONB, BYTEA, arrays, VARCHAR without a
 length) may arrive from Debezium as the placeholder ``__debezium_unavailable_value``; such a
 column must declare ``toast: fail`` (the flatten step then fails the run on the placeholder)
@@ -163,11 +164,25 @@ def _apply_handling(columns: list[dict], table: str, policy: dict, handling: dic
     return kept
 
 
+def _primary_key(table: str, columns: list[dict], handling: dict) -> list[str]:
+    """The table's primary key from column_handling.yml; every column must be a mapped column
+    (dedup, checks and maintenance key on it, so it can be neither missing nor ignored)."""
+    key = (handling.get(table) or {}).get("primary_key") or []
+    if not key:
+        raise ValueError(f"{table}: declare primary_key in column_handling.yml")
+    mapped = {column["name"] for column in columns}
+    missing = [name for name in key if name not in mapped]
+    if missing:
+        raise ValueError(f"{table}: primary_key columns not in the type map: {missing}")
+    return list(key)
+
+
 def generate(avsc: Path, policy: dict, handling: dict) -> dict:
     schema = json.loads(avsc.read_text())
     table = schema["namespace"].rsplit(".", 1)[-1]
     columns = _apply_handling([_column(f) for f in schema["fields"]], table, policy, handling)
     ignored = (handling.get(table) or {}).get("ignored_columns") or []
+    primary_key = _primary_key(table, columns, handling)
     return {
         "version": 2,
         "sources": [
@@ -178,7 +193,11 @@ def generate(avsc: Path, policy: dict, handling: dict) -> dict:
                 "tables": [
                     {
                         "name": table,
-                        "meta": {"type_map": columns, "ignored_columns": ignored},
+                        "meta": {
+                            "primary_key": primary_key,
+                            "type_map": columns,
+                            "ignored_columns": ignored,
+                        },
                     }
                 ],
             }
