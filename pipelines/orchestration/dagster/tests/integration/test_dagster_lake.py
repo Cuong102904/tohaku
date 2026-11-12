@@ -424,7 +424,9 @@ def test_ic09_optimize_and_expire(world: World):
     assert result.success, failure_text(result)
     assert _retention_observed(world, INTENT) == 168  # watermark is fresh: the catalog minimum
     # One file per day partition after compaction; a run that crosses midnight UTC spans two days.
-    raw_days = _scalar(f"SELECT count(DISTINCT date(kafka_ts AT TIME ZONE 'UTC')) FROM {world.raw(INTENT)}")
+    raw_days = _scalar(
+        f"SELECT count(DISTINCT date(kafka_ts AT TIME ZONE 'UTC')) FROM {world.raw(INTENT)}"
+    )
     event_days = _scalar(f"SELECT count(DISTINCT date(source_ts)) FROM {world.events(INTENT)}")
     assert _files(world, 0, INTENT) == raw_days
     assert _files(world, 1, INTENT) == event_days
