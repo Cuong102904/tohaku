@@ -55,3 +55,19 @@ TOHAKU_TRINO_PORT=1 uv run --project pipelines/orchestration/dagster dbt parse \
 ```
 
 - Tích hợp (cần stack profile `lake`): `tests/integration/test_dbt_events.py`: IC-04, IC-06, IC-08, IC-10, IC-16, IC-18 đến IC-21. Mỗi lần chạy dùng ba namespace `test_<run_id>_raw|_events|_core` và connector sink riêng, dọn khi xong.
+
+## Check hợp đồng schema đỏ
+
+Check `raw_schema_matches_type_map` (asset check của `events/<bảng>`, chạy trong `lake_checks_job`) và bước đầu của `lake_dbt` (`schema_contract.assert_contract`) so type map với nguồn thật: struct `after` của `raw.<bảng>` (đọc bằng `SHOW COLUMNS`), schema Avro mới nhất của subject `<topic>.Value` trên registry, và các cột của `events.<bảng>`. Struct `before` không bao giờ được so, vì sink chỉ thêm field vào `before` khi có event mang `before` khác null.
+
+- **ERROR** (chặn dbt: run `lake_dbt` fail với `SchemaContractError`, không nạp gì vào `events`): cột trong type map mất ở nguồn, đổi kiểu ở `raw` so với `raw_type` của type map, hoặc cột `events` khác `target_type`. Sau 30 phút `LakeDbtStale` bắn mức critical, đó là chủ đích.
+- **WARN** (không chặn): cột mới ở `raw` chưa có trong type map và chưa nằm trong `ignored_columns`. Cột mới mặc định không vào `events`, đó là hành vi đúng cho PII.
+
+Gỡ:
+
+1. Xem metadata `findings` của check (hoặc log lỗi của run `lake_dbt`): bảng, cột và lý do.
+2. Sửa nguồn sự thật cho đúng: `.avsc` trong `tests/fixtures/avro/`, `column-policy.yaml` của Debezium, `type_maps/column_handling.yml` (cột TOAST, `ignored_columns`).
+3. Sinh lại type map bằng `gen-type-map.py` (lệnh ở trên), kiểm tra bằng test đơn vị và `dbt parse`.
+4. Mở PR và deploy.
+
+Không có cờ bỏ qua check: cách gỡ duy nhất là sửa type map qua PR.
