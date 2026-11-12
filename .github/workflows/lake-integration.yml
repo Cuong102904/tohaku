@@ -1,0 +1,94 @@
+name: lake-integration
+
+# Integration tests of the lake slice (raw/events/core) on a full local stack, nightly and on
+# demand (spec 2026-11-12 section 7). The stack runs with ci.compose.yml: smaller heaps that fit
+# a GitHub-hosted runner of a private repository; never a performance measurement. The fast
+# checks (lint, unit, dbt parse) stay in lake.yml.
+on:
+  schedule:
+    - cron: "0 19 * * *" # 02:00 Asia/Ho_Chi_Minh
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lake-integration
+  cancel-in-progress: false
+
+env:
+  COMPOSE: >-
+    docker compose -f docker-compose.yml -f infra/services/kafka-connect/lake.compose.yml
+    -f ci.compose.yml --profile lake
+  # The runner is this job's own machine: tests that kill or restart Connect and Lakekeeper run.
+  TOHAKU_ALLOW_DISRUPTIVE_TESTS: "1"
+  DBT_SEND_ANONYMOUS_USAGE_STATS: "false"
+
+jobs:
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.11.22"
+          enable-cache: true
+          cache-dependency-glob: pipelines/orchestration/dagster/uv.lock
+      - run: uv sync --locked --project pipelines/orchestration/dagster
+
+      - name: Throw-away secrets and data directories
+        run: |
+          infra/ci/make-secrets.sh
+          mkdir -p .data/lake/catalog-backup .data/lake/quarantine
+
+      - name: Start the lake stack (CI memory override)
+        run: $COMPOSE up -d --build --wait --wait-timeout 600
+
+      # connect has no healthcheck: --wait only sees it started. Wait until the worker answers and
+      # has loaded the Iceberg sink plugin (a measured local run lost its first 3 tests to this).
+      - name: Wait for Kafka Connect
+        run: |
+          for _ in $(seq 1 100); do
+            if curl -sf http://127.0.0.1:18083/connector-plugins | grep -q IcebergSinkConnector; then
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "Kafka Connect not ready after 300s" >&2
+          exit 1
+
+      # Peak memory per container, for infra/README.md (spec 2026-11-12 section 7).
+      - name: Sample memory in the background
+        run: |
+          mkdir -p "$RUNNER_TEMP/ci-logs"
+          nohup sh -c 'while true; do date -u +%FT%TZ; docker stats --no-stream \
+            --format "{{.Name}} {{.MemUsage}}"; sleep 30; done' \
+            > "$RUNNER_TEMP/ci-logs/docker-stats.log" 2>&1 &
+
+      - name: Integration tests
+        working-directory: pipelines/orchestration/dagster
+        run: >
+          uv run --no-sync pytest -q
+          tests/integration/test_sink.py
+          tests/integration/test_fixture_registry.py
+          tests/integration/test_dbt_events.py
+          tests/integration/test_dagster_lake.py
+
+      - name: Container logs
+        if: failure()
+        run: |
+          mkdir -p "$RUNNER_TEMP/ci-logs"
+          $COMPOSE ps > "$RUNNER_TEMP/ci-logs/ps.txt" 2>&1 || true
+          $COMPOSE logs --no-color --timestamps > "$RUNNER_TEMP/ci-logs/compose.log" 2>&1 || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lake-integration-logs
+          path: ${{ runner.temp }}/ci-logs
+          retention-days: 14
+
+      - name: Stop the stack
+        if: always()
+        run: $COMPOSE down -v

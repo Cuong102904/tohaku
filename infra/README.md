@@ -87,3 +87,22 @@ và cập nhật), đỉnh là khoảng 110 event/giây; cần đo lại bằng 
   Metadata giữ `previous-versions-max=2016` phiên bản cho cùng cửa sổ 7 ngày.
 - dbt chạy khi `raw` có snapshot dữ liệu mới (theo dõi mỗi phút): tối đa khoảng 288 lần nạp mỗi ngày.
 
+### Bộ nhớ đo được với `ci.compose.yml` (2026-11-12)
+
+Chạy đủ 4 file test tích hợp (37 test, khoảng 47 phút) trên máy dev với override chỉ dành cho CI. Đỉnh RAM theo
+`docker stats` (gồm cả page cache, nên chạm trần không có nghĩa là thiếu; không container nào bị OOM-kill):
+
+| Container | Đỉnh / trần (MiB) |
+|---|---|
+| trino | 1280 / 1280 |
+| connect | 838 / 1024 |
+| kafka | 677 / 768 |
+| rustfs | 507 / 512 |
+| registry | 324 / 768 |
+| dagster-code | 265 / 1024 |
+| lakekeeper-db | 195 / 256 |
+| dagster-webserver, dagster-daemon | khoảng 130 / 512 mỗi cái |
+| còn lại (exporter, lakekeeper, registry-db, dagster-db) | dưới 100 mỗi cái |
+
+Tổng các đỉnh khoảng 4,7 GB, vừa runner GitHub cho repo private (khoảng 7 GB). Đây không phải số đo hiệu năng.
+

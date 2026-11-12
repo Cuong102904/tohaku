@@ -1,0 +1,23 @@
+# CI ONLY (.github/workflows/lake-integration.yml), with the small test data of the integration
+# tests. Never use it for local work or production, and never for performance measurements:
+# heaps and memory limits are cut so the lake profile fits a GitHub-hosted runner of a private
+# repository (2 vCPU, about 7 GB RAM). Spec 2026-11-12 section 7. The base limits in
+# docker-compose.yml are the dev-machine sizes; production sizing is in infra/README.md.
+services:
+  kafka:
+    environment:
+      KAFKA_HEAP_OPTS: -Xms384m -Xmx384m
+    mem_limit: 768m
+  connect:
+    environment:
+      KAFKA_HEAP_OPTS: -Xms512m -Xmx512m
+    mem_limit: 1g
+  registry:
+    mem_limit: 768m
+  trino:
+    volumes:
+      - ./infra/ci/trino-jvm.config:/etc/trino/jvm.config:ro
+      - ./infra/ci/trino-config.properties:/etc/trino/config.properties:ro
+    mem_limit: 1280m
+  dagster-code:
+    mem_limit: 1g
