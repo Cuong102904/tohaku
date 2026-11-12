@@ -458,6 +458,51 @@ def test_ic09_optimize_and_expire(world: World):
     assert world.count(world.events(INTENT)) == counts[world.events(INTENT)]
 
 
+# -- IC-24 ----------------------------------------------------------------------------------------
+
+
+def _watermark(world: World, table: str):
+    return _scalar(
+        f"SELECT raw_snapshot_id FROM {world.events(table)} ORDER BY raw_committed_at DESC LIMIT 1"
+    )
+
+
+def test_ic24_new_data_after_compaction_loads_incrementally(world: World):
+    """table_changes reads through optimize's "replace" snapshots: data committed after a
+    compaction is loaded once, without --full-refresh (spec 2026-11-12 section 3.1)."""
+    attempts = _raw_count_or_zero(world, ATTEMPT)
+    emit_attempts(world, "ic24a", 2, lsn_base=89_000)  # both raw tables exist for dbt
+    world.sink.wait_commit(ATTEMPT, attempts + 2)
+    expected = _raw_count_or_zero(world, INTENT)
+    for batch in range(3):
+        emit_intents(world, f"ic24b{batch}", 4, lsn_base=90_000 + 100 * batch)
+        expected += 4
+        world.sink.wait_commit(INTENT, expected)
+        materialize_lake(world)
+
+    tomorrow = (datetime.now(UTC) + timedelta(days=1)).date().isoformat()
+    result = maintenance.execute_in_process(
+        run_config={"ops": {"maintenance_tables": {"config": {"before_day": tomorrow}}}},
+        resources={"lake": world.resource},
+        instance=world.instance,
+    )
+    assert result.success, failure_text(result)
+    watermark_before = _watermark(world, INTENT)
+
+    emit_intents(world, "ic24new", 7, lsn_base=91_000)
+    world.sink.wait_commit(INTENT, expected + 7)
+    materialize_lake(world)
+
+    assert world.count(world.events(INTENT)) == world.count(world.raw(INTENT))
+    per_id = trino.query(
+        f"SELECT payment_id, count(*) FROM {world.events(INTENT)} "
+        "WHERE payment_id LIKE 'ic24new%' GROUP BY 1"
+    )
+    assert len(per_id) == 7
+    assert all(int(n) == 1 for _, n in per_id), per_id
+    assert _watermark(world, INTENT) != watermark_before
+
+
 @pytest.fixture(scope="module")
 def big() -> Iterator[World]:
     """Own run id and connector with 5 MB S3 multipart parts (threshold 1.0): every data file
