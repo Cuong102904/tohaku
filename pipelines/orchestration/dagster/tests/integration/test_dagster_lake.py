@@ -423,8 +423,11 @@ def test_ic09_optimize_and_expire(world: World):
     )
     assert result.success, failure_text(result)
     assert _retention_observed(world, INTENT) == 168  # watermark is fresh: the catalog minimum
-    assert _files(world, 0, INTENT) == 1  # one received day, one file
-    assert _files(world, 1, INTENT) == 1  # one business day, one file
+    # One file per day partition after compaction; a run that crosses midnight UTC spans two days.
+    raw_days = _scalar(f"SELECT count(DISTINCT date(kafka_ts AT TIME ZONE 'UTC')) FROM {world.raw(INTENT)}")
+    event_days = _scalar(f"SELECT count(DISTINCT date(source_ts)) FROM {world.events(INTENT)}")
+    assert _files(world, 0, INTENT) == raw_days
+    assert _files(world, 1, INTENT) == event_days
     assert {name: world.count(name) for name in counts} == counts
 
     # Compaction wrote "replace" snapshots to raw: the next load reads through them and adds
