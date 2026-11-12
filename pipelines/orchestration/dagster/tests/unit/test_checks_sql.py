@@ -83,8 +83,9 @@ def test_all_checks_registered():
         "raw_has_no_delete_files",
         "duplicate_rate",
         "sink_lag",
+        "raw_schema_matches_type_map",
     }
-    assert len(ALL_CHECKS) == 7
+    assert len(ALL_CHECKS) == 8
 
 
 def test_unknown_table_is_rejected():
@@ -160,3 +161,13 @@ def test_missing_topic_with_raw_table_fails():
 
 def test_missing_topic_before_anything_was_written_is_fine():
     assert sink_lag_violations({}, {}, {}, topic=TOPIC, topic_exists=False, raw_exists=False) == []
+
+
+def test_schema_check_severity_follows_findings():
+    from tohaku_lake.checks import schema_check_severity
+    from tohaku_lake.schema_contract import Finding
+
+    assert schema_check_severity([]) is None
+    assert schema_check_severity([Finding("WARN", "c", "m")]).name == "WARN"
+    both = [Finding("WARN", "c", "m"), Finding("ERROR", "d", "m")]
+    assert schema_check_severity(both).name == "ERROR"

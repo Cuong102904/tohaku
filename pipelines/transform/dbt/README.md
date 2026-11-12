@@ -23,7 +23,8 @@ Profile mẫu trỏ `127.0.0.1:${TOHAKU_TRINO_PORT:-18080}`, catalog `iceberg`, 
 
 ## Cách hoạt động
 
-- **Type map là nguồn duy nhất cho kiểu cột.** `type_maps/<bảng>.yml` do `pipelines/orchestration/dagster/scripts/gen-type-map.py <Value.avsc>` sinh từ schema Avro (`uv run --project pipelines/orchestration/dagster python pipelines/orchestration/dagster/scripts/gen-type-map.py pipelines/orchestration/dagster/tests/fixtures/avro/payment_attempt.Value.avsc > pipelines/transform/dbt/type_maps/payment_attempt.yml`), commit vào repo, không sửa tay; test đơn vị so file đã commit với đầu ra của script. File là property file của dbt: khai báo `raw.<bảng>` như một source với `meta.type_map = [{name, raw_type, target_type, cast}]`. Macro `cdc_type_map()` đọc nó qua `graph.sources` lúc compile. Source, không phải model, mang type map vì dbt chỉ cho một mục property cho mỗi model và mục đó chứa test. **Chỉ cột có `cast` mới được ép kiểu**: `target_type` không có `cast` chỉ là tài liệu.
+- **Type map là nguồn duy nhất cho kiểu cột.** `type_maps/<bảng>.yml` do `pipelines/orchestration/dagster/scripts/gen-type-map.py <Value.avsc>` sinh từ schema Avro (`uv run --project pipelines/orchestration/dagster python pipelines/orchestration/dagster/scripts/gen-type-map.py pipelines/orchestration/dagster/tests/fixtures/avro/payment_attempt.Value.avsc --policy pipelines/ingestion/debezium/connectors/column-policy.yaml --handling pipelines/transform/dbt/type_maps/column_handling.yml > pipelines/transform/dbt/type_maps/payment_attempt.yml`), commit vào repo, không sửa tay; test đơn vị so file đã commit với đầu ra của script. File là property file của dbt: khai báo `raw.<bảng>` như một source với `meta.type_map = [{name, raw_type, target_type, cast}]`. Macro `cdc_type_map()` đọc nó qua `graph.sources` lúc compile. Source, không phải model, mang type map vì dbt chỉ cho một mục property cho mỗi model và mục đó chứa test. **Chỉ cột có `cast` mới được ép kiểu**: `target_type` không có `cast` chỉ là tài liệu.
+- **Cột TOAST và cột bỏ qua** (`type_maps/column_handling.yml`, viết tay, spec 6.2): `{<bảng>: {ignored_columns: [{name, reason}], toast: {<cột>: fail}}}`. Cột có kiểu nguồn dễ bị TOAST theo `pg_type` trong column policy (`TEXT`, `JSON`, `JSONB`, `BYTEA`, mảng, `VARCHAR` không độ dài) bắt buộc khai báo trong `toast:`, nếu không `gen-type-map.py` từ chối (exit 1). Giá trị duy nhất hỗ trợ là `fail`, chỉ cho cột string: mỗi mục type map có `toast: fail | null` và `cdc_flatten` bọc giá trị thô bằng `IF(<raw> = '__debezium_unavailable_value', CAST(fail('<bảng>.<cột>: unavailable TOAST value') AS varchar), <raw>)` trước khi cast, nên placeholder làm fail run với tên cột thay vì vào `events`. Cột trong `ignored_columns` không vào `type_map`, được chép vào `meta.ignored_columns`. Cách xử lý thật (mang giá trị từ phiên bản trước) làm khi có cột đầu tiên cần, ở lát silver.
 - **Quy tắc kiểu:** `MicroTimestamp` (long) → `timestamp(6)`; `ZonedTimestamp` (string) → `timestamp(6) with time zone`; `Date` (int) → `date`; `MicroTime` (long) → `time(6)`; decimal giữ `decimal(38,s)`; còn lại giữ nguyên. Timestamp luôn đặt về UTC (`at_timezone(..., 'UTC')`) trước khi bỏ múi giờ, nên kết quả không phụ thuộc time zone của session Trino.
 - **`cdc_flatten(raw_relation, type_map, from_sql=none, snapshot_columns=none)`** (`macros/cdc_flatten.sql`): với `op = 'd'` lấy cột từ `before`, còn lại từ `after`; thêm `op`, `is_deleted`, `source_lsn`, `source_ts` (`timestamp(6)` UTC), `source_txid`, `source_snapshot`, `kafka_offset`, `kafka_ts`, `raw_snapshot_id`, `raw_committed_at`, `events_loaded_at`. **Không khử trùng.** Cột mới ở nguồn đến `after` ngay nhưng chỉ vào struct `before` khi có event mang `before` khác null, nên cột chưa có trong `before` đọc `NULL` cho dòng delete thay vì lỗi `INVALID_COLUMN_REFERENCE` (`cdc_before_fields` đọc danh sách field từ `SHOW COLUMNS`).
 - **Nạp theo snapshot của `raw`** (`macros/events_load.sql`, cách D của spec §4.2; `materialized='incremental'`, `incremental_strategy='append'`):
@@ -54,3 +55,19 @@ TOHAKU_TRINO_PORT=1 uv run --project pipelines/orchestration/dagster dbt parse \
 ```
 
 - Tích hợp (cần stack profile `lake`): `tests/integration/test_dbt_events.py`: IC-04, IC-06, IC-08, IC-10, IC-16, IC-18 đến IC-21. Mỗi lần chạy dùng ba namespace `test_<run_id>_raw|_events|_core` và connector sink riêng, dọn khi xong.
+
+## Check hợp đồng schema đỏ
+
+Check `raw_schema_matches_type_map` (asset check của `events/<bảng>`, chạy trong `lake_checks_job`) và bước đầu của `lake_dbt` (`schema_contract.assert_contract`) so type map với nguồn thật: struct `after` của `raw.<bảng>` (đọc bằng `SHOW COLUMNS`), schema Avro mới nhất của subject `<topic>.Value` trên registry, và các cột của `events.<bảng>`. Struct `before` không bao giờ được so, vì sink chỉ thêm field vào `before` khi có event mang `before` khác null.
+
+- **ERROR** (chặn dbt: run `lake_dbt` fail với `SchemaContractError`, không nạp gì vào `events`): cột trong type map mất ở nguồn, đổi kiểu ở `raw` so với `raw_type` của type map, hoặc cột `events` khác `target_type`. Sau 30 phút `LakeDbtStale` bắn mức critical, đó là chủ đích.
+- **WARN** (không chặn): cột mới ở `raw` chưa có trong type map và chưa nằm trong `ignored_columns`. Cột mới mặc định không vào `events`, đó là hành vi đúng cho PII.
+
+Gỡ:
+
+1. Xem metadata `findings` của check (hoặc log lỗi của run `lake_dbt`): bảng, cột và lý do.
+2. Sửa nguồn sự thật cho đúng: `.avsc` trong `tests/fixtures/avro/`, `column-policy.yaml` của Debezium, `type_maps/column_handling.yml` (cột TOAST, `ignored_columns`).
+3. Sinh lại type map bằng `gen-type-map.py` (lệnh ở trên), kiểm tra bằng test đơn vị và `dbt parse`.
+4. Mở PR và deploy.
+
+Không có cờ bỏ qua check: cách gỡ duy nhất là sửa type map qua PR.

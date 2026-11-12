@@ -34,6 +34,7 @@ from dagster_dbt import (
 )
 
 from .resources import LakeResource
+from .schema_contract import assert_contract
 
 _PACKAGE_DIR = Path(__file__).resolve().parent
 _PROJECT_DIR = _PACKAGE_DIR.parents[1]  # pipelines/orchestration/dagster (source checkout)
@@ -92,6 +93,7 @@ DBT_POOL = "dbt_lake"
 def lake_dbt(context: AssetExecutionContext, dbt: DbtCliResource, lake: LakeResource) -> Iterator:
     variables = dbt_vars(lake.schema_prefix)
     context.log.info(f"dbt vars: {variables}")
+    assert_contract(lake, DBT_PROJECT_DIR)  # raises SchemaContractError before dbt touches events
     yield from dbt.cli(["build", "--vars", json.dumps(variables)], context=context).stream()
 
 

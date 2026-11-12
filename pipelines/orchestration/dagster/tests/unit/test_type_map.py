@@ -12,13 +12,31 @@ DAGSTER = Path(__file__).resolve().parents[2]
 SCRIPT = DAGSTER / "scripts" / "gen-type-map.py"
 AVRO = DAGSTER / "tests" / "fixtures" / "avro"
 TYPE_MAPS = DAGSTER.parents[1] / "transform" / "dbt" / "type_maps"
+POLICY = DAGSTER.parents[1] / "ingestion" / "debezium" / "connectors" / "column-policy.yaml"
+HANDLING = TYPE_MAPS / "column_handling.yml"
 TABLES = ("payment_intent", "payment_attempt")
 
 
-def _generate(avsc: Path) -> dict:
-    result = subprocess.run(
-        [sys.executable, "-I", str(SCRIPT), str(avsc)], capture_output=True, text=True, check=True
+def _run(avsc: Path, policy: Path = POLICY, handling: Path = HANDLING):
+    return subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(SCRIPT),
+            str(avsc),
+            "--policy",
+            str(policy),
+            "--handling",
+            str(handling),
+        ],
+        capture_output=True,
+        text=True,
     )
+
+
+def _generate(avsc: Path, policy: Path = POLICY, handling: Path = HANDLING) -> dict:
+    result = _run(avsc, policy, handling)
+    assert result.returncode == 0, result.stderr
     return yaml.safe_load(result.stdout)
 
 
@@ -69,6 +87,16 @@ def _write(tmp_path: Path, field_type) -> Path:
     return avsc
 
 
+def _aux(tmp_path: Path, pg_type: str, handling_table: dict, extra_columns=()) -> tuple[Path, Path]:
+    """A policy file with column ``c`` (plus ``extra_columns``) of table ``t``, and a handling file."""
+    columns = [{"name": "c", "pg_type": pg_type, "include": True}, *extra_columns]
+    policy = tmp_path / "policy.yaml"
+    policy.write_text(yaml.safe_dump({"tables": {"public.t": columns}}))
+    handling = tmp_path / "handling.yml"
+    handling.write_text(yaml.safe_dump({"t": handling_table}))
+    return policy, handling
+
+
 @pytest.mark.parametrize(
     ("field_type", "target", "cast"),
     [
@@ -106,23 +134,70 @@ def _write(tmp_path: Path, field_type) -> Path:
     ],
 )
 def test_rules(tmp_path, field_type, target, cast):
-    (column,) = _columns(_generate(_write(tmp_path, field_type)))
+    avsc = _write(tmp_path, field_type)
+    (column,) = _columns(_generate(avsc, *_aux(tmp_path, "BIGINT", {})))
     assert column["target_type"] == target
     assert column["cast"] == cast
 
 
 def test_unknown_type_fails(tmp_path):
-    result = subprocess.run(
-        [
-            sys.executable,
-            "-I",
-            str(SCRIPT),
-            str(_write(tmp_path, {"type": "array", "items": "int"})),
-        ],
-        capture_output=True,
-        text=True,
-    )
+    result = _run(_write(tmp_path, {"type": "array", "items": "int"}), *_aux(tmp_path, "TEXT", {}))
     assert result.returncode != 0
+
+
+@pytest.mark.parametrize("pg_type", ["TEXT", "JSON", "JSONB", "BYTEA", "JSONB[]", "VARCHAR"])
+def test_toast_prone_without_handling_rejected(tmp_path, pg_type):
+    result = _run(_write(tmp_path, "string"), *_aux(tmp_path, pg_type, {}))
+    assert result.returncode == 1
+    assert "c" in result.stderr
+    assert "TOAST" in result.stderr
+
+
+def test_bounded_varchar_is_not_toast_prone(tmp_path):
+    (column,) = _columns(_generate(_write(tmp_path, "string"), *_aux(tmp_path, "VARCHAR(64)", {})))
+    assert column["toast"] is None
+
+
+def test_toast_handling_marks_column(tmp_path):
+    avsc = _write(tmp_path, "string")
+    (column,) = _columns(_generate(avsc, *_aux(tmp_path, "TEXT", {"toast": {"c": "fail"}})))
+    assert column["toast"] == "fail"
+
+
+def test_unsupported_toast_handling_rejected(tmp_path):
+    result = _run(_write(tmp_path, "string"), *_aux(tmp_path, "TEXT", {"toast": {"c": "carry"}}))
+    assert result.returncode == 1
+
+
+def test_ignored_column_left_out_and_listed(tmp_path):
+    avsc = tmp_path / "t.Value.avsc"
+    avsc.write_text(
+        json.dumps(
+            {
+                "type": "record",
+                "name": "Value",
+                "namespace": "p.public.t",
+                "fields": [
+                    {"name": "c", "type": "long"},
+                    {"name": "extra", "type": ["null", "string"]},
+                ],
+            }
+        )
+    )
+    handling = {"ignored_columns": [{"name": "extra", "reason": "not needed"}]}
+    policy, handling_file = _aux(tmp_path, "BIGINT", handling)
+    document = _generate(avsc, policy, handling_file)
+    assert [column["name"] for column in _columns(document)] == ["c"]
+    (table,) = document["sources"][0]["tables"]
+    assert table["meta"]["ignored_columns"] == [{"name": "extra", "reason": "not needed"}]
+
+
+@pytest.mark.parametrize("table", TABLES)
+def test_committed_handling_covers_every_toast_prone_column(table):
+    handling = yaml.safe_load(HANDLING.read_text())[table]
+    assert set(handling["toast"].values()) == {"fail"}
+    for name in handling["toast"]:
+        assert name in {c["name"] for c in _columns(_generate(AVRO / f"{table}.Value.avsc"))}
 
 
 @pytest.mark.parametrize("table", TABLES)
