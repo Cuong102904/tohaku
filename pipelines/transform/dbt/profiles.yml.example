@@ -13,3 +13,6 @@ tohaku:
       schema: events
       threads: 2
       http_scheme: http
+      # Trino kills a dbt statement after 30 minutes (spec 2026-11-12 section 4.2).
+      session_properties:
+        query_max_run_time: 30m

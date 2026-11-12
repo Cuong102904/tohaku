@@ -118,11 +118,19 @@ def watermark_committed_at_sql(table: str, prefix: str = "") -> str:
 # -- job ------------------------------------------------------------------------------------------
 
 
+MAINTENANCE_MAX_RUN_TIME = "2h"
+
+
+class MaintenanceFailed(Exception):
+    """Raised at the end of the op when any step of any table failed; lists every failure."""
+
+
 def _existing_tables(lake: LakeResource, layer: str) -> set[str]:
     rows = trino.query(
         "SELECT table_name FROM iceberg.information_schema.tables "
         f"WHERE table_schema = '{_identifier(lake.namespace(layer))}'",
         lake.trino_url,
+        max_run_time=MAINTENANCE_MAX_RUN_TIME,
     )
     return {row[0] for row in rows}
 
@@ -141,8 +149,13 @@ class MaintenanceConfig(Config):
 @op(out={})
 def maintenance_tables(context: OpExecutionContext, config: MaintenanceConfig, lake: LakeResource):
     """Compact the past-day partitions of ``raw`` and ``events`` (today's partition belongs to
-    the sink and to the running load), then expire their snapshots and orphan files."""
+    the sink and to the running load), then expire their snapshots and orphan files.
+
+    Each step of each table runs on its own: a failure (a commit conflict with the sink or a
+    load, a timeout) is logged, the other tables still run, and the op fails at the end so the
+    run is retried (job tags). A raw table whose watermark cannot be read is not expired."""
     day = date.fromisoformat(config.before_day) if config.before_day else _today()
+    failures: list[str] = []
     loaded = _existing_tables(lake, "events")
     for layer in ("raw", "events"):
         existing = _existing_tables(lake, layer)
@@ -150,23 +163,41 @@ def maintenance_tables(context: OpExecutionContext, config: MaintenanceConfig, l
             if table not in existing:
                 context.log.info(f"{layer}.{table}: not created yet, skipped")
                 continue
-            sql = optimize_sql(layer, table, day, lake.schema_prefix)
-            context.log.info(f"{sql} -> {trino.query(sql, lake.trino_url)}")
+            name = f"{layer}.{table}"
+            try:
+                sql = optimize_sql(layer, table, day, lake.schema_prefix)
+                result = trino.query(sql, lake.trino_url, max_run_time=MAINTENANCE_MAX_RUN_TIME)
+                context.log.info(f"{sql} -> {result}")
+            except Exception as error:  # noqa: BLE001 - every failure is reported at the end
+                failures.append(f"{name}: optimize: {error}")
+                context.log.error(failures[-1])
             if layer == "raw":
-                retention = f"{_raw_retention(lake, table, table in loaded)}h"
+                try:
+                    retention = f"{_raw_retention(lake, table, table in loaded)}h"
+                except Exception as error:  # noqa: BLE001
+                    failures.append(f"{name}: watermark read failed, not expired: {error}")
+                    context.log.error(failures[-1])
+                    continue
             else:
                 retention = config.snapshot_retention
-            results = trino.execute_all(
-                expire_sql(layer, table, retention, lake.schema_prefix), lake.trino_url
-            )
-            context.log.info(
-                f"{layer}.{table}: expired snapshots ({retention}), orphans {results[-1]}"
-            )
+            try:
+                results = trino.execute_all(
+                    expire_sql(layer, table, retention, lake.schema_prefix),
+                    lake.trino_url,
+                    max_run_time=MAINTENANCE_MAX_RUN_TIME,
+                )
+                context.log.info(f"{name}: expired snapshots ({retention}), orphans {results[-1]}")
+            except Exception as error:  # noqa: BLE001
+                failures.append(f"{name}: expire: {error}")
+                context.log.error(failures[-1])
+                continue
             if layer == "raw":
                 yield AssetObservation(
                     asset_key=AssetKey(["raw", table]),
                     metadata={"expire_retention_hours": int(retention[:-1])},
                 )
+    if failures:
+        raise MaintenanceFailed("; ".join(failures))
 
 
 def _raw_retention(lake: LakeResource, table: str, events_exists: bool) -> int:
@@ -174,11 +205,20 @@ def _raw_retention(lake: LakeResource, table: str, events_exists: bool) -> int:
     watermark = None
     if events_exists:
         watermark = trino.query(
-            watermark_committed_at_sql(table, lake.schema_prefix), lake.trino_url
+            watermark_committed_at_sql(table, lake.schema_prefix),
+            lake.trino_url,
+            max_run_time=MAINTENANCE_MAX_RUN_TIME,
         )[0][0]
     return raw_retention_hours(watermark, datetime.now(UTC))
 
 
-@job
+# Retried from the failed step (a commit conflict is transient); bounded at 3 hours.
+@job(
+    tags={
+        "dagster/max_runtime": "10800",
+        "dagster/max_retries": "2",
+        "dagster/retry_strategy": "FROM_FAILURE",
+    }
+)
 def maintenance():
     maintenance_tables()

@@ -106,7 +106,10 @@ def dbt_resource() -> DbtCliResource:
 # would read the same snapshot range and append it twice).
 DBT_CONCURRENCY_TAG = "tohaku/dbt-lake"
 lake_dbt_job = define_asset_job(
-    "lake_dbt_job", selection=[lake_dbt], tags={DBT_CONCURRENCY_TAG: "1"}
+    "lake_dbt_job",
+    selection=[lake_dbt],
+    # No retry: the next tick is the retry. run_monitoring fails a run older than 30 minutes.
+    tags={DBT_CONCURRENCY_TAG: "1", "dagster/max_runtime": "1800"},
 )
 # CANCELING counts as in flight: dbt may still be writing until the run's process stops.
 _IN_FLIGHT = (
