@@ -11,13 +11,16 @@ MODULE = REPO / "pipelines" / "ingestion" / "iceberg-sink"
 RENDER = MODULE / "scripts" / "render.sh"
 
 
-def render(*args: str, commit_ms: str | None = None) -> dict:
-    env = {"PATH": "/usr/bin:/bin"}
+def _run(*args: str, commit_ms: str | None = None, **env_vars: str):
+    env = {"PATH": "/usr/bin:/bin", **env_vars}
     if commit_ms:
         env["COMMIT_MS"] = commit_ms
-    result = subprocess.run(
-        ["bash", str(RENDER), *args], capture_output=True, text=True, check=True, env=env
-    )
+    return subprocess.run(["bash", str(RENDER), *args], capture_output=True, text=True, env=env)
+
+
+def render(*args: str, commit_ms: str | None = None, **env_vars: str) -> dict:
+    result = _run(*args, commit_ms=commit_ms, **env_vars)
+    assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
 
 
@@ -77,7 +80,7 @@ def test_table_properties_are_set_by_config_not_sink_defaults(config):
     assert config[props + "write.target-file-size-bytes"] == "134217728"
     assert config[props + "history.expire.max-snapshot-age-ms"] == "604800000"
     assert config[props + "write.metadata.delete-after-commit.enabled"] == "true"
-    assert config[props + "write.metadata.previous-versions-max"] == "20"
+    assert config[props + "write.metadata.previous-versions-max"] == "2016"
 
 
 def test_commit_interval_defaults_to_production_and_is_overridable():
@@ -99,5 +102,65 @@ def test_defaults_are_the_production_names():
 
 
 def test_rejects_unsafe_arguments():
-    with pytest.raises(subprocess.CalledProcessError):
-        render("tohaku.oltp", 'raw"; x', "cdc", "ctl")
+    assert _run("tohaku.oltp", 'raw"; x', "cdc", "ctl").returncode == 2
+
+
+# -- spec 2026-11-12 section 5.1 items 1 and 4 ------------------------------------------------------
+
+
+def test_previous_versions_max_is_2016(config):
+    # 7 days of 5-minute commits: a catalog backup restored within that window finds its metadata.
+    key = "iceberg.tables.auto-create-props.write.metadata.previous-versions-max"
+    assert config[key] == "2016"
+    assert (
+        config["iceberg.tables.auto-create-props.write.metadata.delete-after-commit.enabled"]
+        == "true"
+    )
+
+
+def test_endpoints_default_to_local(config):
+    assert (
+        config["value.converter.apicurio.registry.url"] == "http://registry:8080/apis/registry/v3"
+    )
+    assert config["key.converter.apicurio.registry.url"] == "http://registry:8080/apis/registry/v3"
+    assert config["iceberg.catalog.uri"] == "http://lakekeeper:8181/catalog"
+    assert config["iceberg.catalog.s3.endpoint"] == "http://rustfs:9000"
+    assert config["iceberg.kafka.bootstrap.servers"] == "kafka:9092"
+    assert "iceberg.catalog.credential" not in config
+
+
+def test_endpoints_from_env():
+    config = render(
+        REGISTRY_URL="https://registry.prod:8443",
+        CATALOG_URI="https://catalog.prod/catalog",
+        S3_ENDPOINT="https://s3.prod",
+        KAFKA_BOOTSTRAP="kafka-0.prod:9093,kafka-1.prod:9093",
+    )
+    assert (
+        config["value.converter.apicurio.registry.url"]
+        == "https://registry.prod:8443/apis/registry/v3"
+    )
+    assert config["iceberg.catalog.uri"] == "https://catalog.prod/catalog"
+    assert config["iceberg.catalog.s3.endpoint"] == "https://s3.prod"
+    assert config["iceberg.kafka.bootstrap.servers"] == "kafka-0.prod:9093,kafka-1.prod:9093"
+    assert "{{" not in json.dumps(config)
+
+
+def test_catalog_credential_optional():
+    config = render(CATALOG_CREDENTIAL_KEY="catalog-credential")
+    assert config["iceberg.catalog.credential"] == (
+        "${file:/run/secrets/iceberg-sink.properties:catalog-credential}"
+    )
+
+
+@pytest.mark.parametrize(
+    "name, value",
+    [
+        ("CATALOG_URI", "http://x;rm -rf /"),
+        ("S3_ENDPOINT", "http://a|b"),
+        ("KAFKA_BOOTSTRAP", "kafka:9092 x"),
+        ("CATALOG_CREDENTIAL_KEY", "a b"),
+    ],
+)
+def test_unsafe_value_rejected(name, value):
+    assert _run(**{name: value}).returncode == 2

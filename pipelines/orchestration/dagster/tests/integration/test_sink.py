@@ -169,7 +169,7 @@ def test_ic01_types_and_partition(run: Run):
     assert properties["write.target-file-size-bytes"] == "134217728"
     assert properties["history.expire.max-snapshot-age-ms"] == "604800000"
     assert properties["write.metadata.delete-after-commit.enabled"] == "true"
-    assert properties["write.metadata.previous-versions-max"] == "20"
+    assert properties["write.metadata.previous-versions-max"] == "2016"
 
 
 def test_ic02_trino_reads_files(run: Run):
@@ -328,3 +328,64 @@ def test_ic26_restore_refuses_live_database(tmp_path):
     )
     assert result.returncode == 2
     assert "--force" in result.stderr
+
+
+# -- IC-30: Connect resolves ${file:...} only under /run/secrets (spec 2026-11-12 section 5.1) ----
+
+
+def _connect_exec(*command: str) -> None:
+    subprocess.run(
+        [
+            "docker",
+            "compose",
+            "--project-directory",
+            str(CATALOG_SCRIPTS.parents[3]),
+            "exec",
+            "-T",
+            "connect",
+            *command,
+        ],
+        check=True,
+        capture_output=True,
+    )
+
+
+def _task_trace(name: str, timeout_s: float = 90) -> str:
+    """Trace of task 0 once it FAILED; empty when it keeps RUNNING for ``timeout_s``."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        response = httpx.get(f"{SETTINGS.connect_url}/connectors/{name}/status", timeout=10)
+        if response.status_code == 200:
+            tasks = response.json().get("tasks", [])
+            if tasks and tasks[0]["state"] == "FAILED":
+                return tasks[0].get("trace", "")
+        time.sleep(3)
+    return ""
+
+
+def test_ic30_file_provider_outside_secrets_rejected(run: Run):
+    """A value read from a file outside /run/secrets is not resolved: the connector sees the raw
+    ${file:...} text. Observable here because the commit interval must be a number."""
+    _connect_exec("sh", "-c", "printf 'v=60000\\n' > /tmp/ic30.properties")
+    config = run.sink.render()
+    config["iceberg.control.commit.interval-ms"] = "${file:/tmp/ic30.properties:v}"
+    name = run.sink.name
+    try:
+        response = httpx.put(
+            f"{SETTINGS.connect_url}/connectors/{name}/config", json=config, timeout=30
+        )
+        if response.status_code >= 400:
+            # Validation sees the unresolved text (resolved, it would be the number 60000).
+            assert response.status_code == 400, response.text
+            assert "${file:/tmp/ic30.properties:v}" in response.text, response.text
+            return
+        trace = _task_trace(name)
+        assert trace, "task kept RUNNING: the file outside /run/secrets was resolved"
+        assert (
+            "ic30.properties" in trace
+            or "NumberFormatException" in trace
+            or "Invalid value" in trace
+        ), trace[:500]
+    finally:
+        httpx.delete(f"{SETTINGS.connect_url}/connectors/{name}", timeout=30)
+        _connect_exec("rm", "-f", "/tmp/ic30.properties")
