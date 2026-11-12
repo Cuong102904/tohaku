@@ -28,7 +28,7 @@ from urllib.parse import quote
 
 import httpx
 import pytest
-from dagster import AssetSelection, DagsterInstance, materialize
+from dagster import AssetKey, AssetSelection, DagsterInstance, materialize
 from support.disruptive import requires_disruptive
 from support.lake import LakeFixture
 from support.producer import AVRO_DIR, TABLES, DebeziumFixtureProducer
@@ -416,6 +416,7 @@ def test_ic09_optimize_and_expire(world: World):
         instance=world.instance,
     )
     assert result.success, failure_text(result)
+    assert _retention_observed(world, INTENT) == 168  # watermark is fresh: the catalog minimum
     assert _files(world, 0, INTENT) == 1  # one received day, one file
     assert _files(world, 1, INTENT) == 1  # one business day, one file
     assert {name: world.count(name) for name in counts} == counts
@@ -456,6 +457,12 @@ def test_ic09_optimize_and_expire(world: World):
     materialize_lake(world)
     assert {name: world.count(name) for name in counts} == counts
     assert world.count(world.events(INTENT)) == counts[world.events(INTENT)]
+
+
+def _retention_observed(world: World, table: str) -> int:
+    records = world.instance.fetch_observations(AssetKey(["raw", table]), limit=1).records
+    observation = records[0].event_log_entry.asset_observation
+    return observation.metadata["expire_retention_hours"].value
 
 
 # -- IC-24 ----------------------------------------------------------------------------------------
@@ -700,14 +707,25 @@ def test_ic17_duplicate_rate(world: World):
 # -- IC-20 ----------------------------------------------------------------------------------------
 
 
-def test_ic20_watermark_check_goes_red_before_expiry_breaks_dbt(world: World):
+def test_ic20_maintenance_keeps_watermark_manual_expire_breaks_it(world: World):
     materialize_lake(world)  # the watermark is the current raw snapshot
     assert run_checks(world)[("events_watermark_valid", ATTEMPT)] is True
 
     raw_before = world.count(world.raw(ATTEMPT))
     emit_attempts(world, "ic20", 3, lsn_base=80_000)  # a newer raw snapshot
     world.sink.wait_commit(ATTEMPT, raw_before + 3)
-    expire_raw_snapshots(world, ATTEMPT)  # the watermark snapshot is gone
+
+    # The maintenance job expires raw only past the watermark: the check stays green.
+    tomorrow = (datetime.now(UTC) + timedelta(days=1)).date().isoformat()
+    result = maintenance.execute_in_process(
+        run_config={"ops": {"maintenance_tables": {"config": {"before_day": tomorrow}}}},
+        resources={"lake": world.resource},
+        instance=world.instance,
+    )
+    assert result.success, failure_text(result)
+    assert run_checks(world)[("events_watermark_valid", ATTEMPT)] is True
+
+    expire_raw_snapshots(world, ATTEMPT)  # manual expiry, fixed threshold: watermark is gone
 
     results = run_checks(world)
     assert results[("events_watermark_valid", ATTEMPT)] is False
