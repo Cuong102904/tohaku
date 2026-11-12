@@ -25,7 +25,7 @@ và `lakekeeper-init` đọc. Trino dùng cặp key này qua `trino-iceberg.prop
 khi đổi key phải đổi cả hai file.
 
 Container RustFS chạy với `user: "0"` vì file secret mode 600 thuộc user host, còn uid mặc định của image
-(10001) không đọc được; chấp nhận được cho POC một máy, cổng chỉ bind `127.0.0.1`.
+(10001) không đọc được; chỉ dùng ở local một máy, cổng chỉ bind `127.0.0.1`; môi trường thật: `infra/README.md`, mục "Yêu cầu môi trường thật".
 
 ## Tạo bucket
 

@@ -188,7 +188,7 @@ Chế độ `FULL_TRANSITIVE` đặt toàn cục nên áp cho tất cả; schema
   version mới hơn bản backup (khôi phục từ bản cũ làm message mới nhất không đọc được).
   **Khôi phục:** `scripts/registry-restore.sh <dump> <project>` vào `registry-db` **trống**, giữ nguyên id
   (dựng lại schema bằng tay làm đổi id và biến message cũ thành vô nghĩa).
-- **Ràng buộc cho môi trường thật:** `.data/cdc/registry-backup/` cùng máy với registry chỉ hợp lệ ở POC; bản backup là chìa khóa đọc toàn bộ Kafka nên phải lưu ở nơi khác máy chạy registry. Một registry cộng một `registry-db` là điểm lỗi duy nhất (HA không phải mục tiêu): hỏng cả máy thì CDC dừng và khôi phục phụ thuộc hoàn toàn vào bản backup.
+- **Ràng buộc cho môi trường thật:** `.data/cdc/registry-backup/` cùng máy với registry chỉ dùng ở local; bản backup là chìa khóa đọc toàn bộ Kafka nên phải lưu ở nơi khác máy chạy registry. Một registry cộng một `registry-db` là điểm lỗi duy nhất (HA không phải mục tiêu): hỏng cả máy thì CDC dừng và khôi phục phụ thuộc hoàn toàn vào bản backup.
 - **Cảnh báo backup cũ:** exporter đọc metadata của bản backup mới nhất của project (`TOHAKU_REGISTRY_BACKUP_PROJECT`,
   mặc định `tohaku-cdc`) và phơi `tohaku_registry_backup_lag_ids` = id schema mới nhất trong registry trừ `max_id`
   trong metadata. `CdcRegistryBackupStale` (warning) bắn khi giá trị này lớn hơn 0 liên tục 24 giờ. Chưa có backup nào

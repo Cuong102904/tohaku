@@ -17,7 +17,7 @@ Nền tảng dữ liệu cho một **PSP / payment gateway / payment orchestrato
 
 ## Trạng thái
 
-Đang ở **giai đoạn 1: POC**, xây từng lát cắt theo [decisions/006](docs/decisions/006-tech-stack-lakehouse.md). Đã có generator dữ liệu giả cho lát 1 ([simulator/](simulator/README.md)): `payment_intent` và `payment_attempt` của 12 tháng.
+Đang ở giai đoạn đầu của dự án thật: hoàn thiện nghiệp vụ và test toàn tuyến ở local trước khi lên production; xây từng lát cắt theo [decisions/006](docs/decisions/006-tech-stack-lakehouse.md). Đã có generator dữ liệu giả cho lát 1 ([simulator/](simulator/README.md)): `payment_intent` và `payment_attempt` của 12 tháng.
 
 Lát CDC 2 (PostgreSQL → Kafka) đã có code,
 unit test và kiểm tra runtime/monitoring trên stack cô lập. **Nghiệm thu với nguồn thật và benchmark
