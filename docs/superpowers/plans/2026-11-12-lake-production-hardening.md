@@ -157,6 +157,24 @@
 - [ ] **Step 4: IC-29** `test_ic29_checks_run_when_dbt_fails`: làm dbt fail (ví dụ `expire_raw_snapshots` thủ công như IC-20), `lake_checks_job.execute_in_process` vẫn thành công về mặt chạy, `events_watermark_valid` đỏ. Chạy unit + `-k ic29`. Expected: PASS.
 - [ ] **Step 5: Commit** `orchestration: job check riêng chạy mỗi 10 phút, không phụ thuộc dbt`.
 
+### Task 6b: dbt kích hoạt theo dữ liệu `raw` (spec §4.4b)
+
+**Files:**
+- Create: `src/tohaku_lake/raw_observe.py`, `tests/unit/test_raw_observe.py`
+- Modify: `src/tohaku_lake/assets_dbt.py` (translator trả `AutomationCondition.eager()` cho model; bỏ `lake_dbt_schedule`), `src/tohaku_lake/definitions.py`, `tests/unit/test_dbt_schedule.py`, `tests/integration/test_dagster_lake.py`, README module
+
+**Interfaces:**
+- `newest_data_snapshot_sql(table: str, prefix: str = "") -> str`: `SELECT snapshot_id FROM <raw$snapshots> WHERE operation <> 'replace' ORDER BY committed_at DESC LIMIT 1`
+- `raw_sources: list[SourceAsset]` — một `observable_source_asset` cho mỗi bảng, key `["raw", <bảng>]`, trả `DataVersion(str(id))`, bảng chưa có thì `DataVersion("none")`.
+- `raw_observe_job` (chọn `raw_sources`) và `raw_observe_schedule` cron `"* * * * *"`, `default_status=SCHEDULE_STATUS`.
+- Dbt asset: `LakeTranslator.get_automation_condition` trả `AutomationCondition.eager()` cho model, `None` cho source.
+
+- [ ] **Step 1: Unit test**: `test_newest_data_snapshot_sql` (chuỗi đúng, có `operation <> 'replace'`); `test_dbt_models_are_eager` (spec của mọi asset events/core có automation condition không rỗng); `test_no_time_schedule_for_dbt` (`Definitions` không còn `lake_dbt_schedule`, có `raw_observe_schedule`); bỏ các test lịch cũ của `evaluate_lake_schedule` nếu hàm bị xoá.
+- [ ] **Step 2: Chạy.** Expected: FAIL.
+- [ ] **Step 3: Cài đặt.**
+- [ ] **Step 4: Tích hợp** `test_ic32_observation_changes_only_on_data`: observe hai lần không có dữ liệu mới → cùng data version; phát dữ liệu, chờ commit → data version mới; chạy `maintenance` (optimize) → data version không đổi. Chạy unit + `-k ic32`. Expected: PASS.
+- [ ] **Step 5: Commit** `orchestration: dbt kích hoạt khi raw có snapshot dữ liệu mới, bỏ lịch 10 phút`.
+
 ### Task 7: Exporter trạng thái Dagster và alert
 
 **Files:**
@@ -175,6 +193,8 @@
 - [ ] **Step 1: Unit test `test_metrics.py`** trên `DagsterInstance.ephemeral()`, tạo run bằng `instance.add_run`/`execute_in_process` của job giả có tên `lake_dbt_job`:
   - `test_collect_without_runs`: không có sample `last_success` hay `last_run_failed`; `tohaku_lake_exporter_up == 1`
   - `test_last_success_and_failed`: run SUCCESS rồi run FAILURE → `last_success` = thời điểm kết thúc run SUCCESS, `last_run_failed == 1`
+  - `test_dbt_last_success_from_materialization`: `last_success{job="lake_dbt"}` lấy từ lần materialize gần nhất của `events/payment_intent`, kể cả khi run không mang tên `lake_dbt_job`
+  - `test_raw_last_change`: hai observation cùng data version rồi một observation khác version → `tohaku_lake_raw_last_change_timestamp_seconds` = thời điểm observation đổi version
   - `test_canceled_is_not_failed`: run gần nhất CANCELED → `last_run_failed == 0`
   - `test_check_failed`: đánh giá check `sink_lag` của `payment_intent` đỏ severity ERROR → `tohaku_lake_check_failed{check="sink_lag",table="payment_intent",severity="ERROR"} == 1`
   - `test_retention_from_observation`: observation `expire_retention_hours=202` → sample `{table="payment_intent"} == 202`
@@ -182,7 +202,7 @@
   - `test_instance_error_sets_up_zero`: instance raise → chỉ có `tohaku_lake_exporter_up 0`
 - [ ] **Step 2: Chạy.** Expected: FAIL.
 - [ ] **Step 3: Cài đặt** `metrics.py` (API Dagster 1.13.28: `instance.get_runs(RunsFilter(...), limit=…)`, `instance.event_log_storage.get_asset_check_execution_history(...)`, `instance.fetch_observations(...)`; builder đối chiếu chữ ký thật trong bản đã ghim).
-- [ ] **Step 4: Alert** trong `alerts.yml` nhóm `lake`, đúng 5 alert và ngưỡng ở Global Constraints. `LakeDbtStale`: `time() - tohaku_lake_job_last_success_timestamp_seconds{job="lake_dbt_job"} > 1800` **hoặc** `absent(...)` với `for: 30m`. Mỗi alert có một ca bắn và một ca không bắn trong `alerts.test.yml`, kèm ca stack mới chưa có run (Review Focus 3).
+- [ ] **Step 4: Alert** trong `alerts.yml` nhóm `lake`, đúng 5 alert và ngưỡng ở Global Constraints. `LakeDbtStale`: `max(tohaku_lake_raw_last_change_timestamp_seconds) > tohaku_lake_job_last_success_timestamp_seconds{job="lake_dbt"}` và `time() - max(tohaku_lake_raw_last_change_timestamp_seconds) > 1800` (spec §4.4b). Mỗi alert có một ca bắn và một ca không bắn trong `alerts.test.yml`, kèm ca stack mới chưa có run (Review Focus 3).
 - [ ] **Step 5: Chạy** unit; `promtool test rules infra/monitoring/prometheus/alerts.test.yml` (cách gọi như `cdc.yml`); runtime: `curl -s 127.0.0.1:<cổng>/metrics` (cổng host `127.0.0.1:${TOHAKU_DAGSTER_EXPORTER_PORT:-19406}`) có `tohaku_lake_exporter_up 1`; target trong Prometheus `up`. Expected: tất cả xanh.
 - [ ] **Step 6: Commit** `monitoring: exporter trạng thái Dagster và alert cho dbt, bảo trì, check, ngưỡng giữ snapshot`.
 

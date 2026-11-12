@@ -96,6 +96,16 @@ Thiết kế: nhánh `start is none` đọc `raw` qua `from_sql = <raw_relation>
 
 Thêm job `lake_checks_job` chỉ gồm 7 asset check, lịch mỗi 10 phút lệch 5 phút với dbt, không dùng pool. Check vẫn chạy khi dbt fail, đó là lúc `raw_to_events_lag`, `sink_lag`, `events_watermark_valid` cần nhất. Builder quyết định có giữ check trong `lake_dbt_job` hay không.
 
+### 4.4b dbt chạy khi `raw` có dữ liệu mới, không theo giờ
+
+**[chốt]** (người yêu cầu, 2026-11-12): kích hoạt dbt theo dữ liệu, đúng mô hình asset của Dagster.
+
+- `raw/<bảng>` là *observable source asset*: hàm observe đọc `snapshot_id` mới nhất có `operation <> 'replace'` trong `raw.<bảng>$snapshots` và trả `DataVersion(str(snapshot_id))`. Snapshot của `optimize` không đổi data version, nên compaction không kích hoạt dbt.
+- Job `raw_observe_job` chạy observe mỗi phút (schedule) **[phán đoán]**.
+- `lake_dbt` có `AutomationCondition.eager()`; sensor automation mặc định của Dagster bật. Bỏ `lake_dbt_schedule`. Chặn chạy chồng giữ nguyên (tag và pool); `eager()` vốn không phát run khi đang có run.
+- `lake_dbt_job` vẫn còn để chạy tay.
+- Alert `LakeDbtStale` đổi nghĩa: `raw` có dữ liệu mới (data version đổi) mà `events` chưa được materialize thành công sau đó quá 30 phút. Exporter phơi thêm `tohaku_lake_raw_last_change_timestamp_seconds{table}` (thời điểm observation đổi data version) và tính `last_success` của dbt theo lần materialize thành công gần nhất của asset `events/<bảng>`, không theo tên job (run do automation không mang tên `lake_dbt_job`).
+
 ### 4.5 Báo động cho phía Dagster
 
 Monitoring hiện chỉ có Prometheus (không có Alertmanager, không có kênh thông báo), nên mọi thứ phải thành metric. Thêm exporter **[phán đoán]** theo mẫu `connect-status-exporter`: lệnh `metrics` trong package `tohaku_lake`, đọc Dagster qua GraphQL của webserver, phơi:
@@ -110,7 +120,7 @@ Alert mới trong `alerts.yml`, có test trong `alerts.test.yml`:
 
 | Alert | Điều kiện | Mức |
 |---|---|---|
-| `LakeDbtStale` | không có `lake_dbt_job` thành công trong 30 phút | critical |
+| `LakeDbtStale` | `raw` đổi data version mà `events` chưa materialize thành công sau đó quá 30 phút (§4.4b) | critical |
 | `LakeMaintenanceStale` | không có `maintenance` thành công trong 26 giờ | warning |
 | `LakeCheckFailed` | check severity ERROR đỏ liên tục 15 phút | critical |
 | `LakeRawRetentionExtended` | ngưỡng §3.1 trên 168 giờ liên tục 24 giờ | warning |
