@@ -9,25 +9,11 @@ from tohaku_lake.checks import (
     events_offset_sql,
     events_watermark_valid_sql,
     newest_consumed,
-    no_duplicate_key_sql,
     raw_has_no_delete_files_sql,
     raw_offsets_sql,
     raw_to_events_lag_sql,
     sink_lag_violations,
 )
-
-
-def test_no_duplicate_key_counts_distinct_composite_key_and_lsn_in_stg():
-    sql = no_duplicate_key_sql("payment_attempt")
-    assert "count(*)" in sql
-    assert "count(distinct (attempt_id, merchant_id, source_lsn))" in sql
-    assert 'FROM iceberg.core."stg_payment_attempt"' in sql
-
-
-def test_no_duplicate_key_uses_the_intent_key_and_the_prefix():
-    sql = no_duplicate_key_sql("payment_intent", prefix="test_abc123_")
-    assert "count(distinct (payment_id, merchant_id, source_lsn))" in sql
-    assert 'FROM iceberg.test_abc123_core."stg_payment_intent"' in sql
 
 
 def test_delete_has_payload_looks_in_events_for_deletes_without_key():
@@ -76,7 +62,6 @@ def test_raw_offsets_groups_by_kafka_partition():
 def test_all_checks_registered():
     names = {spec.name for check in ALL_CHECKS for spec in check.check_specs}
     assert names == {
-        "no_duplicate_key",
         "delete_has_payload",
         "raw_to_events_lag",
         "events_watermark_valid",
@@ -85,12 +70,12 @@ def test_all_checks_registered():
         "sink_lag",
         "raw_schema_matches_type_map",
     }
-    assert len(ALL_CHECKS) == 8
+    assert len(ALL_CHECKS) == 7
 
 
 def test_unknown_table_is_rejected():
     with pytest.raises(ValueError):
-        no_duplicate_key_sql("refund")
+        delete_has_payload_sql("refund")
 
 
 TOPIC = "tohaku.oltp.public.payment_attempt"

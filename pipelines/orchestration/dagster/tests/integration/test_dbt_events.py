@@ -97,7 +97,8 @@ class World:
             "--log-path",
             str(self.target_dir / "logs"),
             "--vars",
-            json.dumps({"schema_prefix": self.lake.prefix, **(variables or {})}),  # valid YAML
+            # ci_guards: the CI-only dbt tests (uniqueness of core.stg_) run in every test here.
+            json.dumps({"schema_prefix": self.lake.prefix, "ci_guards": True, **(variables or {})}),
         ]
         result = subprocess.run(command, capture_output=True, text=True, cwd=project)
         output = f"{result.stdout}\n{result.stderr}"

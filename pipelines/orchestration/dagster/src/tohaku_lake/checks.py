@@ -35,15 +35,6 @@ def _key_columns(source: str) -> tuple[str, ...]:
 # -- SQL ------------------------------------------------------------------------------------------
 
 
-def no_duplicate_key_sql(source: str, prefix: str = "") -> str:
-    """After the technical dedup of ``core.stg_<table>`` no (pk, source_lsn) repeats."""
-    columns = ", ".join((*_key_columns(source), "source_lsn"))
-    return (
-        f"SELECT count(*), count(distinct ({columns})) "
-        f"FROM {qualified('core', 'stg_' + source, prefix)}"
-    )
-
-
 def delete_has_payload_sql(source: str, prefix: str = "") -> str:
     missing = " OR ".join(f"{column} IS NULL" for column in _key_columns(source))
     return (
@@ -195,30 +186,6 @@ def _missing(layer: str, source: str, name: str, table: str) -> AssetCheckResult
         passed=True,
         metadata={"note": f"{table} does not exist yet"},
     )
-
-
-@multi_asset_check(
-    specs=_specs(
-        "no_duplicate_key", "count(*) = count(distinct (pk, source_lsn)) in core.stg_", "core"
-    ),
-)
-def no_duplicate_key(
-    context: AssetCheckExecutionContext, lake: LakeResource
-) -> Iterator[AssetCheckResult]:
-    existing = _existing(lake, "core")
-    for source in SOURCE_TABLES:
-        if f"stg_{source}" not in existing:
-            yield _missing("core", source, "no_duplicate_key", f"stg_{source}")
-            continue
-        total, distinct = trino.query(
-            no_duplicate_key_sql(source, lake.schema_prefix), lake.trino_url
-        )[0]
-        yield AssetCheckResult(
-            asset_key=_asset("core", source),
-            check_name="no_duplicate_key",
-            passed=total == distinct,
-            metadata={"rows": total, "distinct_keys": distinct, "duplicates": total - distinct},
-        )
 
 
 @multi_asset_check(
@@ -453,7 +420,6 @@ def raw_schema_matches_type_map(
 
 
 ALL_CHECKS = [
-    no_duplicate_key,
     delete_has_payload,
     raw_to_events_lag,
     events_watermark_valid,

@@ -198,8 +198,9 @@ def _raw_count_or_zero(world: World, table: str) -> int:
     return world.count(world.raw(table)) if exists else 0
 
 
-def _dbt_cli(world: World, *args: str) -> str:
-    """The dbt CLI against this run's namespaces (for what the asset does not do: --full-refresh)."""
+def _dbt_cli(world: World, *args: str, ci_guards: bool = False, expect_ok: bool = True) -> str:
+    """The dbt CLI against this run's namespaces (for what the asset does not do: --full-refresh,
+    and the CI-only guards of ``ci_guards``)."""
     with tempfile.TemporaryDirectory() as target:
         result = subprocess.run(
             [
@@ -215,13 +216,15 @@ def _dbt_cli(world: World, *args: str) -> str:
                 "--log-path",
                 target,
                 "--vars",
-                f'{{"schema_prefix": "{world.lake.prefix}"}}',
+                json.dumps({"schema_prefix": world.lake.prefix, "ci_guards": ci_guards}),
             ],
             capture_output=True,
             text=True,
             cwd=DBT_PROJECT,
         )
-    assert result.returncode == 0, f"dbt {args} failed:\n{result.stdout}\n{result.stderr}"
+    assert (result.returncode == 0) is expect_ok, (
+        f"dbt {args}: exit {result.returncode}\n{result.stdout}\n{result.stderr}"
+    )
     return result.stdout
 
 
@@ -373,15 +376,18 @@ def test_ic11_checks(world: World):
         f"CREATE TABLE {stg} AS SELECT * FROM {events} "
         f"UNION ALL SELECT * FROM {events} WHERE attempt_id = 'ic11_0'"
     )
-    results = run_checks(world)
-    assert results[("no_duplicate_key", STG_ATTEMPT)] is False
-    assert results[("no_duplicate_key", STG_INTENT)] is True
-    assert results[("delete_has_payload", ATTEMPT)] is True
+    # The uniqueness of stg_ is a CI guard (dbt tests under var ci_guards), not a production check:
+    # cdc_dedup makes it true by construction, so only a change of the stg_ definition breaks it.
+    out = _dbt_cli(world, "test", "--select", STG_ATTEMPT, ci_guards=True, expect_ok=False)
+    assert "FAIL=1" in out, out
+    _dbt_cli(world, "test", "--select", STG_INTENT, ci_guards=True)
+    assert run_checks(world)[("delete_has_payload", ATTEMPT)] is True
 
-    # Repair: drop the stand-in; the next dbt run recreates the view.
+    # Repair: drop the stand-in; the next dbt run recreates the view and the guard passes.
     trino.execute(f"DROP TABLE {stg}")
     materialize_lake(world)
     assert all(run_checks(world).values())
+    _dbt_cli(world, "test", "--select", STG_ATTEMPT, ci_guards=True)
 
 
 # -- IC-09 ----------------------------------------------------------------------------------------

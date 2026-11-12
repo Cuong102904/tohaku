@@ -245,6 +245,8 @@ Giữ các IC của spec cũ, đổi tên bảng và namespace. Thay đổi kỳ
 | IC-06 | Sinh lại cùng 50 event | `raw` 150, `events` 150, `core.stg_` 100 |
 | IC-08 | Full refresh | bằng incremental, không còn khóa `allow_full_refresh` |
 | IC-11 | Check Dagster | `no_duplicate_key` chạy trên `core.stg_<bảng>` và xanh với dữ liệu sạch; hàm SQL của check nhận tên bảng, test trỏ nó vào một bảng test có dòng trùng để thấy đỏ |
+
+> Cập nhật 2026-11-13 (review `refactor/raw-events-core`): bỏ check Dagster `no_duplicate_key`. Với `cdc_dedup` check này không bao giờ đỏ ở production mà vẫn quét cả bảng mỗi 10 phút. IC-11 giờ kiểm tính duy nhất bằng test `unique` của dbt trên `stg_`, chỉ bật khi `ci_guards: true` (chạy trong CI), vẫn đỏ khi thay `stg_` bằng bảng có dòng trùng.
 | IC-14 | Replay từ Kafka | `events` có thêm bản trùng, `core.stg_` không đổi số dòng |
 | IC-16 (mới) | Logic flatten sai rồi sửa | Cố tình đặt sai một kiểu trong `cdc_type_map`, build, sửa, `--full-refresh`; `events` đúng và đủ dòng so với `raw` |
 | IC-17 (mới) | `duplicate_rate` | Sinh bản trùng đã biết, chỉ số khớp |
