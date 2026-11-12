@@ -29,6 +29,10 @@ from urllib.parse import quote
 import httpx
 import pytest
 from dagster import AssetKey, AssetSelection, DagsterInstance, materialize
+
+# Not re-exported at the top level in Dagster 1.13 (pinned): observe a source in-process.
+from dagster._core.definitions.observe import observe
+from support import s3
 from support.disruptive import requires_disruptive
 from support.lake import LakeFixture
 from support.producer import AVRO_DIR, TABLES, DebeziumFixtureProducer
@@ -39,6 +43,7 @@ from tohaku_lake import kafka_admin, trino
 from tohaku_lake.assets_dbt import dbt_resource, lake_dbt
 from tohaku_lake.checks import ALL_CHECKS, DUPLICATE_RATE_WARN
 from tohaku_lake.maintenance import maintenance
+from tohaku_lake.raw_observe import raw_sources
 from tohaku_lake.registry import delete_subject
 from tohaku_lake.resources import LakeResource
 from tohaku_lake.settings import Settings
@@ -356,7 +361,7 @@ def test_ic11_checks(world: World):
     materialize_lake(world)
 
     results = run_checks(world)
-    assert len(results) == 14  # 7 checks x 2 tables
+    assert len(results) == 2 * len(ALL_CHECKS)  # every check on both tables
     assert all(results.values()), results
 
     # core.stg_ is a view, so a duplicate is planted by standing a table of that name in for it.
@@ -510,6 +515,42 @@ def test_ic24_new_data_after_compaction_loads_incrementally(world: World):
     assert _watermark(world, INTENT) != watermark_before
 
 
+# -- IC-32 ----------------------------------------------------------------------------------------
+
+
+def _observed_version(world: World, table: str) -> str:
+    result = observe(
+        [source for source in raw_sources if source.key == AssetKey(["raw", table])],
+        resources=world.resources,
+        instance=world.instance,
+    )
+    assert result.success
+    records = world.instance.fetch_observations(AssetKey(["raw", table]), limit=1).records
+    return records[0].event_log_entry.asset_observation.tags["dagster/data_version"]
+
+
+def test_ic32_observation_changes_only_on_data(world: World):
+    """dbt is triggered by the data version of raw (spec 2026-11-12 section 4.4b): it moves with
+    a sink commit, not with time and not with compaction."""
+    first = _observed_version(world, INTENT)
+    assert _observed_version(world, INTENT) == first
+
+    before = world.count(world.raw(INTENT))
+    emit_intents(world, "ic32", 3, lsn_base=95_000)
+    world.sink.wait_commit(INTENT, before + 3)
+    after_commit = _observed_version(world, INTENT)
+    assert after_commit != first
+
+    tomorrow = (datetime.now(UTC) + timedelta(days=1)).date().isoformat()
+    result = maintenance.execute_in_process(
+        run_config={"ops": {"maintenance_tables": {"config": {"before_day": tomorrow}}}},
+        resources={"lake": world.resource},
+        instance=world.instance,
+    )
+    assert result.success, failure_text(result)
+    assert _observed_version(world, INTENT) == after_commit
+
+
 @pytest.fixture(scope="module")
 def big() -> Iterator[World]:
     """Own run id and connector with 5 MB S3 multipart parts (threshold 1.0): every data file
@@ -529,38 +570,8 @@ def big() -> Iterator[World]:
         _teardown(world)
 
 
-def _sink_keys() -> tuple[str, str]:
-    values = dict(
-        line.split("=", 1) for line in SINK_SECRET.read_text().splitlines() if "=" in line
-    )
-    return values["access-key"].strip(), values["secret-key"].strip()
-
-
 def _s3_etag(file_path: str) -> str:
-    """ETag of an object on RustFS (SigV4 HEAD; the credential goes through curl's stdin)."""
-    bucket_key = file_path.removeprefix("s3://")
-    access, secret = _sink_keys()
-    port = os.environ.get("TOHAKU_RUSTFS_PORT", "19000")
-    result = subprocess.run(
-        [
-            "curl",
-            "-sS",
-            "-I",
-            "--aws-sigv4",
-            "aws:amz:us-east-1:s3",
-            "-K",
-            "-",
-            f"http://127.0.0.1:{port}/{bucket_key}",
-        ],
-        input=f'user = "{access}:{secret}"\n',
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    for line in result.stdout.splitlines():
-        if line.lower().startswith("etag:"):
-            return line.split(":", 1)[1].strip().strip('"')
-    raise AssertionError(f"no ETag in HEAD answer: {result.stdout.splitlines()[:1]}")
+    return s3.etag(file_path)
 
 
 def test_ic09_multipart_large_file(big: World):
@@ -737,6 +748,10 @@ def test_ic20_maintenance_keeps_watermark_manual_expire_breaks_it(world: World):
     assert not failed.success
     assert "full-refresh" in failure_text(failed), failure_text(failed)
     assert world.count(world.events(ATTEMPT)) == raw_before  # nothing half-loaded
+
+    # IC-29: with dbt failing, the checks alone (lake_checks_job's selection) still run and
+    # report the cause (spec 2026-11-12 section 4.4).
+    assert run_checks(world)[("events_watermark_valid", ATTEMPT)] is False
 
     _dbt_cli(world, "run", "--select", "events", "--full-refresh")
     materialize_lake(world)

@@ -1,22 +1,26 @@
-"""Dagster code location: ``dagster dev -m tohaku_lake.definitions``.
+"""Dagster code location: ``dagster code-server start -m tohaku_lake.definitions``.
 
-1 asset (the dbt ``events`` and ``core`` models), 7 asset checks (each on both source tables),
-2 jobs (``lake_dbt_job``, ``maintenance``) and 2 schedules. Schedules start STOPPED unless
+The dbt ``events`` and ``core`` models (one asset, requested by the automation sensor when raw
+has new data), the observable sources ``raw/<table>``, the asset checks (each on both source
+tables), 4 jobs (``lake_dbt_job`` for manual runs, ``maintenance``, ``lake_checks_job``,
+``raw_observe_job``), 3 schedules and 1 automation sensor. Schedules and sensor start STOPPED unless
 ``TOHAKU_DAGSTER_SCHEDULES=running``: turn them on once the production ``raw`` tables exist (a
 dbt run on a missing source fails).
 """
 
-from dagster import Definitions, ScheduleDefinition
-
-from .assets_dbt import (
-    SCHEDULE_STATUS,
-    dbt_resource,
-    lake_dbt,
-    lake_dbt_job,
-    lake_dbt_schedule,
+from dagster import (
+    AssetSelection,
+    AutomationConditionSensorDefinition,
+    DefaultSensorStatus,
+    Definitions,
+    ScheduleDefinition,
+    define_asset_job,
 )
+
+from .assets_dbt import SCHEDULE_STATUS, dbt_resource, lake_dbt, lake_dbt_job
 from .checks import ALL_CHECKS
 from .maintenance import maintenance
+from .raw_observe import raw_observe_job, raw_observe_schedule, raw_sources
 from .resources import LakeResource
 
 maintenance_schedule = ScheduleDefinition(
@@ -27,12 +31,33 @@ maintenance_schedule = ScheduleDefinition(
     default_status=SCHEDULE_STATUS,
 )
 
-SCHEDULES = [lake_dbt_schedule, maintenance_schedule]
+# The checks on their own (spec 2026-11-12 section 4.4): a failed dbt run skips the checks it
+# carries, which is exactly when raw_to_events_lag, sink_lag and events_watermark_valid matter.
+# No pool: the checks only read. The checks also stay in lake_dbt_job, so each load reports at once.
+lake_checks_job = define_asset_job("lake_checks_job", selection=AssetSelection.checks(*ALL_CHECKS))
+lake_checks_schedule = ScheduleDefinition(
+    name="lake_checks_schedule",
+    job=lake_checks_job,
+    cron_schedule="5-59/10 * * * *",  # between two dbt ticks
+    execution_timezone="UTC",
+    default_status=SCHEDULE_STATUS,
+)
+
+SCHEDULES = [raw_observe_schedule, maintenance_schedule, lake_checks_schedule]
+
+# Evaluates AutomationCondition.eager() of the dbt models every 30 seconds; same default status
+# as the schedules.
+lake_automation_sensor = AutomationConditionSensorDefinition(
+    "lake_automation_sensor",
+    target=AssetSelection.assets(lake_dbt),
+    default_status=DefaultSensorStatus(SCHEDULE_STATUS.value),
+)
 
 defs = Definitions(
-    assets=[lake_dbt],
+    assets=[lake_dbt, *raw_sources],
     asset_checks=ALL_CHECKS,
-    jobs=[lake_dbt_job, maintenance],
+    jobs=[lake_dbt_job, maintenance, lake_checks_job, raw_observe_job],
     schedules=SCHEDULES,
+    sensors=[lake_automation_sensor],
     resources={"dbt": dbt_resource(), "lake": LakeResource.from_settings()},
 )
