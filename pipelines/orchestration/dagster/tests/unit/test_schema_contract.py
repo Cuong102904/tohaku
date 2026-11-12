@@ -3,6 +3,7 @@ plus ``contract_findings`` / ``assert_contract`` with a scripted Trino and regis
 
 from pathlib import Path
 
+import httpx
 import pytest
 
 from tohaku_lake import schema_contract as sc
@@ -191,3 +192,25 @@ def test_assert_contract_passes_on_warn_only(monkeypatch):
     warn = sc.Finding("WARN", "extra", "new column")
     monkeypatch.setattr(sc, "contract_findings", lambda lake, project: {"payment_intent": [warn]})
     sc.assert_contract(_lake(), DBT)
+
+
+def _registry_down(subject):
+    raise httpx.ConnectError("connection refused")
+
+
+def test_registry_outage_is_a_warning_not_a_block(monkeypatch):
+    """The load reads raw only: a registry outage must not stop it (only a WARN)."""
+    type_map = _intent_map()
+    _patch(monkeypatch, _Scripted(raw=_raw_for(type_map), events=None), _registry_down)
+    findings = sc.contract_findings(_lake(), DBT)["payment_intent"]
+    assert [f.severity for f in findings] == ["WARN"]
+    assert "registry unreachable" in findings[0].message
+    sc.assert_contract(_lake(), DBT)  # does not raise
+
+
+def test_registry_outage_keeps_the_lake_side_rules(monkeypatch):
+    type_map = _intent_map()
+    retyped = _raw_for(type_map, **{type_map[0]["name"]: "double"})
+    _patch(monkeypatch, _Scripted(raw=retyped, events=None), _registry_down)
+    with pytest.raises(sc.SchemaContractError, match="retyped in raw"):
+        sc.assert_contract(_lake(), DBT)

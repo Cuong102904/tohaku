@@ -32,7 +32,7 @@
   "iceberg.tables.auto-create-props.write.format.default": "parquet",
   "iceberg.tables.auto-create-props.write.parquet.compression-codec": "zstd",
   "iceberg.tables.auto-create-props.write.target-file-size-bytes": "134217728",
-  "iceberg.tables.auto-create-props.history.expire.max-snapshot-age-ms": "604800000",
+  "iceberg.tables.auto-create-props.history.expire.max-snapshot-age-ms": "2592000000",
   "iceberg.tables.auto-create-props.write.metadata.delete-after-commit.enabled": "true",
   "iceberg.tables.auto-create-props.write.metadata.previous-versions-max": "2016",
   "iceberg.control.topic": "{{CONTROL_TOPIC}}",

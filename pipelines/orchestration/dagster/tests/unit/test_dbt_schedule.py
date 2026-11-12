@@ -98,3 +98,49 @@ def test_no_time_schedule_for_dbt():
     names = {schedule.name for schedule in defs.schedules}
     assert "lake_dbt_schedule" not in names
     assert "raw_observe_schedule" in names
+
+
+# -- manifest freshness (the asset graph comes from the manifest) ---------------------------------
+
+
+def _project(tmp_path: Path) -> tuple[Path, Path]:
+    import os
+
+    (tmp_path / "models").mkdir()
+    model = tmp_path / "models" / "events.sql"
+    model.write_text("select 1")
+    (tmp_path / "target").mkdir()
+    manifest = tmp_path / "target" / "manifest.json"
+    manifest.write_text("{}")
+    os.utime(model, (1_000, 1_000))
+    os.utime(manifest, (2_000, 2_000))
+    return model, manifest
+
+
+def test_manifest_missing_is_stale(tmp_path):
+    from tohaku_lake.assets_dbt import manifest_is_stale
+
+    assert manifest_is_stale(tmp_path, tmp_path / "target" / "manifest.json")
+
+
+def test_manifest_newer_than_sources_is_fresh(tmp_path):
+    import os
+
+    from tohaku_lake.assets_dbt import manifest_is_stale
+
+    _model, manifest = _project(tmp_path)
+    run_artefact = tmp_path / "target" / "run-abc" / "run_results.json"
+    run_artefact.parent.mkdir()
+    run_artefact.write_text("{}")
+    os.utime(run_artefact, (3_000, 3_000))  # dbt output never counts as a source change
+    assert not manifest_is_stale(tmp_path, manifest)
+
+
+def test_manifest_older_than_a_model_is_stale(tmp_path):
+    import os
+
+    from tohaku_lake.assets_dbt import manifest_is_stale
+
+    model, manifest = _project(tmp_path)
+    os.utime(model, (3_000, 3_000))
+    assert manifest_is_stale(tmp_path, manifest)

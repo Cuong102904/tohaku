@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from tohaku_lake.maintenance import RAW_RETENTION_CAP_HOURS
+
 REPO = Path(__file__).resolve().parents[5]
 MODULE = REPO / "pipelines" / "ingestion" / "iceberg-sink"
 RENDER = MODULE / "scripts" / "render.sh"
@@ -78,7 +80,11 @@ def test_table_properties_are_set_by_config_not_sink_defaults(config):
     assert config[props + "write.format.default"] == "parquet"
     assert config[props + "write.parquet.compression-codec"] == "zstd"
     assert config[props + "write.target-file-size-bytes"] == "134217728"
-    assert config[props + "history.expire.max-snapshot-age-ms"] == "604800000"
+    # Never shorter than the longest raw retention of the maintenance job: an engine that expires
+    # by the table property alone must not drop the snapshot the next events load starts from.
+    assert int(config[props + "history.expire.max-snapshot-age-ms"]) == (
+        RAW_RETENTION_CAP_HOURS * 3600 * 1000
+    )
     assert config[props + "write.metadata.delete-after-commit.enabled"] == "true"
     assert config[props + "write.metadata.previous-versions-max"] == "2016"
 
