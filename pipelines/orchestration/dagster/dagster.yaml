@@ -19,12 +19,18 @@ storage:
 
 # A run whose worker died (OOM, container restart) is marked FAILURE instead of holding the run
 # tag and the dbt_lake pool forever. The default launcher cannot resume a run, so none is resumed;
-# the next schedule tick starts a new load (an Iceberg commit is all or nothing).
+# run_retries below starts a new one (an Iceberg commit is all or nothing).
 run_monitoring:
   enabled: true
   start_timeout_seconds: 180
   cancel_timeout_seconds: 180
   poll_interval_seconds: 60
+
+# Honours the dagster/max_retries tag of the dbt runs (tohaku_lake.assets_dbt.DBT_RUN_TAGS) and of
+# the maintenance job. Without this block the tag is ignored. Runs without the tag are not retried.
+run_retries:
+  enabled: true
+  max_retries: 0
 
 # Runs go through the queue, so the limits below make a second run wait instead of overlapping.
 run_coordinator:

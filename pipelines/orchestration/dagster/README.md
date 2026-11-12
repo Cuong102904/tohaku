@@ -34,7 +34,8 @@ Bốn service, cùng một image và cùng `dagster.yaml` (spec 2026-11-12 §4.1
 
 - Secret: `.secrets/dagster-db-password` (một dòng, mode 600; `TOHAKU_DAGSTER_DB_PASSWORD_FILE`). `infra/services/dagster/entrypoint.sh` đưa nó vào biến `DAGSTER_PG_PASSWORD` mà `dagster.yaml` đọc; Dagster không đọc secret từ file.
 - `dagster.yaml` ghi rõ `scheme: postgresql+psycopg2`: SQLAlchemy 2.1 mặc định dùng psycopg 3, còn `dagster-postgres` cài psycopg2.
-- `run_monitoring`: run mất worker (OOM, restart container) bị đánh FAILURE sau 180 giây thay vì giữ tag và pool mãi; launcher mặc định không resume, tick sau chạy lại (commit Iceberg là tất cả hoặc không).
+- `run_monitoring`: run mất worker (OOM, restart container) bị đánh FAILURE sau 180 giây thay vì giữ tag và pool mãi; launcher mặc định không resume, `run_retries` khởi một run mới (commit Iceberg là tất cả hoặc không).
+- `run_retries`: bật để tag `dagster/max_retries` có hiệu lực. Mọi run dbt (do sensor hay chạy tay qua `lake_dbt_job`) mang `DBT_RUN_TAGS`: tag `tohaku/dbt-lake`, `dagster/max_runtime` 1800 giây và tối đa 3 lần retry. Cần retry vì `eager` chỉ yêu cầu run khi `raw` có snapshot mới: không retry thì một lần nạp lỗi phải chờ commit kế tiếp của sink, có thể rất lâu khi nguồn im.
 - Volume `dagster-home` của bản cũ (`dagster dev`, SQLite) không được migrate: chưa chạy production, lịch sử run không cần giữ. Có thể xoá bằng `docker volume rm tohaku-cdc_dagster-home` khi không còn service nào dùng.
 - Mount `pipelines/transform/dbt` (đọc ghi: dbt viết artefact vào `target/`, đã gitignore). Chạy với uid của chủ repo (`TOHAKU_SECRET_UID`, mặc định 1000). Profile dbt ở `dbt_profiles/profiles.yml` (`DBT_PROFILES_DIR`), đọc host/port Trino từ `TOHAKU_TRINO_HOST`/`TOHAKU_TRINO_PORT` (container: `trino:8080`; host: `127.0.0.1:18080`).
 
@@ -52,14 +53,13 @@ Cổng mặc định là 13001 vì Grafana (profile `monitoring`) giữ 13000.
 
 | Lịch | Cron | Job | Việc |
 |---|---|---|---|
-| `lake_dbt_schedule` | `*/10 * * * *` | `lake_dbt_job` | một run `dbt build`; bỏ qua tick (`SkipReason`) khi một run của job còn `QUEUED`/`STARTING`/`STARTED`/`CANCELING` |
 | `maintenance_schedule` | `0 3 * * *` | `maintenance` | một op: `optimize` partition **trước hôm nay** của `raw` (`kafka_ts < TIMESTAMP '<hôm nay> 00:00:00 UTC'`) và `events` (`source_ts < TIMESTAMP '<hôm nay> 00:00:00'`), rồi `expire_snapshots` và `remove_orphan_files` với ngưỡng 7 ngày. **Không bao giờ xoá dòng của `raw`.** |
 
 Các lịch mặc định **STOPPED**; bật trong UI, hoặc đặt `TOHAKU_DAGSTER_SCHEDULES=running`. Lý do: bảng `raw.<bảng>` chỉ có sau khi sink nhận event đầu tiên, và dbt build lỗi khi source chưa có. Job bảo trì bỏ qua bảng chưa tồn tại.
 
 **Ngưỡng 7 ngày không có đường tắt.** Đó cũng là mức tối thiểu của catalog Trino 484, nên job không cần `SET SESSION`; một retention ngắn hơn bị Trino từ chối (IC-09 kiểm). Hệ quả: nếu dbt không chạy thành công hơn 7 ngày thì snapshot mốc của `events` bị expire và lần chạy sau lỗi có hướng dẫn `dbt run --full-refresh`; check `events_watermark_valid` đỏ từ trước đó.
 
-**Chạy đồng thời.** Hai lần nạp chồng nhau sẽ cùng đọc một khoảng snapshot của `raw` và cùng append, sinh dòng trùng trong `events` (stg_ vẫn gộp được, nhưng không nên). Ba lớp chặn: (1) lịch bỏ qua tick khi run trước chưa xong; (2) mọi run của `lake_dbt_job` mang tag `tohaku/dbt-lake`, `dagster.yaml` giới hạn tag đó còn 1 run (run coordinator có hàng đợi); (3) asset dbt nằm trong pool `dbt_lake` (giới hạn 1, `concurrency.pools.default_limit`), bao cả lần khởi từ trang asset (không mang tag của job). Giữa các thành phần khác: sink chỉ append vào `raw`, dbt chỉ append vào `events`, `optimize` là rewrite. Iceberg cho append và rewrite commit song song (rewrite chỉ xung đột khi file nó viết lại bị xoá), commit thua thì thử lại trên metadata mới. `optimize` không đụng partition hôm nay nơi sink đang ghi. `remove_orphan_files` chỉ xoá file cũ hơn 7 ngày nên không xoá file sink hay dbt đang viết dở. Compaction của `raw` tạo snapshot "replace": lần nạp kế tiếp đọc qua nó và không thêm dòng (IC-09).
+**Chạy đồng thời.** Hai lần nạp chồng nhau sẽ cùng đọc một khoảng snapshot của `raw` và cùng append, sinh dòng trùng trong `events` (stg_ vẫn gộp được, nhưng không nên). Ba lớp chặn: (1) `eager` không yêu cầu run mới khi một run của asset đang chạy; (2) mọi run dbt (sensor `lake_automation_sensor` và `lake_dbt_job`) mang tag `tohaku/dbt-lake`, `dagster.yaml` giới hạn tag đó còn 1 run (run coordinator có hàng đợi); (3) asset dbt nằm trong pool `dbt_lake` (giới hạn 1, `concurrency.pools.default_limit`), bao cả lần khởi từ trang asset (không mang tag của job). Giữa các thành phần khác: sink chỉ append vào `raw`, dbt chỉ append vào `events`, `optimize` là rewrite. Iceberg cho append và rewrite commit song song (rewrite chỉ xung đột khi file nó viết lại bị xoá), commit thua thì thử lại trên metadata mới. `optimize` không đụng partition hôm nay nơi sink đang ghi. `remove_orphan_files` chỉ xoá file cũ hơn 7 ngày nên không xoá file sink hay dbt đang viết dở. Compaction của `raw` tạo snapshot "replace": lần nạp kế tiếp đọc qua nó và không thêm dòng (IC-09).
 
 ### Asset check
 

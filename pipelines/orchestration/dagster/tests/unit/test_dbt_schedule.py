@@ -6,7 +6,14 @@ from pathlib import Path
 import yaml
 from dagster import DagsterInstance
 
-from tohaku_lake.assets_dbt import DBT_CONCURRENCY_TAG, DBT_POOL, dbt_vars, lake_dbt, lake_dbt_job
+from tohaku_lake.assets_dbt import (
+    DBT_CONCURRENCY_TAG,
+    DBT_POOL,
+    DBT_RUN_TAGS,
+    dbt_vars,
+    lake_dbt,
+    lake_dbt_job,
+)
 
 DAGSTER_YAML = Path(__file__).resolve().parents[2] / "dagster.yaml"
 
@@ -19,6 +26,22 @@ def test_dbt_vars_carry_only_the_schema_prefix():
 def test_job_runs_carry_the_concurrency_tag():
     assert lake_dbt_job.tags[DBT_CONCURRENCY_TAG] == "1"
     assert DBT_CONCURRENCY_TAG == "tohaku/dbt-lake"
+
+
+def test_sensor_runs_carry_the_same_tags_as_the_job():
+    # The automation sensor launches the loads: without these tags a failed load is never retried
+    # and a hung one is never stopped.
+    from tohaku_lake.definitions import lake_automation_sensor
+
+    assert lake_automation_sensor.run_tags == DBT_RUN_TAGS
+    assert dict(lake_dbt_job.tags) == DBT_RUN_TAGS
+    assert DBT_RUN_TAGS["dagster/max_runtime"] == "1800"
+    assert int(DBT_RUN_TAGS["dagster/max_retries"]) > 0
+
+
+def test_instance_config_enables_run_retries():
+    config = yaml.safe_load(DAGSTER_YAML.read_text())
+    assert config["run_retries"]["enabled"] is True
 
 
 def test_instance_config_queues_runs_and_limits_the_tag_and_pool_to_one(tmp_path, monkeypatch):
