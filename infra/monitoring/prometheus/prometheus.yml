@@ -30,6 +30,9 @@ scrape_configs:
         target_label: __name__
         replacement: tohaku_lake_sink_status_scrape_success
   # Lakekeeper serves Prometheus metrics on its separate metrics port (9000), not on 8181.
+  # Dagster state (tohaku_lake/metrics.py): dbt, maintenance, checks, raw data versions.
+  - job_name: dagster-status
+    static_configs: [{targets: ["dagster-status-exporter:9406"]}]
   - job_name: lakekeeper
     static_configs: [{targets: ["lakekeeper:9000"]}]
   # Trino /metrics needs a user header (no authentication configured) and exposes ~8k series;

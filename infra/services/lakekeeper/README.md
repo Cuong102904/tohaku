@@ -33,8 +33,8 @@ LAKEKEEPER__PG_DATABASE_URL_WRITE=postgresql://lakekeeper:<mật khẩu>@lakekee
 
 **Lộ secret qua `docker inspect`:** Lakekeeper v0.14.2 chỉ đọc cấu hình từ biến môi trường (không có biến
 `*_FILE`, image không có shell để bọc), nên encryption key và mật khẩu DB trong URL nằm trong env của container
-`lakekeeper`/`lakekeeper-migrate`; ai có quyền Docker trên máy đều đọc được bằng `docker inspect`. Chấp nhận cho
-POC một máy; production cần secret manager hoặc image có hỗ trợ file. Thêm nữa, mật khẩu Postgres được giữ ở
+`lakekeeper`/`lakekeeper-migrate`; ai có quyền Docker trên máy đều đọc được bằng `docker inspect`. Chỉ dùng ở
+local một máy; môi trường thật cần secret manager hoặc image có hỗ trợ file (`infra/README.md`, "Yêu cầu môi trường thật"). Thêm nữa, mật khẩu Postgres được giữ ở
 **hai nơi** (`lakekeeper-db-password` và hai URL trong `lakekeeper.properties`), phải đổi đồng bộ; ký tự đặc biệt
 trong mật khẩu phải URL-encode trong URL (nên dùng hex/alphanumeric).
 
@@ -60,19 +60,34 @@ Tên namespace chỉ nhận `[a-z0-9_]`. Script chạy trong image `curlimages/c
 ## Điểm lỗi duy nhất
 
 `lakekeeper` và `lakekeeper-db` là một instance duy nhất: catalog chết thì sink và Trino không ghi/đọc được bảng
-(dữ liệu trên RustFS vẫn còn). Mất `lakekeeper-db-data` là mất con trỏ metadata của mọi bảng. Backup Postgres này
-thuộc giai đoạn production.
+(dữ liệu trên RustFS vẫn còn). Mất `lakekeeper-db-data` là mất con trỏ metadata của mọi bảng. HA không thuộc lát
+này; yêu cầu cho môi trường thật ở `infra/README.md`, mục "Yêu cầu môi trường thật".
 
-**Việc còn lại (chưa có script):** backup `lakekeeper-db` hằng ngày bằng `pg_dump`, theo cùng mẫu
-`pipelines/ingestion/debezium/scripts/registry-backup.sh` của `registry-db` (file mode 600 trong `.data/`, gitignored):
+## Backup và khôi phục
+
+Lakekeeper giữ toàn bộ metadata bảng (snapshot, ref, `metadata_location`) trong Postgres, nên backup là `pg_dump`
+của `lakekeeper-db` (spec 2026-11-12 §5.1 mục 2):
 
 ```bash
-docker compose exec -T lakekeeper-db pg_dump -U lakekeeper -d lakekeeper --clean --if-exists --no-owner > <file>.sql
+mkdir -p .data/lake/catalog-backup                  # trước lần `up` đầu tiên của exporter
+infra/services/lakekeeper/scripts/backup.sh         # -> .data/lake/catalog-backup/<UTC>.dump + .meta.json
+infra/services/lakekeeper/scripts/restore.sh <dump> lakekeeper_restore   # vào DB mới, cùng server
 ```
 
-Bản dump chỉ dùng được cùng `LAKEKEEPER__PG_ENCRYPTION_KEY` lúc dump (credential warehouse được mã hoá bằng key đó).
-Khôi phục chưa được thử: catalog sau khôi phục không biết các commit sau thời điểm dump, và metadata cũ mà nó trỏ
-tới có thể đã bị xoá (`delete-after-commit`, `previous-versions-max=20`), nên cần thử trước khi coi đây là phương án.
+- Lịch: hằng ngày, và ngay trước mọi thay đổi catalog (bootstrap, dựng lại, nâng cấp Lakekeeper).
+- `.meta.json` (`created_at`, số bảng) chỉ được ghi sau khi dump xong. `dagster-status-exporter` đọc thư mục này
+  (mount chỉ đọc) và phơi `tohaku_lake_catalog_backup_age_seconds`. `LakeCatalogBackupStale` (warning) bắn khi bản
+  mới nhất cũ hơn 26 giờ, hoặc khi chưa có bản nào trong 26 giờ.
+- `restore.sh` tạo DB rỗng rồi `pg_restore`; từ chối ghi đè DB `lakekeeper` đang chạy nếu thiếu `--force`. Khôi
+  phục thật vào `lakekeeper`: `docker compose stop lakekeeper`, `restore.sh <dump> lakekeeper --force`, rồi bật lại.
+- Đã thử (IC-26, `tests/integration/test_sink.py`): sau backup, sink commit thêm; DB khôi phục trỏ đúng
+  `metadata_location` lúc backup và file đó còn trên RustFS.
+- Catalog sau khôi phục không biết các commit sau thời điểm dump. File metadata cũ còn trên RustFS trong
+  `previous-versions-max=2016` lần commit (khoảng 7 ngày với commit 5 phút; xem README sink). Các snapshot bị
+  expire sau thời điểm dump thì không còn dữ liệu.
+- Bản dump chỉ dùng được cùng `LAKEKEEPER__PG_ENCRYPTION_KEY` lúc dump (credential warehouse được mã hoá bằng key đó):
+  backup key này cùng bản dump, ở nơi khác.
+- Chỉ ở local: bản backup nằm cùng máy với catalog. Môi trường thật lưu ngoài máy (`infra/README.md`).
 
 Monitoring: Prometheus scrape `lakekeeper:9000/metrics` (cổng metrics riêng của Lakekeeper, không publish ra host);
 alert `LakekeeperDown` khi target down 2 phút.

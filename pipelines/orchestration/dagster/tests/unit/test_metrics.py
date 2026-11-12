@@ -1,0 +1,197 @@
+"""The Dagster status exporter on an ephemeral instance (spec 2026-11-12 sections 4.4b, 4.5)."""
+
+import json
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from dagster import (
+    AssetCheckEvaluation,
+    AssetCheckKey,
+    AssetCheckSeverity,
+    AssetKey,
+    AssetMaterialization,
+    AssetObservation,
+    DagsterInstance,
+    DagsterRunStatus,
+    DataVersion,
+    Failure,
+    job,
+    op,
+)
+
+from tohaku_lake.metrics import Sample, backup_samples, collect, render
+
+NOW = datetime(2026, 11, 12, 12, 0, tzinfo=UTC)
+
+
+@pytest.fixture
+def instance():
+    with DagsterInstance.ephemeral() as instance:
+        yield instance
+
+
+def _values(samples, name):
+    return {tuple(sorted(s.labels.items())): s.value for s in samples if s.name == name}
+
+
+def _run_job(instance, name, fail=False, events=()):
+    @op(name=f"{name}_op")
+    def body(context):
+        for event in events:
+            context.log_event(event)
+        if fail:
+            raise Failure("boom")
+
+    @job(name=name)
+    def the_job():
+        body()
+
+    return the_job.execute_in_process(instance=instance, raise_on_error=False)
+
+
+def test_collect_without_runs(instance):
+    samples = collect(instance, NOW)
+    assert {s.name for s in samples} == {"tohaku_lake_exporter_up"}
+    assert samples[-1].value == 1
+
+
+def test_last_success_and_failed(instance):
+    ok = _run_job(instance, "maintenance")
+    _run_job(instance, "maintenance", fail=True)
+    samples = collect(instance, NOW)
+    record = instance.get_run_record_by_id(ok.run_id)
+    assert _values(samples, "tohaku_lake_job_last_success_timestamp_seconds")[
+        (("job", "maintenance"),)
+    ] == pytest.approx(record.end_time, abs=1e-3)
+    assert _values(samples, "tohaku_lake_job_last_run_failed")[(("job", "maintenance"),)] == 1
+
+
+def test_canceled_is_not_failed(instance):
+    _run_job(instance, "maintenance", fail=True)
+    run = instance.create_run_for_job(job_def=_job_def("maintenance"))
+    instance.report_run_canceled(run)
+    samples = collect(instance, NOW)
+    assert instance.get_run_by_id(run.run_id).status == DagsterRunStatus.CANCELED
+    assert _values(samples, "tohaku_lake_job_last_run_failed")[(("job", "maintenance"),)] == 0
+
+
+def _job_def(name):
+    @op(name=f"{name}_noop")
+    def noop():
+        return None
+
+    @job(name=name)
+    def the_job():
+        noop()
+
+    return the_job
+
+
+def test_dbt_last_success_from_materialization(instance):
+    _run_job(
+        instance,
+        "__ASSET_JOB",
+        events=[
+            AssetMaterialization(AssetKey(["events", "payment_intent"])),
+            AssetMaterialization(AssetKey(["events", "payment_attempt"])),
+        ],
+    )
+    newest = [
+        instance.fetch_materializations(AssetKey(["events", t]), limit=1).records[0].timestamp
+        for t in ("payment_intent", "payment_attempt")
+    ]
+    samples = collect(instance, NOW)
+    assert _values(samples, "tohaku_lake_job_last_success_timestamp_seconds")[
+        (("job", "lake_dbt"),)
+    ] == pytest.approx(min(newest), abs=1e-3)
+
+
+def _observe(instance, version):
+    _run_job(
+        instance,
+        "raw_observe_job",
+        events=[
+            AssetObservation(
+                AssetKey(["raw", "payment_intent"]),
+                tags={"dagster/data_version": DataVersion(version).value},
+            )
+        ],
+    )
+    return instance.fetch_observations(AssetKey(["raw", "payment_intent"]), limit=1).records[0]
+
+
+def test_raw_last_change(instance):
+    _observe(instance, "10")
+    changed = _observe(instance, "11")
+    _observe(instance, "11")
+    samples = collect(instance, NOW)
+    assert _values(samples, "tohaku_lake_raw_last_change_timestamp_seconds")[
+        (("table", "payment_intent"),)
+    ] == pytest.approx(changed.timestamp, abs=1e-3)
+
+
+def test_check_failed(instance):
+    key = AssetCheckKey(AssetKey(["events", "payment_intent"]), "sink_lag")
+    _run_job(
+        instance,
+        "lake_checks_job",
+        events=[
+            AssetCheckEvaluation(
+                asset_key=key.asset_key,
+                check_name=key.name,
+                passed=False,
+                severity=AssetCheckSeverity.ERROR,
+            )
+        ],
+    )
+    samples = collect(instance, NOW)
+    assert (
+        _values(samples, "tohaku_lake_check_failed")[
+            (("check", "sink_lag"), ("severity", "ERROR"), ("table", "payment_intent"))
+        ]
+        == 1
+    )
+
+
+def test_retention_from_observation(instance):
+    _run_job(
+        instance,
+        "maintenance",
+        events=[
+            AssetObservation(
+                AssetKey(["raw", "payment_intent"]), metadata={"expire_retention_hours": 202}
+            )
+        ],
+    )
+    samples = collect(instance, NOW)
+    assert (
+        _values(samples, "tohaku_lake_raw_expire_retention_hours")[(("table", "payment_intent"),)]
+        == 202
+    )
+
+
+def test_render_format():
+    text = render([Sample("m", {"b": 'x"y', "a": "1"}, 2.0), Sample("up", {}, 1.0)])
+    assert text == 'm{a="1",b="x\\"y"} 2\nup 1\n'
+
+
+def test_instance_error_sets_up_zero():
+    class Broken:
+        def get_run_records(self, *args, **kwargs):
+            raise RuntimeError("db down")
+
+    samples = collect(Broken(), NOW)
+    assert [(s.name, s.value) for s in samples] == [("tohaku_lake_exporter_up", 0.0)]
+
+
+def test_catalog_backup_age(tmp_path):
+    for hours in (30, 2):
+        created = (NOW - timedelta(hours=hours)).isoformat()
+        (tmp_path / f"b{hours}.meta.json").write_text(json.dumps({"created_at": created}))
+    samples = backup_samples(tmp_path, NOW)
+    assert samples == [Sample("tohaku_lake_catalog_backup_age_seconds", {}, 2 * 3600)]
+
+
+def test_catalog_backup_missing(tmp_path):
+    assert backup_samples(tmp_path, NOW) == []
+    assert backup_samples(None, NOW) == []

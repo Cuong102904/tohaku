@@ -4,12 +4,16 @@ Each test owns a run id: topics ``tohaku.oltp.<run>.public.*``, namespaces ``tes
 connector ``tohaku-iceberg-test-<run>``. Teardown removes only those.
 """
 
+import json
+import subprocess
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
+from pathlib import Path
 
 import httpx
 import pytest
+from support import s3
 from support.lake import LakeFixture
 from support.producer import TABLES, DebeziumFixtureProducer
 from support.runid import new_run_id
@@ -241,3 +245,86 @@ def test_ic15_read_committed(run: Run):
     assert _scalar(f"SELECT count(*) FROM {run.table}") == 5
     ids = {row[0] for row in trino.query(f"SELECT after.attempt_id FROM {run.table}")}
     assert ids == {f"att_{i}" for i in range(5)}
+
+
+# -- IC-26: catalog backup and restore (spec 2026-11-12 section 5.1 item 2) ----------------------
+
+CATALOG_SCRIPTS = (
+    Path(__file__).resolve().parents[5] / "infra" / "services" / "lakekeeper" / "scripts"
+)
+
+
+def _catalog_sql(database: str, sql: str) -> str:
+    result = subprocess.run(
+        [
+            "docker",
+            "compose",
+            "--project-directory",
+            str(CATALOG_SCRIPTS.parents[3]),
+            "exec",
+            "-T",
+            "lakekeeper-db",
+            "psql",
+            "-U",
+            "lakekeeper",
+            "-d",
+            database,
+            "-Atc",
+            sql,
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return result.stdout.strip()
+
+
+def _metadata_location(run: Run, database: str) -> str:
+    return _catalog_sql(
+        database,
+        "SELECT metadata_location FROM tabular WHERE name = 'payment_attempt' "
+        f"AND tabular_namespace_name = ARRAY['{run.lake.raw_namespace}'] AND deleted_at IS NULL",
+    )
+
+
+def test_ic26_catalog_restore_reads_tables_at_backup_time(run: Run, tmp_path):
+    """A restored catalog database points at the table state of backup time, and the metadata
+    file it points at is still on RustFS after newer commits."""
+    _emit_creates(run, 10)
+    run.sink.register()
+    run.sink.wait_commit(ATTEMPT_RAW, 10)
+    at_backup = _metadata_location(run, "lakekeeper")
+    subprocess.run(
+        [str(CATALOG_SCRIPTS / "backup.sh"), str(tmp_path)], check=True, capture_output=True
+    )
+    meta = json.loads(next(tmp_path.glob("*.meta.json")).read_text())
+    assert meta["tables"] >= 1 and meta["created_at"]
+
+    _emit_creates(run, 10)  # same keys again: a newer commit, 20 rows
+    run.sink.wait_commit(ATTEMPT_RAW, 20)
+    assert _metadata_location(run, "lakekeeper") != at_backup
+
+    restored = f"lakekeeper_restore_{run.run_id}"
+    dump = next(tmp_path.glob("*.dump"))
+    try:
+        subprocess.run(
+            [str(CATALOG_SCRIPTS / "restore.sh"), str(dump), restored],
+            check=True,
+            capture_output=True,
+        )
+        assert _metadata_location(run, restored) == at_backup
+        assert s3.exists(at_backup)
+    finally:
+        _catalog_sql("postgres", f'DROP DATABASE IF EXISTS "{restored}"')
+
+
+def test_ic26_restore_refuses_live_database(tmp_path):
+    fake = tmp_path / "x.dump"
+    fake.write_bytes(b"x")
+    result = subprocess.run(
+        [str(CATALOG_SCRIPTS / "restore.sh"), str(fake), "lakekeeper"],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 2
+    assert "--force" in result.stderr

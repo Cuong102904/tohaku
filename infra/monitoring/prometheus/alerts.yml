@@ -180,3 +180,85 @@ groups:
         annotations:
           summary: 'Trino không scrape được trong 2 phút'
           runbook: 'dbt và job bảo trì Dagster không chạy được; xem infra/services/trino/README.md'
+
+  # Dagster side of the lake (spec 2026-11-12 sections 4.4b, 4.5): series from
+  # dagster-status-exporter (tohaku_lake/metrics.py). The exporter leaves a series out while it
+  # has nothing behind it (no run yet), so a fresh stack does not fire "stale".
+  - name: tohaku-lake-dagster
+    rules:
+      # dbt is data-driven: stale means raw has data newer than the last successful load and
+      # that load is over 30 minutes old. An idle raw (no new data) never fires.
+      - alert: LakeDbtStale
+        expr: |
+          (time() - max(tohaku_lake_job_last_success_timestamp_seconds{job="lake_dbt"}) > 1800)
+            and on()
+          (max(tohaku_lake_raw_last_change_timestamp_seconds)
+             > on() (max(tohaku_lake_job_last_success_timestamp_seconds{job="lake_dbt"}) or vector(0)))
+        labels: {severity: critical}
+        annotations:
+          summary: 'raw có dữ liệu mới nhưng events chưa nạp thành công quá 30 phút'
+          runbook: 'Xem run dbt gần nhất trong Dagster (lake_dbt), check raw_schema_matches_type_map và events_watermark_valid; xem pipelines/orchestration/dagster/README.md'
+
+      - alert: LakeDbtStale
+        expr: |
+          absent(tohaku_lake_job_last_success_timestamp_seconds{job="lake_dbt"})
+            and on() (time() - max(tohaku_lake_raw_last_change_timestamp_seconds) > 1800)
+        labels: {severity: critical, reason: never_loaded}
+        annotations:
+          summary: 'raw có dữ liệu từ hơn 30 phút nhưng events chưa từng được nạp thành công'
+          runbook: 'Kiểm sensor lake_automation_sensor đã bật chưa (TOHAKU_DAGSTER_SCHEDULES) và run dbt gần nhất'
+
+      - alert: LakeMaintenanceStale
+        expr: time() - tohaku_lake_job_last_success_timestamp_seconds{job="maintenance"} > 93600
+        labels: {severity: warning}
+        annotations:
+          summary: 'Job bảo trì Iceberg không thành công trong 26 giờ'
+          runbook: 'Xem run maintenance gần nhất (MaintenanceFailed liệt kê bảng và bước lỗi); xem pipelines/orchestration/dagster/README.md'
+
+      - alert: LakeMaintenanceStale
+        expr: absent(tohaku_lake_job_last_success_timestamp_seconds{job="maintenance"}) and on() tohaku_lake_exporter_up == 1
+        for: 26h
+        labels: {severity: warning, reason: never_succeeded}
+        annotations:
+          summary: 'Job bảo trì Iceberg chưa từng thành công trong 26 giờ'
+          runbook: 'Kiểm maintenance_schedule đã bật chưa (TOHAKU_DAGSTER_SCHEDULES)'
+
+      - alert: LakeCheckFailed
+        expr: tohaku_lake_check_failed{severity="ERROR"} == 1
+        for: 15m
+        labels: {severity: critical}
+        annotations:
+          summary: 'Asset check {{ $labels.check }} của {{ $labels.table }} đỏ (ERROR) trong 15 phút'
+          runbook: 'Mở check trong Dagster, đọc metadata; runbook theo từng check ở pipelines/orchestration/dagster/README.md'
+
+      - alert: LakeRawRetentionExtended
+        expr: tohaku_lake_raw_expire_retention_hours > 168
+        for: 24h
+        labels: {severity: warning}
+        annotations:
+          summary: 'raw.{{ $labels.table }} giữ snapshot {{ $value }} giờ (trên 7 ngày) vì dbt chưa nạp kịp'
+          runbook: 'dbt đang chậm hoặc dừng: xử lý LakeDbtStale; quá 720 giờ thì watermark bị xoá và phải dbt run --full-refresh'
+
+      - alert: LakeDagsterExporterDown
+        expr: tohaku_lake_exporter_up == 0 or up{job="dagster-status"} == 0
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: 'Exporter trạng thái Dagster không đọc được Dagster trong 10 phút'
+          runbook: 'Kiểm dagster-db và container dagster-status-exporter; khi exporter mất, các alert Lake* phía Dagster không bắn'
+
+      # Catalog backups (spec 2026-11-12 section 5.1 item 2): daily, so 26 hours is one missed run.
+      - alert: LakeCatalogBackupStale
+        expr: tohaku_lake_catalog_backup_age_seconds > 93600
+        labels: {severity: warning}
+        annotations:
+          summary: 'Bản backup catalog Lakekeeper mới nhất đã cũ hơn 26 giờ'
+          runbook: 'Chạy infra/services/lakekeeper/scripts/backup.sh; xem infra/services/lakekeeper/README.md mục Backup và khôi phục'
+
+      - alert: LakeCatalogBackupStale
+        expr: absent(tohaku_lake_catalog_backup_age_seconds) and on() tohaku_lake_exporter_up == 1
+        for: 26h
+        labels: {severity: warning, reason: no_backup}
+        annotations:
+          summary: 'Chưa có bản backup catalog Lakekeeper nào trong 26 giờ'
+          runbook: 'Chạy infra/services/lakekeeper/scripts/backup.sh; xem infra/services/lakekeeper/README.md mục Backup và khôi phục'
