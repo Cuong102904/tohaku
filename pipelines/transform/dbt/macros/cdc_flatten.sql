@@ -54,11 +54,16 @@
     is not (yet) a field of the `before` struct reads NULL for deletes instead of failing with
     INVALID_COLUMN_REFERENCE. Timestamps are pinned to UTC before the zone is dropped, so the
     result does not depend on the session time zone. -#}
-{% macro cdc_column_expr(column, before_fields) -%}
+{% macro cdc_column_expr(column, before_fields, table_name=none) -%}
   {%- if column.name in before_fields -%}
     {%- set raw -%}CASE WHEN op = 'd' THEN before."{{ column.name }}" ELSE after."{{ column.name }}" END{%- endset -%}
   {%- else -%}
     {%- set raw -%}CASE WHEN op = 'd' THEN NULL ELSE after."{{ column.name }}" END{%- endset -%}
+  {%- endif -%}
+  {#- A column that may be TOAST-ed (toast: fail in column_handling.yml) fails the run on the
+      Debezium placeholder instead of landing it in events. -#}
+  {%- if column.toast == 'fail' -%}
+    {%- set raw -%}IF(({{ raw }}) = '__debezium_unavailable_value', CAST(fail('{{ table_name }}.{{ column.name }}: unavailable TOAST value') AS varchar), ({{ raw }})){%- endset -%}
   {%- endif -%}
   {%- if column.cast is none -%}
     {{ raw }}
@@ -83,7 +88,7 @@
 {%- set committed_at = snapshot_columns[1] if snapshot_columns else 'CAST(NULL AS timestamp(6) with time zone)' -%}
 SELECT
 {%- for column in type_map %}
-  {{ cdc_column_expr(column, before_fields) }} AS "{{ column.name }}",
+  {{ cdc_column_expr(column, before_fields, raw_relation.identifier) }} AS "{{ column.name }}",
 {%- endfor %}
   op,
   (op = 'd') AS is_deleted,

@@ -1,0 +1,16 @@
+# Hand-written; read by gen-type-map.py (--handling). Per table:
+#   ignored_columns: columns of the Avro schema deliberately left out of the type map
+#                    ({name, reason}); they are listed so a new raw column is not a silent WARN.
+#   toast:           handling of columns whose Postgres type can be TOAST-ed (TEXT, JSON, JSONB,
+#                    BYTEA, arrays, VARCHAR without length). The only supported value is `fail`:
+#                    the flatten step fails the run when Debezium sends
+#                    __debezium_unavailable_value for that column.
+payment_intent:
+  ignored_columns: []
+  toast:
+    tax_status: fail
+payment_attempt:
+  ignored_columns: []
+  toast:
+    payment_method: fail
+    preprocessing_step_id: fail

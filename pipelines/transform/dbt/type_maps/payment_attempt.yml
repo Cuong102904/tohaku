@@ -11,275 +11,345 @@ sources:
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: merchant_id
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: attempt_id
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: status
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: amount
         raw_type: long
         target_type: bigint
         cast: null
+        toast: null
       - name: currency
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: save_to_locker
         raw_type: boolean
         target_type: boolean
         cast: null
+        toast: null
       - name: connector
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: offer_amount
         raw_type: long
         target_type: bigint
         cast: null
+        toast: null
       - name: surcharge_amount
         raw_type: long
         target_type: bigint
         cast: null
+        toast: null
       - name: tax_amount
         raw_type: long
         target_type: bigint
         cast: null
+        toast: null
       - name: payment_method_id
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: payment_method
         raw_type: string
         target_type: varchar
         cast: null
+        toast: fail
       - name: connector_transaction_id
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: capture_method
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: capture_on
         raw_type: io.debezium.time.MicroTimestamp
         target_type: timestamp(6)
         cast: from_unixtime_nanos(x * 1000)
+        toast: null
       - name: confirm
         raw_type: boolean
         target_type: boolean
         cast: null
+        toast: null
       - name: authentication_type
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: created_at
         raw_type: io.debezium.time.MicroTimestamp
         target_type: timestamp(6)
         cast: from_unixtime_nanos(x * 1000)
+        toast: null
       - name: modified_at
         raw_type: io.debezium.time.MicroTimestamp
         target_type: timestamp(6)
         cast: from_unixtime_nanos(x * 1000)
+        toast: null
       - name: last_synced
         raw_type: io.debezium.time.MicroTimestamp
         target_type: timestamp(6)
         cast: from_unixtime_nanos(x * 1000)
+        toast: null
       - name: amount_to_capture
         raw_type: long
         target_type: bigint
         cast: null
+        toast: null
       - name: mandate_id
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: error_code
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: payment_experience
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: payment_method_type
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: business_sub_label
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: preprocessing_step_id
         raw_type: string
         target_type: varchar
         cast: null
+        toast: fail
       - name: multiple_capture_count
         raw_type: int
         target_type: integer
         cast: null
+        toast: null
       - name: connector_response_reference_id
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: amount_capturable
         raw_type: long
         target_type: bigint
         cast: null
+        toast: null
       - name: updated_by
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: merchant_connector_id
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: unified_code
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: net_amount
         raw_type: long
         target_type: bigint
         cast: null
+        toast: null
       - name: external_three_ds_authentication_attempted
         raw_type: boolean
         target_type: boolean
         cast: null
+        toast: null
       - name: authentication_connector
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: authentication_id
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: fingerprint_id
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: payment_method_billing_address_id
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: charge_id
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: client_source
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: client_version
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: profile_id
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: organization_id
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: card_network
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: shipping_cost
         raw_type: long
         target_type: bigint
         cast: null
+        toast: null
       - name: order_tax_amount
         raw_type: long
         target_type: bigint
         cast: null
+        toast: null
       - name: request_extended_authorization
         raw_type: boolean
         target_type: boolean
         cast: null
+        toast: null
       - name: extended_authorization_applied
         raw_type: boolean
         target_type: boolean
         cast: null
+        toast: null
       - name: capture_before
         raw_type: io.debezium.time.MicroTimestamp
         target_type: timestamp(6)
         cast: from_unixtime_nanos(x * 1000)
+        toast: null
       - name: card_discovery
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: issuer_error_code
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: processor_merchant_id
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: setup_future_usage_applied
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: routing_approach
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: connector_request_reference_id
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: network_transaction_id
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: is_overcapture_enabled
         raw_type: boolean
         target_type: boolean
         cast: null
+        toast: null
       - name: is_stored_credential
         raw_type: boolean
         target_type: boolean
         cast: null
+        toast: null
       - name: authorized_amount
         raw_type: long
         target_type: bigint
         cast: null
+        toast: null
       - name: extended_authorization_last_applied_at
         raw_type: io.debezium.time.MicroTimestamp
         target_type: timestamp(6)
         cast: from_unixtime_nanos(x * 1000)
+        toast: null
       - name: tokenization
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: retry_type
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: network_transaction_link_id
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: sender_payment_instrument_id
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: external_threeds_authentication_type
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: fingerprint_type
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
       - name: active_frm_id
         raw_type: string
         target_type: varchar
         cast: null
+        toast: null
+      ignored_columns: []
