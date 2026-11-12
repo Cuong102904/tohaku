@@ -42,9 +42,31 @@ DBT_PROFILES_DIR = Path(os.environ.get("DBT_PROFILES_DIR") or _PROJECT_DIR / "db
 dbt_project = DbtProject(project_dir=DBT_PROJECT_DIR, profiles_dir=DBT_PROFILES_DIR)
 
 
+# Directories of the dbt project that hold dbt's own output, not sources.
+_DBT_OUTPUT_DIRS = {"target", "logs", "dbt_packages"}
+
+
+def manifest_is_stale(project_dir: Path, manifest_path: Path) -> bool:
+    """True when the manifest is missing or older than any source file of the dbt project
+    (models, macros, type maps, seeds, dbt_project.yml). The asset graph is built from the
+    manifest, so a stale one would name nodes ``dbt build`` no longer has."""
+    if not manifest_path.exists():
+        return True
+    built = manifest_path.stat().st_mtime
+    for path in project_dir.rglob("*"):
+        relative = path.relative_to(project_dir)
+        if relative.parts[0] in _DBT_OUTPUT_DIRS or not path.is_file():
+            continue
+        if path.stat().st_mtime > built:
+            return True
+    return False
+
+
 def _ensure_manifest(project: DbtProject) -> Path:
-    """``dbt parse`` once when the manifest is missing (fresh checkout, fresh container)."""
-    if not project.manifest_path.exists():
+    """``dbt parse`` when the manifest is missing or stale. The image ships a manifest parsed at
+    build time (Dockerfile), so this only parses where the project is edited in place (a host
+    checkout, or the local-only bind mount of docker-compose.yml)."""
+    if manifest_is_stale(project.project_dir, project.manifest_path):
         project.preparer.prepare(project)
     return project.manifest_path
 

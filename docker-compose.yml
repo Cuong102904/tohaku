@@ -290,6 +290,9 @@ services:
       TOHAKU_DAGSTER_SCHEDULES: ${TOHAKU_DAGSTER_SCHEDULES:-stopped}
       DBT_LOG_PATH: /opt/dagster/home/dbt-logs
     volumes: &dagster-volumes
+      # LOCAL ONLY: the checkout over the dbt project baked into the image, so a model edit needs
+      # no rebuild (assets_dbt re-parses a stale manifest). Production runs the image as built,
+      # without this mount, so the deployed models are the ones of the release.
       - ./pipelines/transform/dbt:/opt/tohaku/dbt
       - dagster-home:/opt/dagster/home
       - ./pipelines/orchestration/dagster/dagster.yaml:/opt/dagster/home/dagster.yaml:ro

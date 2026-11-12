@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+import httpx
 import yaml
 
 from . import registry, trino
@@ -105,14 +106,16 @@ def compare(
     type_map: list[dict],
     ignored: list[str],
     raw_after: dict[str, str],
-    latest_fields: set[str],
+    latest_fields: set[str] | None,
     events_columns: dict[str, str] | None,
 ) -> list[Finding]:
+    """``latest_fields`` is None when the registry could not be read: the removed-column rule is
+    then skipped (the other rules read only the lake)."""
     findings = []
     mapped = {entry["name"] for entry in type_map}
     for entry in type_map:
         name = entry["name"]
-        if name not in latest_fields:
+        if latest_fields is not None and name not in latest_fields:
             findings.append(Finding("ERROR", name, "removed at source (latest registry schema)"))
         expected = expected_raw_type(entry)
         if name in raw_after and raw_after[name] != expected:
@@ -167,13 +170,31 @@ def contract_findings(lake: LakeResource, dbt_project_dir: Path) -> dict[str, li
             continue
         type_map, ignored = load_contract(dbt_project_dir, table)
         raw_after = parse_row_type(_show_columns(lake, "raw", table)["after"])
-        schema = registry.fetch_schema(f"{lake.topic(table)}.Value")
-        latest_fields = {field["name"] for field in schema["fields"]}
+        latest_fields, registry_finding = _latest_fields(f"{lake.topic(table)}.Value")
         events = (
             _show_columns(lake, "events", table) if _table_exists(lake, "events", table) else None
         )
-        result[table] = compare(type_map, ignored, raw_after, latest_fields, events)
+        findings = compare(type_map, ignored, raw_after, latest_fields, events)
+        result[table] = [registry_finding, *findings] if registry_finding else findings
     return result
+
+
+def _latest_fields(subject: str) -> tuple[set[str] | None, Finding | None]:
+    """Field names of the newest registry schema, or (None, WARN) when the registry cannot answer.
+
+    The load reads ``raw`` only, never the registry: an outage (or a subject not registered yet)
+    must not stop it. Only the removed-column rule needs the registry, and a column removed at
+    source also shows up later as a raw/events mismatch, which the lake-side rules catch."""
+    try:
+        schema = registry.fetch_schema(subject)
+    except (httpx.HTTPError, KeyError, ValueError) as error:
+        return None, Finding(
+            "WARN",
+            "*",
+            f"registry unreachable for {subject} ({type(error).__name__}: {error}); "
+            "removed-column rule skipped",
+        )
+    return {field["name"] for field in schema["fields"]}, None
 
 
 def assert_contract(lake: LakeResource, dbt_project_dir: Path) -> None:

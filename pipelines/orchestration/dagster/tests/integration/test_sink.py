@@ -167,7 +167,7 @@ def test_ic01_types_and_partition(run: Run):
     assert properties["write.parquet.compression-codec"] == "zstd"
     assert properties["write.format.default"] == "parquet"
     assert properties["write.target-file-size-bytes"] == "134217728"
-    assert properties["history.expire.max-snapshot-age-ms"] == "604800000"
+    assert properties["history.expire.max-snapshot-age-ms"] == "2592000000"  # 30 days
     assert properties["write.metadata.delete-after-commit.enabled"] == "true"
     assert properties["write.metadata.previous-versions-max"] == "2016"
 
