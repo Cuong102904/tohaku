@@ -15,7 +15,7 @@
 - Vào: hai topic bảng `tohaku.oltp.public.payment_intent`, `tohaku.oltp.public.payment_attempt` (Avro, Apicurio, `as-confluent`). Heartbeat, `transaction` và topic nội bộ **không** nằm trong `topics`.
 - Ra: bảng `raw.payment_intent` và `raw.payment_attempt` trong Lakekeeper (warehouse `tohaku`, data trên RustFS). Sink tự tạo bảng; namespace `raw` (và `events`, `core`) do `infra/services/lakekeeper/bootstrap.sh` tạo.
 - Cột: `before`, `after`, `source`, `transaction`, `op`, `ts_ms`, `ts_us`, `ts_ns` (sink suy từ Avro) cộng `_kafka {topic, partition, offset, timestamp}` (SMT `KafkaMetadataTransform`) và `kafka_ts` (SMT `InsertField$Value` với `timestamp.field`, `timestamp(6) with time zone`). **`kafka_ts` là timestamp của record Kafka** (với Debezium: lúc connector nguồn ghi vào Kafka), không phải lúc sink xử lý hay commit: IC-18 ghi record với timestamp 3 giờ trước và đọc lại đúng giá trị đó. Hệ quả: record nạp lại từ Kafka (runbook replay) giữ nguyên `kafka_ts` và ngày partition cũ. Mốc nạp của `events` vì thế là snapshot Iceberg của `raw`, không phải `kafka_ts`.
-- Partition `days(kafka_ts)`; thuộc tính bảng (Parquet, zstd, file 128 MB, giữ snapshot 7 ngày (`history.expire.max-snapshot-age-ms=604800000`), `delete-after-commit`, `previous-versions-max=20`) đặt trong cấu hình connector (`iceberg.tables.auto-create-props.*`), không dựa mặc định của sink.
+- Partition `days(kafka_ts)`; thuộc tính bảng (Parquet, zstd, file 128 MB, giữ snapshot 7 ngày (`history.expire.max-snapshot-age-ms=604800000`), `delete-after-commit`, `previous-versions-max=2016`, tức khoảng 7 ngày commit 5 phút, để bản backup catalog khôi phục trong cửa sổ đó vẫn còn file metadata) đặt trong cấu hình connector (`iceberg.tables.auto-create-props.*`), không dựa mặc định của sink.
 - Secret: `.secrets/iceberg-sink.properties` (hai dòng `access-key=`, `secret-key=`, cùng khóa với `rustfs-root`), mount vào `connect` bằng overlay `infra/services/kafka-connect/lake.compose.yml` và đọc qua `${file:/run/secrets/iceberg-sink.properties:...}`. Không có literal nào trong repo (test `test_no_secret_literal.py`).
 - Cấu hình giữ: `consumer.override.isolation.level=read_committed` (topic nguồn do producer transactional ghi), `errors.tolerance=none`, không `upsert`/`cdc`, không `DebeziumTransform`.
 
@@ -31,9 +31,21 @@ bash pipelines/ingestion/iceberg-sink/scripts/status.sh tohaku-iceberg-cdc
 ```
 
 - `scripts/render.sh [topic-prefix] [namespace] [suffix] [control-topic]`: in JSON đã thay placeholder (mặc định `tohaku.oltp raw cdc tohaku-iceberg-control`; tham số thứ hai là namespace của `raw`). `COMMIT_MS` (env) đổi chu kỳ commit, mặc định 300000 (5 phút); test dùng 60000.
+- Endpoint qua biến môi trường của `render.sh`/`register.sh` (mặc định là mạng compose local); lên môi trường thật chỉ đổi biến, không sửa template:
+
+  | Biến | Mặc định | Ý nghĩa |
+  |---|---|---|
+  | `REGISTRY_URL` | `http://registry:8080` | Apicurio (cả key và value converter) |
+  | `CATALOG_URI` | `http://lakekeeper:8181/catalog` | REST catalog |
+  | `S3_ENDPOINT` | `http://rustfs:9000` | object storage |
+  | `KAFKA_BOOTSTRAP` | `kafka:9092` | Kafka cho control topic của sink (`host:port[,host:port]`) |
+  | `CATALOG_CREDENTIAL_KEY` | rỗng (không xác thực) | tên khoá trong `/run/secrets/iceberg-sink.properties` chứa OAuth2 client credential của catalog |
+
+  Giá trị được kiểm (URL `http(s)://host[:port][/path]`, tên khoá chữ/số), sai thì thoát mã 2.
+- Bảng tạo trước khi đổi `previous-versions-max` sang 2016 vẫn giữ 20 (thuộc tính chỉ áp khi sink tạo bảng). Trên stack local: dựng lại theo mục "Dựng lại từ đầu". Đã kiểm ở IC-01: bảng mới mang 2016.
 - `scripts/register.sh [cùng tham số]`: `PUT /connectors/tohaku-iceberg-<suffix>/config`, idempotent. `CONNECT_URL` mặc định `http://127.0.0.1:18083`.
 - `scripts/status.sh <tên>`: trạng thái connector/task và lag của group `connect-<tên>`.
-- `scripts/replay.sh <connector> <topic> <partition> <offset>`: runbook nạp lại từ Kafka (dừng connector, `PATCH /connectors/<c>/offsets`, resume). Xem `pipelines/orchestration/dagster/README.md` mục Runbook; kiểm ở IC-14.
+- `scripts/replay.sh <connector> <topic> <partition> <offset> [--force]`: runbook nạp lại từ Kafka (dừng connector, `PATCH /connectors/<c>/offsets`, resume). Lùi offset (nạp lại) không cần gì thêm. Tiến offset là bỏ qua bản ghi: mọi offset bị bỏ được chép nguyên văn vào quarantine trước (`.data/lake/quarantine/<topic>/<partition>-<offset>.key.bin|.value.bin|.json`, đổi bằng `QUARANTINE_ROOT`); chép không được thì không bỏ gì. Bỏ quá 1 bản ghi cần `--force`. Lỗi sau khi đã stop thì script tự thử `PUT /resume`. Xem `pipelines/orchestration/dagster/README.md` mục Runbook; kiểm ở IC-14, IC-22.
 - Control topic `tohaku-iceberg-control` do `infra/services/kafka/init-topics.sh` tạo (broker tắt auto-create), policy `delete`. Đổi script này phải build lại image Kafka (`docker compose build kafka`) rồi chạy lại `kafka-init`.
 
 Test (chạy từ gốc repo):
@@ -68,6 +80,7 @@ Bật cùng profile `monitoring` (`docker compose -f docker-compose.yml -f infra
 - **Task `FAILED`:** sửa nguyên nhân (trace trong `status.sh`), rồi `curl -X POST "http://127.0.0.1:18083/connectors/tohaku-iceberg-cdc/restart?includeTasks=true&onlyFailed=true"`. Offset chỉ được commit cùng snapshot Iceberg, nên record chưa commit được đọc lại; trùng (nếu có) nằm lại ở `events` và `core.stg_<bảng>` gộp lại. Nếu task lại `FAILED` ngay (trace có `NumberFormatException` hay lỗi chuyển kiểu), xem mục "Sink FAILED do bản ghi hỏng".
 - **Lakekeeper hoặc RustFS ngừng:** sink không commit được; Kafka giữ record (retention 7 ngày). Khi dịch vụ quay lại, kiểm `status.sh`; task `FAILED` thì restart như trên. Đã kiểm: restart Lakekeeper ngắn (IC-12), sink vẫn `RUNNING` và commit tiếp. **Chưa kiểm** ngừng dài hay RustFS ngừng; không suy diễn thời gian retry của sink.
 - **Sink `FAILED` do bản ghi hỏng:** registry (`FULL_TRANSITIVE`) chặn đổi kiểu không tương thích, nhưng một giá trị không ép được kiểu cột (ví dụ cột `long` bị đổi thành `string` rồi nhận `"not-a-number"`, khi luật bị nới) làm task `FAILED` với `NumberFormatException`; restart không giúp vì bản ghi đó vẫn là bản ghi kế tiếp, và nó chưa vào `raw`. Gỡ: (1) tìm offset của bản ghi hỏng và offset đầu tiên sau chúng (`status.sh` cho trace, `kafka-console-consumer` hoặc `kafka-get-offsets.sh` cho offset); (2) `bash scripts/replay.sh tohaku-iceberg-cdc <topic> 0 <offset đầu tiên sau bản hỏng>`; (3) sink `RUNNING` lại. Bản ghi hỏng vẫn nằm trong Kafka (retention 7 ngày), `raw` thiếu đúng số bản ghi đó: ghi lại để xử lý sau (IC-22). Thêm cột nullable hoặc bỏ cột tuỳ chọn thì sink chạy tiếp, không mất event (spike S2, spec §8).
+- **Xử lý lại bản ghi trong quarantine:** `.json` ghi topic, partition, offset, timestamp và header; `.key.bin`/`.value.bin` là bytes Avro nguyên văn (có schema id của registry). Sửa nguyên nhân (schema, type map), rồi đọc lại bằng consumer Avro với cùng registry và gửi lại qua nguồn (sửa ở OLTP để CDC phát lại) hoặc ghi tay vào `raw` sau khi kiểm. Thư mục quarantine local chỉ dùng trên một máy; môi trường thật dùng bucket riêng (`infra/README.md`, "Yêu cầu môi trường thật").
 - **Dựng lại từ đầu** (dữ liệu giả hoặc sau khi đổi thiết kế; xoá hết `raw` nên **chỉ khi nguồn còn đủ trong Kafka hoặc dữ liệu bỏ được**): xem mục dưới.
 - **Nạp lại từ Kafka:** `scripts/replay.sh`, runbook ở `pipelines/orchestration/dagster/README.md`.
 - **Điểm lỗi duy nhất:** một Lakekeeper (+ một `lakekeeper-db`) và một RustFS, không HA. Mất volume `lakekeeper-db-data` là mất catalog (con trỏ metadata của mọi bảng) dù file còn trên RustFS; mất `rustfs-data` là mất dữ liệu, chỉ dựng lại được phần Kafka còn giữ (7 ngày). Backup `lakekeeper-db` theo `infra/services/lakekeeper/README.md` (chưa có script).
