@@ -405,6 +405,25 @@ def test_ic08_full_refresh_equals_incremental(world: World):
     )  # really rebuilt
 
 
+def test_ic25_first_load_is_pinned_to_snapshot(world: World):
+    """A full load reads raw AS OF the snapshot it stamps: a sink commit landing between the
+    snapshot lookup and the insert can neither be loaded twice nor stamped with an older id
+    (spec 2026-11-12 section 3.2)."""
+    raw, events = world.raw(ATTEMPT_RAW), world.events("payment_attempt")
+    newest = _scalar(
+        f'SELECT snapshot_id FROM iceberg.{world.raw_namespace}."{ATTEMPT_RAW}$snapshots" '
+        "ORDER BY committed_at DESC LIMIT 1"
+    )
+    world.dbt("compile", "--select", "events.payment_attempt", "--full-refresh")
+    compiled = next(world.target_dir.rglob("compiled/**/events/payment_attempt.sql")).read_text()
+    assert f"FOR VERSION AS OF {newest}" in compiled, compiled[:2000]
+
+    _run_dbt_events(world, "--full-refresh")
+    assert _scalar(f"SELECT count(*) FROM {events}") == _scalar(f"SELECT count(*) FROM {raw}")
+    assert _scalar(f"SELECT count(DISTINCT raw_snapshot_id) FROM {events}") == 1
+    assert _scalar(f"SELECT max(raw_snapshot_id) FROM {events}") == newest
+
+
 def test_ic18_late_commit_loaded(world: World):
     """A record with a three-hour-old Kafka timestamp that the sink commits after dbt has run
     must still reach events: the watermark follows commits, not kafka_ts."""

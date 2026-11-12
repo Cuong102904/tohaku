@@ -76,8 +76,9 @@
     deduplication (core.stg_<table> does that). raw_relation: the sink's raw.<table>; type_map:
     see cdc_type_map. from_sql: the relation to read instead of raw_relation (the
     table_changes table function); snapshot_columns: [id_expr, committed_at_expr], the SQL that
-    yields raw_snapshot_id and raw_committed_at (NULL when absent). -#}
-{% macro cdc_flatten(raw_relation, type_map, from_sql=none, snapshot_columns=none) -%}
+    yields raw_snapshot_id and raw_committed_at (NULL when absent); as_of_snapshot: read
+    raw_relation as of this snapshot id (full loads). -#}
+{% macro cdc_flatten(raw_relation, type_map, from_sql=none, snapshot_columns=none, as_of_snapshot=none) -%}
 {%- set before_fields = fromjson(cdc_before_fields(raw_relation)) if execute else [] -%}
 {%- set snapshot_id = snapshot_columns[0] if snapshot_columns else 'CAST(NULL AS bigint)' -%}
 {%- set committed_at = snapshot_columns[1] if snapshot_columns else 'CAST(NULL AS timestamp(6) with time zone)' -%}
@@ -96,7 +97,7 @@ SELECT
   {{ snapshot_id }} AS raw_snapshot_id,
   {{ committed_at }} AS raw_committed_at,
   CAST(current_timestamp AS timestamp(6) with time zone) AS events_loaded_at
-FROM {{ from_sql if from_sql else raw_relation }}
+FROM {{ from_sql if from_sql else raw_relation }}{% if as_of_snapshot is not none and not from_sql %} FOR VERSION AS OF {{ as_of_snapshot }}{% endif %}
 {%- if from_sql %}
 -- table_changes also reports rows of snapshots that dropped data files as 'delete': not new events
 WHERE _change_type = 'insert'
