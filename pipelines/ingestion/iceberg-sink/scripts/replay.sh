@@ -1,16 +1,32 @@
 #!/usr/bin/env bash
 # Runbook "reload from Kafka": move a sink connector back to an earlier offset of one topic
 # partition, so raw receives those records again (events keeps the duplicates, core.stg_<table> collapses them).
-#   replay.sh <connector> <topic> <partition> <offset>
+#   replay.sh <connector> <topic> <partition> <offset> [--force]
 # Steps (Kafka Connect >= 3.6, KIP-875): stop the connector, wait STOPPED, PATCH its offsets,
 # resume, wait RUNNING. CONNECT_URL (env) defaults to the host port; REPLAY_TIMEOUT_S to 180.
+#
+# Moving forward skips records, so (spec 2026-11-12 section 5.1 item 5):
+# - every skipped offset is first copied byte for byte to the quarantine (QUARANTINE_CMD, default
+#   `python -m tohaku_lake.quarantine` of pipelines/orchestration/dagster; QUARANTINE_ROOT, default
+#   <repo>/.data/lake/quarantine). A record that cannot be copied is never skipped.
+# - skipping more than one record (target > current + 1) needs --force: a typo must not drop data.
+# - once the connector is stopped, any failure tries to resume it before exiting.
 set -euo pipefail
 
-usage="usage: replay.sh <connector> <topic> <partition> <offset>"
+usage="usage: replay.sh <connector> <topic> <partition> <offset> [--force]"
 connector=${1:?$usage}
 topic=${2:?$usage}
 partition=${3:?$usage}
 offset=${4:?$usage}
+force=${5:-}
+[[ -z $force || $force == --force ]] || { echo "$usage" >&2; exit 2; }
+repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)
+quarantine_root=${QUARANTINE_ROOT:-$repo/.data/lake/quarantine}
+if [[ -n ${QUARANTINE_CMD:-} ]]; then
+  read -r -a quarantine_cmd <<<"$QUARANTINE_CMD"
+else
+  quarantine_cmd=(uv run --project "$repo/pipelines/orchestration/dagster" python -m tohaku_lake.quarantine)
+fi
 connect_url=${CONNECT_URL:-http://127.0.0.1:18083}
 timeout_s=${REPLAY_TIMEOUT_S:-180}
 
@@ -53,7 +69,9 @@ wait_for() {
   local wanted=$1 current deadline=$((SECONDS + timeout_s))
   while ((SECONDS < deadline)); do
     current=$(state) || current=UNKNOWN
-    if [[ $wanted == STOPPED && $current == STOPPED ]]; then return 0; fi
+    # A stopped connector may still list its last (FAILED) task for a moment: only the
+    # connector's own state matters here.
+    if [[ $wanted == STOPPED && ${current%% *} == STOPPED ]]; then return 0; fi
     if [[ $wanted == RUNNING && $current =~ ^RUNNING( RUNNING)+$ ]]; then return 0; fi
     if [[ $current == *FAILED* ]]; then
       echo "replay: $connector is FAILED: $current" >&2
@@ -67,6 +85,40 @@ wait_for() {
 
 before=$(call GET /offsets)
 echo "replay: offsets before: $before"
+# Committed offset of this topic partition (next record the sink reads); "none" when never committed.
+current=$(python3 -c '
+import json, sys
+offsets, topic, partition = json.loads(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+for entry in offsets.get("offsets", []):
+    p = entry.get("partition", {})
+    if p.get("kafka_topic") == topic and int(p.get("kafka_partition", -1)) == partition:
+        print(entry["offset"]["kafka_offset"]); break
+else:
+    print("none")' "$before" "$topic" "$partition")
+
+if [[ $current == none ]]; then
+  [[ $force == --force ]] || { echo "replay: no committed offset for $topic[$partition]; use --force" >&2; exit 2; }
+elif ((offset > current)); then
+  if ((offset > current + 1)) && [[ $force != --force ]]; then
+    echo "replay: $offset skips $((offset - current)) records from $current; rerun with --force if intended" >&2
+    exit 2
+  fi
+  for ((skipped = current; skipped < offset; skipped++)); do
+    "${quarantine_cmd[@]}" "$topic" "$partition" "$skipped" --root "$quarantine_root" >/dev/null \
+      || { echo "replay: cannot quarantine $topic[$partition]@$skipped; nothing skipped" >&2; exit 1; }
+  done
+  echo "replay: quarantined offsets $current..$((offset - 1)) under $quarantine_root/$topic"
+fi
+
+# From here the connector is stopped: on any failure, try to bring it back before exiting.
+finished=0
+resume_on_error() {
+  ((finished)) && return 0
+  echo "replay: failed after stop; trying PUT /resume" >&2
+  curl -sS -X PUT "$base/resume" >/dev/null || true
+  echo "replay: state now: $(state 2>/dev/null || echo UNKNOWN)" >&2
+}
+trap resume_on_error EXIT
 call PUT /stop >/dev/null
 wait_for STOPPED
 echo "replay: $connector STOPPED"
@@ -85,4 +137,5 @@ call PUT /resume >/dev/null
 wait_for RUNNING
 echo "replay: $connector RUNNING"
 after=$(call GET /offsets)
+finished=1
 echo "replay: offsets after: $after"

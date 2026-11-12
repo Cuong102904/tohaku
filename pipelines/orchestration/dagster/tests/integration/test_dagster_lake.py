@@ -796,7 +796,7 @@ def _wait_task_state(world: World, wanted: str, timeout_s: float = 150) -> None:
     raise TimeoutError(f"sink never reached {wanted}: {world.sink.task_states()}")
 
 
-def test_ic22_poison_pill_recovery(poison: World):
+def test_ic22_poison_pill_recovery(poison: World, tmp_path):
     """A value the sink cannot convert makes its task FAILED; a restart does not help because
     the record is still the next one. ``replay.sh`` past the bad offset gets the sink going; the
     bad records stay in Kafka and are the only ones missing from raw."""
@@ -816,14 +816,31 @@ def test_ic22_poison_pill_recovery(poison: World):
 
     end = kafka_admin.end_offsets([topic], SETTINGS.kafka_bootstrap)[(topic, 0)]
     assert end == 10 + bad
-    skip = subprocess.run(
+    env = {**os.environ, "CONNECT_URL": SETTINGS.connect_url, "QUARANTINE_ROOT": str(tmp_path)}
+    # Five records at once: refused without --force, nothing quarantined, connector untouched.
+    refused = subprocess.run(
         ["bash", str(REPLAY), poison.sink.name, topic, "0", str(end)],
         capture_output=True,
         text=True,
-        env={**os.environ, "CONNECT_URL": SETTINGS.connect_url},
+        env=env,
+    )
+    assert refused.returncode == 2, refused.stdout + refused.stderr
+    assert "--force" in refused.stderr
+    assert not list(tmp_path.rglob("*.json"))
+
+    skip = subprocess.run(
+        ["bash", str(REPLAY), poison.sink.name, topic, "0", str(end), "--force"],
+        capture_output=True,
+        text=True,
+        env=env,
     )
     assert skip.returncode == 0, skip.stdout + skip.stderr
     assert poison.sink.task_states() == ["RUNNING"]
+    # Every skipped record is kept byte for byte (spec 2026-11-12 section 5.1 item 5).
+    for skipped in range(10, end):
+        meta = tmp_path / topic / f"0-{skipped}.json"
+        assert meta.exists(), sorted(p.name for p in tmp_path.rglob("*"))
+        assert (tmp_path / topic / f"0-{skipped}.value.bin").stat().st_size > 0
 
     emit_attempts(poison, "after", 5, lsn_base=3_000, extra=lambda _i: {"amount": "12345"})
     poison.sink.wait_commit(ATTEMPT, 15)
