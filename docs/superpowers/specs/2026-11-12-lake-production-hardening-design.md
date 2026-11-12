@@ -230,3 +230,26 @@ Số IC cụ thể builder có thể đổi cho khớp đánh số hiện có.
 - Exporter đọc GraphQL của Dagster phụ thuộc phiên bản Dagster; ghim phiên bản và có test.
 - CI đêm có thể không vừa runner kể cả với override (§7); heap nhỏ có thể làm lộ lỗi chỉ có ở CI, cần phân biệt với lỗi thật trước khi sửa.
 - Thêm 4 container (Postgres, 3 service Dagster) và một exporter làm stack local nặng hơn; ghi tổng bộ nhớ mới vào `infra/README.md`.
+
+## 11. Findings khi xây (2026-11-12)
+
+**Kết quả test.** Chạy đủ 4 file tích hợp với `ci.compose.yml` trên máy dev: 37 test, khoảng 47 phút. 3 test đầu fail vì Connect chưa nạp xong plugin khi chạy (container không có healthcheck), chạy lại sau khi Connect sẵn sàng thì pass; workflow CI có thêm bước chờ. Unit 193 pass, `ruff`, `dbt parse`, promtool (25+ rule) xanh. Workflow `lake-integration.yml` chưa chạy trên GitHub (cần push lên `customer`).
+
+**IC mới:** IC-24 (nạp tăng dần qua snapshot `replace`) pass, nên §3.1 không phải đổi hướng. IC-25, IC-26 (khôi phục catalog), IC-30 (`allowed.paths`), IC-31 (đổi schema nguồn), IC-32 (data version của `raw`), test placeholder TOAST pass. IC-20 đổi tên và kỳ vọng như §3.1; IC-29 gộp vào IC-20; IC-22 kiểm thêm quarantine và từ chối nhảy offset.
+
+**Lệch so với chữ spec (đều đã ghi trong ledger thực thi):**
+
+- §3.2: thêm tham số `as_of_snapshot` cho `cdc_flatten` thay vì đi qua `from_sql` (nhánh `from_sql` luôn kèm lọc `_change_type` của `table_changes`).
+- §4.1: `dagster.yaml` ghi `scheme: postgresql+psycopg2` (SQLAlchemy 2.1 mặc định psycopg 3, `dagster-postgres` cài psycopg2).
+- §4.2: không có test tích hợp IC-27. Run worker của code server không có health check, `max_runtime` chỉ được kiểm mỗi 60 giây, nên không dựng được run treo ổn định trong test. Phủ bằng unit test cấu hình và tag, và alert `LakeDbtStale`.
+- §4.4b: sensor automation có trạng thái mặc định theo `TOHAKU_DAGSTER_SCHEDULES` như các lịch. Theo dõi `raw` mỗi phút bằng `raw_observe_job`.
+- §4.5: exporter đọc `DagsterInstance` trong tiến trình (cùng Postgres) thay vì GraphQL. `last_run_failed` chỉ cho `maintenance`, `lake_checks_job`, `raw_observe_job`; run dbt do automation không có tên job, nên dbt được theo dõi qua `LakeDbtStale` (so thời điểm `raw` đổi data version với lần materialize `events` thành công gần nhất).
+- §5.1 mục 1: thuộc tính `previous-versions-max` chỉ áp khi sink tạo bảng; bảng cũ trên stack local được dựng lại (README sink).
+- §5.1 mục 2: IC-26 kiểm DB khôi phục (`metadata_location` lúc backup, file còn trên RustFS) thay vì dựng Lakekeeper thứ hai; Lakekeeper lưu metadata bảng trong Postgres.
+- §5.1 mục 3: Kafka không báo lỗi khi đọc file ngoài `allowed.paths`; giá trị giữ nguyên chuỗi `${file:...}`. IC-30 kiểm qua một thuộc tính số: worker trả 400 với chuỗi chưa resolve.
+- §5.1 mục 5: `replay.sh` chép **mọi** offset bị bỏ (không chỉ offset hỏng) và đòi `--force` khi bỏ quá 1 bản ghi. Chờ STOPPED chỉ xét trạng thái connector vì Connect còn liệt kê task FAILED ngay sau stop.
+- §6.1: "cột bị xoá ở nguồn" được so với schema mới nhất trên registry (subject `<topic>.Value`), không với bảng `raw` (sink không bao giờ xoá cột). Registry không đọc được thì check lỗi và dbt bị chặn (fail closed).
+- §6.2: các cột `VARCHAR` không độ dài đang có (`payment_intent.tax_status`, `payment_attempt.payment_method`, `payment_attempt.preprocessing_step_id`) được khai báo `toast: fail` trong `column_handling.yml`. Cú pháp `fail()` đã kiểm trên Trino 484.
+- §7: hai `sleep` cố định trong IC-07 giữ nguyên (có chủ đích); các chỗ khác đã là vòng chờ có deadline. Bảng `README.md` "1. POC" giữ nguyên vì thuộc branch `docs/agents-production-stance`.
+
+**Đo RAM với override CI:** tổng các đỉnh khoảng 4,7 GB (bảng ở `infra/README.md`), Trino và RustFS chạm trần do tính cả page cache, không OOM.
