@@ -8,7 +8,7 @@
 
 **Tech Stack:** Kafka Connect + Iceberg sink 1.9.2, Lakekeeper v0.14.2, Trino 484, dbt-core 1.12.6 + dbt-trino 1.11.0, Dagster 1.13.28 + dagster-dbt 0.29.28, Python 3.12 + uv, pytest, bash.
 
-**Spec:** `docs/superpowers/specs/2026-11-07-bronze-raw-redesign-design.md` (nền: `docs/decisions/006` đã cập nhật; spec cũ `2026-11-06-bronze-iceberg-ingest-design.md` cho phần không bị §2 thay). Plan cũ `2026-11-06-bronze-iceberg-ingest.md` đã thực hiện xong, không sửa.
+**Spec:** `docs/superpowers/specs/2026-11-07-bronze-raw-redesign-design.md` (nền: `docs/decisions/006` và `009` thay một phần; spec cũ `2026-11-06-bronze-iceberg-ingest-design.md` cho phần không bị §2 thay). Plan cũ `2026-11-06-bronze-iceberg-ingest.md` đã thực hiện xong, không sửa.
 
 ## Execution Setup
 

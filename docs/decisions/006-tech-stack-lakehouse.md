@@ -2,7 +2,6 @@
 
 - **Trạng thái:** Đã chốt
 - **Ngày:** 2026-10-09
-- **Cập nhật:** 2026-11-07 và 2026-11-08 (đặt lại tên các tầng) — đổi cách tổ chức `_raw`/bronze, nơi khử trùng và xử lý PII (mục 2, 3.2, 3.3, 3.7). Sửa tại chỗ theo yêu cầu, không tạo file quyết định mới.
 
 ## Bối cảnh
 
@@ -40,25 +39,22 @@ Khối lượng dữ liệu không phải lý do chọn lakehouse: dữ liệu P
 
 ### 2. Các tầng dữ liệu
 
-Các tầng là namespace trong catalog, đặt tên theo chức năng: `raw`, `events`, `core`, `marts`, `dq`, và về sau là `ml` (chốt 2026-11-08). Khi giải thích với khách: raw + events ≈ bronze, core ≈ silver, marts ≈ gold. Semantic layer, nếu có, đứng trên `marts` và không phải một schema bảng.
+Các tầng là namespace trong catalog: `bronze`, `silver`, `gold`, `dq`, và về sau là `ml`.
 
-- **raw** và **events**: dữ liệu "đã nhận gì", chưa có logic nghiệp vụ.
-  - CDC đi qua hai bảng:
-    - `raw.<bảng>`: envelope Debezium nguyên bản do sink ghi, bất biến, **giữ vĩnh viễn** (khách xác nhận 2026-11-07) để chạy lại khi logic flatten sai. Hệ quả: định danh cá nhân không được lọt vào đây ở dạng rõ (mục 3.7).
-    - `events.<bảng>`: bảng dbt đã flatten và ép kiểu, append-only, mỗi dòng là một thay đổi, kèm `op`, `lsn`, thời điểm nguồn và vị trí Kafka, partition theo thời điểm nguồn. **Vẫn giữ các dòng trùng kỹ thuật.**
+- **bronze**: dữ liệu "đã nhận gì, mỗi thứ một lần".
+  - CDC ghi append-only, mỗi dòng là một thay đổi, kèm `op`, `lsn`, thời điểm nguồn và vị trí Kafka.
   - File nạp nguyên văn, kèm tên file, `file_hash` và số dòng.
-- **core**: "trạng thái đúng là gì". Gồm trạng thái hiện tại, lịch sử trạng thái, settlement theo format chung (`03` §3.3) và bảng tham chiếu SCD2.
-- **marts**: phục vụ dashboard, đối soát, DS. **Thiết kế để tài liệu sau.**
+- **silver**: "trạng thái đúng là gì". Gồm trạng thái hiện tại, lịch sử trạng thái, settlement theo format chung (`03` §3.3) và bảng tham chiếu SCD2.
+- **gold**: phục vụ dashboard, đối soát, DS. **Thiết kế để tài liệu sau.**
 
 ### 3. Nguyên tắc dữ liệu
 
 1. **Mọi bước idempotent:** chạy lại bao nhiêu lần, nhận trùng hay nhận muộn, kết quả vẫn như nhau.
-2. **Khử trùng kỹ thuật ở bước đầu của core** (`core.stg_<bảng>`):
-   - Bản trùng do at-least-once (Debezium restart, retry của sink, replay) bị loại theo khóa `(bảng, khóa chính, lsn)`. Bước này có tính xác định và tách khỏi việc chọn phiên bản (mục 3). `events` giữ nguyên bản trùng để đo được tỷ lệ trùng.
-   - Flatten (gỡ `before`/`after` theo `op`, ép kiểu) làm một lần ở bước `raw` → `events` bằng dbt, không làm ở sink (`DebeziumTransform` làm mất `before` và `source.lsn`) và không làm ở core.
+2. **Khử trùng y hệt ở bronze**:
+   - CDC đi qua 2 bước: sink ghi vào `bronze.cdc_<bảng>_raw` (có thể trùng, giữ ngắn hạn), rồi `MERGE` chỉ-insert sang `bronze.cdc_<bảng>` theo khóa `(bảng, khóa chính, lsn)`.
    - Bật exactly-once ở Kafka Connect nếu phiên bản hỗ trợ, nhưng tính đúng không phụ thuộc vào nó.
    - File trùng `file_hash` thì bị bỏ qua ngay khi nạp.
-3. **Chọn phiên bản ở core:**
+3. **Chọn phiên bản ở silver:**
    - Lấy bản có `lsn` lớn nhất trong tập "dòng mới + dòng hiện có của cùng khóa", để event cũ đến muộn không ghi đè bản mới.
    - Không dùng kiểu "giá trị không null mới hơn thì ghi đè", vì với CDC, null là giá trị thật.
    - Đặt `REPLICA IDENTITY FULL` để Postgres luôn gửi đủ dòng.
@@ -68,11 +64,7 @@ Các tầng là namespace trong catalog, đặt tên theo chức năng: `raw`, `
    - lỗi pipeline: retry, cảnh báo;
    - lỗi chất lượng dữ liệu: cô lập vào `dq`, đo, hiện trên dashboard "Data trust";
    - ngoại lệ nghiệp vụ (break đối soát, attempt kẹt, dispute sắp hết hạn): là đầu ra của sản phẩm, không phải lỗi.
-7. **Dữ liệu nhạy cảm vào lake theo từng loại cột, không loại hết:**
-   - Cột bí mật (khóa, mật khẩu, dữ liệu thẻ đầy đủ) bị loại ngay tại Debezium.
-   - Định danh cần cho phát hiện gian lận và đối soát được **tokenization** xác định (keyed HMAC, khóa nằm ngoài lake) thay vì xóa. Dữ liệu đã tokenization vẫn là dữ liệu cá nhân, cần pháp chế xác nhận.
-   - Cột đã mã hóa ở tầng ứng dụng (BYTEA) thì không tokenization lại.
-   - Phân loại chi tiết từng cột và cách quản lý khóa chốt trong spec.
+7. **Không để dữ liệu nhạy cảm vào lake:** cột bí mật và PII bị loại ngay tại Debezium.
 
 ### 4. Cách xây
 
@@ -80,7 +72,7 @@ Các tầng là namespace trong catalog, đặt tên theo chức năng: `raw`, `
   1. Postgres với 2 bảng;
   2. Kafka + Debezium;
   3. RustFS + Lakekeeper + sink (cũng là bước kiểm tra RustFS);
-  4. Trino + dbt (`events` flatten, một bảng `core`);
+  4. Trino + dbt (bronze khử trùng, một bảng silver);
   5. Dagster;
   6. luồng file của một connector;
   7. Metabase với một biểu đồ;

@@ -2,7 +2,7 @@
 
 - **Ngày:** 2026-11-07
 - **Trạng thái:** bản nháp, chờ người yêu cầu duyệt. Đã chốt 2026-11-07: `raw` giữ vĩnh viễn; tên lớp `raw → events → core → marts`; cách nạp tăng dần D (đọc theo snapshot Iceberg, §4.2); chưa chạy production nên **dựng lại hoàn toàn**, không migrate dữ liệu (§14). Spike S1, S2, S3 đã chạy (§8).
-- **Quyết định nền:** `docs/decisions/006-tech-stack-lakehouse.md` (đã cập nhật tại chỗ 2026-11-07: mục 2, 3.2, 3.3, 3.7), `008`.
+- **Quyết định nền:** `docs/decisions/006-tech-stack-lakehouse.md`, phần thay thế ở `docs/decisions/009-lake-layers-raw-events-core.md` (lúc đầu sửa tại chỗ trong 006 ngày 2026-11-07, tách ra 009 ngày 2026-11-13), `008`.
 - **Thay thế một phần:** `2026-11-06-bronze-iceberg-ingest-design.md`. Spec cũ **không bị sửa**; các mục nó bị thay được liệt kê ở §2. Mọi thứ không nằm trong §2 vẫn theo spec cũ.
 - **Quy ước nhãn:** **[chốt]** = người yêu cầu đã nói rõ. **[phán đoán]** = tôi (người viết spec) chọn, có thể đổi. **[chưa kiểm]** = chưa có bằng chứng, cần spike (§8).
 
@@ -24,7 +24,7 @@ Hướng mới: **`raw` là nguồn sự thật bất biến giữ vĩnh viễn;
 - Bronze flatten và ép kiểu, **không mất sự kiện, không khử trùng**; dựng lại hoàn toàn từ `_raw` bằng một lệnh.
 - Khử trùng kỹ thuật theo `(pk, source_lsn)` ở đầu silver, có tính xác định, tách khỏi việc chọn phiên bản.
 - Giảm số cơ chế vận hành: bỏ anti-join incremental, cửa sổ lịch, fail-closed expire, check bù khoảng hở.
-- Đồng bộ với 006 mục 3.7: định danh cần dùng được tokenization thay vì xóa (§7).
+- Đồng bộ với 009 mục 4 (thay 006 mục 3.7): định danh cần dùng được tokenization thay vì xóa (§7).
 
 **Không phải mục tiêu**
 
@@ -33,7 +33,7 @@ Hướng mới: **`raw` là nguồn sự thật bất biến giữ vĩnh viễn;
 - Đổi sink, đổi Debezium, đổi `time.precision.mode`, thêm bảng ngoài hai bảng hiện có.
 - Real-time dưới phút, HA, phân quyền theo cột.
 
-**Điều làm thiết kế này thất bại dù chạy được:** bronze mất hoặc nhân đôi sự kiện so với `_raw`; silver nhận dòng trùng; sửa logic flatten mà không dựng lại được phần cũ; `_raw` bị xóa trước khi có ai nhận ra logic sai; định danh dạng rõ (chưa tokenization) nằm trong lake khi 006 mục 3.7 yêu cầu khác.
+**Điều làm thiết kế này thất bại dù chạy được:** bronze mất hoặc nhân đôi sự kiện so với `_raw`; silver nhận dòng trùng; sửa logic flatten mà không dựng lại được phần cũ; `_raw` bị xóa trước khi có ai nhận ra logic sai; định danh dạng rõ (chưa tokenization) nằm trong lake khi 009 mục 4 yêu cầu khác.
 
 ## 2. Quan hệ với spec cũ
 
@@ -163,7 +163,7 @@ Biến dbt `schema_prefix` thay biến `schema`: schema của model/source = `sc
 
 ## 7. PII: ranh giới của spec này
 
-006 mục 3.7 yêu cầu tokenization xác định cho **định danh cần dùng** (gian lận, đối soát), loại hẳn cột bí mật, không tokenization cột đã mã hóa ở tầng ứng dụng. Câu hỏi "cần tokenization cái gì, và dữ liệu vào lake đã mã hóa chưa" **chưa trả lời được từ tài liệu hiện có**, nên spec này **không triển khai tokenization** mà đòi một tài liệu kiểm kê riêng (người yêu cầu xác nhận 2026-11-07: cần docs cho phần này).
+009 mục 4 (thay 006 mục 3.7) yêu cầu tokenization xác định cho **định danh cần dùng** (gian lận, đối soát), loại hẳn cột bí mật, không tokenization cột đã mã hóa ở tầng ứng dụng. Câu hỏi "cần tokenization cái gì, và dữ liệu vào lake đã mã hóa chưa" **chưa trả lời được từ tài liệu hiện có**, nên spec này **không triển khai tokenization** mà đòi một tài liệu kiểm kê riêng (người yêu cầu xác nhận 2026-11-07: cần docs cho phần này).
 
 **Đã biết từ repo (kiểm ngày 2026-11-07, `column-policy.yaml` và `docs/04` §5.0):**
 
