@@ -1,10 +1,11 @@
 """The dbt ``events`` and ``core`` models as one Dagster asset, without partitions.
 
-Every 10-minute tick runs ``dbt build``: ``events`` reads the new Iceberg snapshots of ``raw``
-(macros/events_load.sql), ``core.stg_<table>`` is a view over it. Nothing is windowed by day: the
-watermark is a snapshot id kept in ``events`` itself, so a late-committed record is picked up by
-the next run, and a rebuild is ``dbt run --full-refresh`` (``raw`` keeps everything). The
-schedule skips while the previous run is still in flight.
+A run is ``dbt build``: ``events`` reads the new Iceberg snapshots of ``raw``
+(macros/events_load.sql), ``core.stg_<table>`` is a view over it. Runs are data-driven (spec
+2026-11-12 section 4.4b): the models carry ``AutomationCondition.eager()`` and are requested when
+the observation of ``raw/<table>`` (raw_observe.py) reports a new data snapshot. ``eager`` never
+requests while a run of the asset is in flight; the run tag and the pool below also hold for
+runs launched by hand. A rebuild is ``dbt run --full-refresh`` (``raw`` keeps everything).
 """
 
 import json
@@ -16,14 +17,9 @@ from typing import Any
 from dagster import (
     AssetExecutionContext,
     AssetKey,
-    DagsterRunStatus,
+    AutomationCondition,
     DefaultScheduleStatus,
-    RunRequest,
-    RunsFilter,
-    ScheduleEvaluationContext,
-    SkipReason,
     define_asset_job,
-    schedule,
 )
 from dagster_dbt import (
     DagsterDbtTranslator,
@@ -65,6 +61,13 @@ class LakeTranslator(DagsterDbtTranslator):
 
     def get_group_name(self, dbt_resource_props: dict[str, Any]) -> str:
         return "lake"
+
+    def get_automation_condition(
+        self, dbt_resource_props: dict[str, Any]
+    ) -> AutomationCondition | None:
+        if dbt_resource_props["resource_type"] == "source":
+            return None
+        return AutomationCondition.eager()
 
 
 # dbt tests still run inside ``dbt build`` (a failure fails the run); the Dagster checks are
@@ -111,46 +114,10 @@ lake_dbt_job = define_asset_job(
     # No retry: the next tick is the retry. run_monitoring fails a run older than 30 minutes.
     tags={DBT_CONCURRENCY_TAG: "1", "dagster/max_runtime": "1800"},
 )
-# CANCELING counts as in flight: dbt may still be writing until the run's process stops.
-_IN_FLIGHT = (
-    DagsterRunStatus.QUEUED,
-    DagsterRunStatus.STARTING,
-    DagsterRunStatus.STARTED,
-    DagsterRunStatus.CANCELING,
-)
-
-
-def active_dbt_runs(instance) -> list:
-    """Runs of ``lake_dbt_job`` that are queued or running on ``instance``."""
-    return list(
-        instance.get_runs(
-            filters=RunsFilter(job_name=lake_dbt_job.name, statuses=list(_IN_FLIGHT)), limit=5
-        )
-    )
-
-
-def evaluate_lake_schedule(instance) -> RunRequest | SkipReason:
-    """Skip while a previous run is still in flight; else request one run."""
-    active = active_dbt_runs(instance)
-    if active:
-        ids = ", ".join(run.run_id[:8] for run in active)
-        return SkipReason(f"lake_dbt_job still in flight ({ids}); not starting another load")
-    return RunRequest()
-
-
+# Schedules and the automation sensor start STOPPED unless TOHAKU_DAGSTER_SCHEDULES=running: turn
+# them on once the production raw tables exist (a dbt run on a missing source fails).
 SCHEDULE_STATUS = (
     DefaultScheduleStatus.RUNNING
     if os.environ.get("TOHAKU_DAGSTER_SCHEDULES", "").strip().lower() == "running"
     else DefaultScheduleStatus.STOPPED
 )
-
-
-@schedule(
-    name="lake_dbt_schedule",
-    cron_schedule="*/10 * * * *",
-    job=lake_dbt_job,
-    execution_timezone="UTC",
-    default_status=SCHEDULE_STATUS,
-)
-def lake_dbt_schedule(context: ScheduleEvaluationContext) -> RunRequest | SkipReason:
-    return evaluate_lake_schedule(context.instance)

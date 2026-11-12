@@ -1,62 +1,14 @@
-"""The 10-minute schedule and the dbt concurrency guard (no stack)."""
+"""How dbt is triggered (data-driven, spec 2026-11-12 section 4.4b) and the dbt concurrency
+guard (no stack)."""
 
-from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
-from dagster import DagsterInstance, RunRequest, SkipReason
+from dagster import DagsterInstance
 
-from tohaku_lake.assets_dbt import (
-    DBT_CONCURRENCY_TAG,
-    DBT_POOL,
-    dbt_vars,
-    evaluate_lake_schedule,
-    lake_dbt_job,
-    lake_dbt_schedule,
-)
+from tohaku_lake.assets_dbt import DBT_CONCURRENCY_TAG, DBT_POOL, dbt_vars, lake_dbt, lake_dbt_job
 
 DAGSTER_YAML = Path(__file__).resolve().parents[2] / "dagster.yaml"
-
-
-@dataclass
-class FakeRun:
-    run_id: str
-
-
-class FakeInstance:
-    def __init__(self, runs):
-        self.runs = runs
-        self.filters = None
-
-    def get_runs(self, filters=None, limit=None):
-        self.filters = filters
-        return self.runs
-
-
-def test_schedule_requests_a_run_when_idle():
-    instance = FakeInstance([])
-    request = evaluate_lake_schedule(instance)
-    assert isinstance(request, RunRequest)
-    assert instance.filters.job_name == "lake_dbt_job"
-    # CANCELING: the run may still be writing until its process stops.
-    assert {s.value for s in instance.filters.statuses} == {
-        "QUEUED",
-        "STARTING",
-        "STARTED",
-        "CANCELING",
-    }
-
-
-def test_schedule_skips_while_a_run_is_in_flight():
-    instance = FakeInstance([FakeRun("abcdef0123456789")])
-    result = evaluate_lake_schedule(instance)
-    assert isinstance(result, SkipReason)
-    assert "abcdef01" in result.skip_message
-
-
-def test_schedule_runs_every_ten_minutes_in_utc():
-    assert lake_dbt_schedule.cron_schedule == "*/10 * * * *"
-    assert lake_dbt_schedule.execution_timezone == "UTC"
 
 
 def test_dbt_vars_carry_only_the_schema_prefix():
@@ -86,3 +38,40 @@ def test_instance_config_queues_runs_and_limits_the_tag_and_pool_to_one(tmp_path
         assert DBT_POOL == "dbt_lake"
     finally:
         instance.dispose()
+
+
+# -- lake_checks_job: checks run even when dbt fails (spec 2026-11-12 section 4.4) ----------------
+
+
+def test_checks_job_selects_only_checks():
+    from tohaku_lake.checks import ALL_CHECKS
+    from tohaku_lake.definitions import defs
+
+    job = defs.resolve_job_def("lake_checks_job")
+    check_keys = {key for check in ALL_CHECKS for key in check.check_keys}
+    assert job.asset_layer.asset_graph.asset_check_keys >= check_keys
+    executed = job.asset_layer.executable_asset_keys
+    assert not any(key.path[0] in ("events", "core") for key in executed)
+
+
+def test_checks_schedule_offset():
+    from tohaku_lake.definitions import defs
+
+    schedule = defs.resolve_schedule_def("lake_checks_schedule")
+    assert schedule.cron_schedule == "5-59/10 * * * *"
+    assert schedule.execution_timezone == "UTC"
+
+
+def test_dbt_models_are_eager():
+    for key in lake_dbt.keys:
+        condition = lake_dbt.specs_by_key[key].automation_condition
+        assert condition is not None, key
+        assert "eager" in (condition.get_label() or condition.name or "").lower(), key
+
+
+def test_no_time_schedule_for_dbt():
+    from tohaku_lake.definitions import defs
+
+    names = {schedule.name for schedule in defs.schedules}
+    assert "lake_dbt_schedule" not in names
+    assert "raw_observe_schedule" in names
