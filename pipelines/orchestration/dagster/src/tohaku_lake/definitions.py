@@ -17,7 +17,7 @@ from dagster import (
     define_asset_job,
 )
 
-from .assets_dbt import SCHEDULE_STATUS, dbt_resource, lake_dbt, lake_dbt_job
+from .assets_dbt import DBT_RUN_TAGS, SCHEDULE_STATUS, dbt_resource, lake_dbt, lake_dbt_job
 from .checks import ALL_CHECKS
 from .maintenance import maintenance
 from .raw_observe import raw_observe_job, raw_observe_schedule, raw_sources
@@ -46,10 +46,11 @@ lake_checks_schedule = ScheduleDefinition(
 SCHEDULES = [raw_observe_schedule, maintenance_schedule, lake_checks_schedule]
 
 # Evaluates AutomationCondition.eager() of the dbt models every 30 seconds; same default status
-# as the schedules.
+# as the schedules. Its runs carry the same tags as lake_dbt_job (concurrency, max runtime, retry).
 lake_automation_sensor = AutomationConditionSensorDefinition(
     "lake_automation_sensor",
     target=AssetSelection.assets(lake_dbt),
+    run_tags=DBT_RUN_TAGS,
     default_status=DefaultSensorStatus(SCHEDULE_STATUS.value),
 )
 

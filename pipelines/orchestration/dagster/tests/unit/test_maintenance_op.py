@@ -85,4 +85,9 @@ def test_job_tags():
         "dagster/max_retries": "2",
         "dagster/retry_strategy": "FROM_FAILURE",
     }
-    assert lake_dbt_job.tags == {"tohaku/dbt-lake": "1", "dagster/max_runtime": "1800"}
+    assert lake_dbt_job.tags == {
+        "tohaku/dbt-lake": "1",
+        "dagster/max_runtime": "1800",
+        "dagster/max_retries": "3",
+        "dagster/retry_strategy": "FROM_FAILURE",
+    }

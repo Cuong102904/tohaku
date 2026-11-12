@@ -104,16 +104,23 @@ def dbt_resource() -> DbtCliResource:
     return DbtCliResource(project_dir=dbt_project)
 
 
-# Run tag that dagster.yaml (DAGSTER_HOME) limits to one concurrent run: a manual run of this job
-# queues behind a scheduled one, so two dbt runs never load ``events`` at the same time (both
-# would read the same snapshot range and append it twice).
+# Run tag that dagster.yaml (DAGSTER_HOME) limits to one concurrent run: a manual run queues
+# behind an automated one, so two dbt runs never load ``events`` at the same time (both would read
+# the same snapshot range and append it twice).
 DBT_CONCURRENCY_TAG = "tohaku/dbt-lake"
-lake_dbt_job = define_asset_job(
-    "lake_dbt_job",
-    selection=[lake_dbt],
-    # No retry: the next tick is the retry. run_monitoring fails a run older than 30 minutes.
-    tags={DBT_CONCURRENCY_TAG: "1", "dagster/max_runtime": "1800"},
-)
+# Tags of every dbt run, whether launched by the automation sensor (definitions.py) or by hand
+# through lake_dbt_job. ``eager`` requests a run only when raw changes, so a failed load (Trino
+# blip, Iceberg commit conflict) would otherwise wait for the next sink commit: the run is retried
+# (run_retries in dagster.yaml). A retry is safe because the events load is one Iceberg commit
+# from the stored watermark. run_monitoring fails a run older than 30 minutes, so a hung run does
+# not hold the tag and the pool forever.
+DBT_RUN_TAGS = {
+    DBT_CONCURRENCY_TAG: "1",
+    "dagster/max_runtime": "1800",
+    "dagster/max_retries": "3",
+    "dagster/retry_strategy": "FROM_FAILURE",
+}
+lake_dbt_job = define_asset_job("lake_dbt_job", selection=[lake_dbt], tags=DBT_RUN_TAGS)
 # Schedules and the automation sensor start STOPPED unless TOHAKU_DAGSTER_SCHEDULES=running: turn
 # them on once the production raw tables exist (a dbt run on a missing source fails).
 SCHEDULE_STATUS = (

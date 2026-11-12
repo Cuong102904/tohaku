@@ -16,7 +16,7 @@ không có `GCLockerRetryAllocationCount` trong `jvm.config`. Không dùng crede
 ## Secret
 
 `.secrets/trino-iceberg.properties` (mode 600, không commit; `TOHAKU_TRINO_SECRET_FILE`), các dòng
-`KEY=VALUE` hợp lệ cho shell, cùng giá trị với `rustfs-root`:
+`KEY=VALUE`, cùng giá trị với `rustfs-root`. `entrypoint.sh` đọc file bằng `sed` (không `source`), nên giá trị được lấy nguyên văn kể cả khi có `$`, dấu backtick hay `;`; thiếu một trong hai dòng thì container dừng với lỗi:
 
 ```
 TRINO_S3_ACCESS_KEY=<access key>

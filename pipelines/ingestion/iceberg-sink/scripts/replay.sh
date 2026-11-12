@@ -6,9 +6,10 @@
 # resume, wait RUNNING. CONNECT_URL (env) defaults to the host port; REPLAY_TIMEOUT_S to 180.
 #
 # Moving forward skips records, so (spec 2026-11-12 section 5.1 item 5):
-# - every skipped offset is first copied byte for byte to the quarantine (QUARANTINE_CMD, default
+# - every skipped record is first copied byte for byte to the quarantine (QUARANTINE_CMD, default
 #   `python -m tohaku_lake.quarantine` of pipelines/orchestration/dagster; QUARANTINE_ROOT, default
-#   <repo>/.data/lake/quarantine). A record that cannot be copied is never skipped.
+#   <repo>/.data/lake/quarantine), in one consumer session. With no committed offset the range
+#   starts at the partition's first record. If any record cannot be copied, nothing is skipped.
 # - skipping more than one record (target > current + 1) needs --force: a typo must not drop data.
 # - once the connector is stopped, any failure tries to resume it before exiting.
 set -euo pipefail
@@ -96,18 +97,26 @@ for entry in offsets.get("offsets", []):
 else:
     print("none")' "$before" "$topic" "$partition")
 
+# Records the move skips: [skip_from, offset). With no committed offset the sink would start at
+# the partition's first record ("earliest"), so everything below the target is skipped.
+skip_from=
 if [[ $current == none ]]; then
   [[ $force == --force ]] || { echo "replay: no committed offset for $topic[$partition]; use --force" >&2; exit 2; }
+  ((offset > 0)) && skip_from=earliest
 elif ((offset > current)); then
   if ((offset > current + 1)) && [[ $force != --force ]]; then
     echo "replay: $offset skips $((offset - current)) records from $current; rerun with --force if intended" >&2
     exit 2
   fi
-  for ((skipped = current; skipped < offset; skipped++)); do
-    "${quarantine_cmd[@]}" "$topic" "$partition" "$skipped" --root "$quarantine_root" >/dev/null \
-      || { echo "replay: cannot quarantine $topic[$partition]@$skipped; nothing skipped" >&2; exit 1; }
-  done
-  echo "replay: quarantined offsets $current..$((offset - 1)) under $quarantine_root/$topic"
+  skip_from=$current
+fi
+if [[ -n $skip_from ]]; then
+  # One consumer session for the whole range; offsets without a committed record (transaction
+  # markers) are reported, not refused.
+  copied=$("${quarantine_cmd[@]}" "$topic" "$partition" "$skip_from" --end "$offset" --root "$quarantine_root") \
+    || { echo "replay: cannot quarantine $topic[$partition] $skip_from..$((offset - 1)); nothing skipped" >&2; exit 1; }
+  read -r q_start q_end q_count <<<"$copied"
+  echo "replay: quarantined $q_count records of offsets $q_start..$((q_end - 1)) under $quarantine_root/$topic"
 fi
 
 # From here the connector is stopped: on any failure, try to bring it back before exiting.
