@@ -237,6 +237,88 @@
         "viewMode": "list",
         "datasource": "tohaku-prometheus"
       }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Dagster: tuổi lần thành công gần nhất",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 29
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "time() - tohaku_lake_job_last_success_timestamp_seconds",
+          "legendFormat": "{{job}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "time() - tohaku_lake_raw_last_change_timestamp_seconds",
+          "legendFormat": "raw đổi: {{table}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Dagster: check đỏ, ngưỡng giữ snapshot raw",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "tohaku-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 29
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (check, table) (tohaku_lake_check_failed)",
+          "legendFormat": "{{check}} {{table}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "tohaku_lake_raw_expire_retention_hours",
+          "legendFormat": "retention giờ: {{table}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "tohaku-prometheus"
+          }
+        }
+      ]
     }
   ]
 }

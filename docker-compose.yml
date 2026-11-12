@@ -323,6 +323,27 @@ services:
     volumes: *dagster-volumes
     # Scheduler, run queue and run monitoring only; runs execute in dagster-code.
     mem_limit: 512m
+  # Prometheus exporter of the Dagster state (spec 2026-11-12 section 4.5): reads the instance
+  # in-process (same dagster.yaml and Postgres), on every scrape.
+  dagster-status-exporter:
+    image: tohaku-lake-dagster:0.1.0
+    profiles: [lake]
+    user: "${TOHAKU_SECRET_UID:-1000}"
+    depends_on:
+      dagster-db: {condition: service_healthy}
+    entrypoint: ["/opt/tohaku/entrypoint.sh"]
+    command: ["python", "-m", "tohaku_lake.metrics", "--port", "9406", "--backup-dir", "/catalog-backup"]
+    environment: *dagster-env
+    # Catalog backups (infra/services/lakekeeper/scripts/backup.sh) read-only, for the backup age.
+    # Create the host directory first (`mkdir -p .data/lake/catalog-backup`): a missing one is
+    # created by Docker as root and backup.sh can no longer write into it.
+    volumes:
+      - ./pipelines/orchestration/dagster/dagster.yaml:/opt/dagster/home/dagster.yaml:ro
+      - ./infra/services/dagster/entrypoint.sh:/opt/tohaku/entrypoint.sh:ro
+      - ${TOHAKU_DAGSTER_DB_PASSWORD_FILE:-./.secrets/dagster-db-password}:/run/secrets/dagster-db-password:ro
+      - ${TOHAKU_BACKUP_DIR:-./.data}/lake/catalog-backup:/catalog-backup:ro
+    ports: ["127.0.0.1:${TOHAKU_DAGSTER_EXPORTER_PORT:-19406}:9406"]
+    mem_limit: 256m
 volumes:
   dagster-home:
   dagster-db-data:
