@@ -173,14 +173,15 @@ def test_every_type_map_column_and_metadata_is_selected(incremental_sql):
     assert "AS timestamp(6)) AS source_ts" in incremental_sql
 
 
-def _column_expr(column: dict, before_fields: list[str]) -> str:
+def _column_expr(column: dict, before_fields: list[str], table: str | None = None) -> str:
     environment = jinja2.Environment(extensions=["jinja2.ext.do"])
     source = (DBT / "macros" / "cdc_flatten.sql").read_text()
     template = environment.from_string(
-        source + "{{ cdc_column_expr(column, before_fields) | trim }}",
+        source + "{{ cdc_column_expr(column, before_fields, table) | trim }}",
         globals={
             "column": column,
             "before_fields": before_fields,
+            "table": table,
             "modules": SimpleNamespace(re=re),
         },
     )
@@ -270,3 +271,36 @@ def test_table_changes_path_reads_only_inserted_rows(incremental_sql):
     must not be loaded again as new events."""
     assert "WHERE _change_type = 'insert'" in incremental_sql
     assert "_change_type" not in _render("payment_intent", incremental=False)
+
+
+def test_toast_fail_wraps_raw_value():
+    guarded = {"name": "g", "raw_type": "string", "target_type": "varchar", "cast": None}
+    guarded["toast"] = "fail"
+    raw = _RAW.format(n="g")
+    assert _column_expr(guarded, ["g"], "payment_x") == (
+        f"IF(({raw}) = '__debezium_unavailable_value', "
+        "CAST(fail('payment_x.g: unavailable TOAST value') AS varchar), "
+        f"({raw}))"
+    )
+    plain = {"name": "a", "raw_type": "long", "target_type": "bigint", "cast": None, "toast": None}
+    assert "fail(" not in _column_expr(plain, ["a"], "payment_x")
+    assert "__debezium_unavailable_value" not in _column_expr(plain, ["a"], "payment_x")
+
+
+def test_toast_guard_applies_before_the_cast():
+    column = {
+        "name": "g",
+        "raw_type": "io.debezium.time.ZonedTimestamp",
+        "target_type": "timestamp(6) with time zone",
+        "cast": "from_iso8601_timestamp(x)",
+        "toast": "fail",
+    }
+    expr = _column_expr(column, ["g"], "t")
+    assert expr.startswith("CAST(from_iso8601_timestamp((IF(")
+
+
+def test_flatten_guards_only_declared_toast_columns():
+    sql = _render("payment_attempt", incremental=False)
+    assert "fail('payment_attempt.payment_method: unavailable TOAST value')" in sql
+    assert "fail('payment_attempt.preprocessing_step_id: unavailable TOAST value')" in sql
+    assert sql.count("__debezium_unavailable_value") == 2
