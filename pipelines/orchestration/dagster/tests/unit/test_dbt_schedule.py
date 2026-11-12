@@ -1,9 +1,9 @@
 """The 10-minute schedule and the dbt concurrency guard (no stack)."""
 
-import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
+import yaml
 from dagster import DagsterInstance, RunRequest, SkipReason
 
 from tohaku_lake.assets_dbt import (
@@ -70,7 +70,11 @@ def test_job_runs_carry_the_concurrency_tag():
 
 
 def test_instance_config_queues_runs_and_limits_the_tag_and_pool_to_one(tmp_path, monkeypatch):
-    shutil.copy(DAGSTER_YAML, tmp_path / "dagster.yaml")
+    # Storage is Postgres (checked in test_instance_config.py); the queue and concurrency rules
+    # are read here from a local copy that keeps the default local storage.
+    config = yaml.safe_load(DAGSTER_YAML.read_text())
+    config.pop("storage")
+    (tmp_path / "dagster.yaml").write_text(yaml.safe_dump(config))
     monkeypatch.setenv("DAGSTER_HOME", str(tmp_path))
     instance = DagsterInstance.get()
     try:

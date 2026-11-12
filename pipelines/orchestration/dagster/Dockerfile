@@ -16,5 +16,7 @@ ENV PATH=/app/.venv/bin:$PATH \
     HOME=/opt/dagster/home \
     DBT_PROFILES_DIR=/app/dbt_profiles \
     TOHAKU_DBT_PROJECT_DIR=/opt/tohaku/dbt
-EXPOSE 3000
-CMD ["dagster", "dev", "-h", "0.0.0.0", "-p", "3000", "-m", "tohaku_lake.definitions"]
+# One image, four roles (docker-compose.yml): code server (default), webserver, daemon and the
+# status exporter. `dagster dev` is not used: it runs everything in one process on SQLite.
+EXPOSE 3000 4000
+CMD ["dagster", "code-server", "start", "-h", "0.0.0.0", "-p", "4000", "-m", "tohaku_lake.definitions"]

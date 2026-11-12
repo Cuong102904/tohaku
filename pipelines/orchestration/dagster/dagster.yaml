@@ -1,5 +1,30 @@
-# Dagster instance config, mounted read-only as $DAGSTER_HOME/dagster.yaml in the dagster
-# container. Storage stays the default SQLite under DAGSTER_HOME (named volume).
+# Dagster instance config, mounted read-only as $DAGSTER_HOME/dagster.yaml in the dagster-code,
+# dagster-webserver, dagster-daemon and dagster-status-exporter containers. Tests on the host use
+# an ephemeral instance and never read this file.
+
+# Runs, event logs and schedules live in Postgres (service dagster-db): the webserver, the daemon
+# and the run workers are separate processes and must share one store. The password comes from
+# /run/secrets/dagster-db-password, exported by infra/services/dagster/entrypoint.sh.
+storage:
+  postgres:
+    postgres_db:
+      hostname: dagster-db
+      port: 5432
+      db_name: dagster
+      # psycopg2 is what dagster-postgres installs; SQLAlchemy 2.1 would default to psycopg 3.
+      scheme: postgresql+psycopg2
+      username: dagster
+      password:
+        env: DAGSTER_PG_PASSWORD
+
+# A run whose worker died (OOM, container restart) is marked FAILURE instead of holding the run
+# tag and the dbt_lake pool forever. The default launcher cannot resume a run, so none is resumed;
+# the next schedule tick starts a new load (an Iceberg commit is all or nothing).
+run_monitoring:
+  enabled: true
+  start_timeout_seconds: 180
+  cancel_timeout_seconds: 180
+  poll_interval_seconds: 60
 
 # Runs go through the queue, so the limits below make a second run wait instead of overlapping.
 run_coordinator:

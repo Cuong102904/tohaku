@@ -18,11 +18,25 @@ Marker: `runtime` (cần Kafka và registry), `lake` (cần RustFS, Lakekeeper, 
 Trong compose (profile `lake`, image `tohaku-lake-dagster:0.1.0` build từ `Dockerfile` của module này):
 
 ```bash
-docker compose -f docker-compose.yml -f infra/services/kafka-connect/lake.compose.yml --profile lake up -d --build dagster
+docker compose -f docker-compose.yml -f infra/services/kafka-connect/lake.compose.yml --profile lake up -d --build \
+  dagster-db dagster-code dagster-webserver dagster-daemon
 # UI: http://127.0.0.1:13001 (TOHAKU_DAGSTER_PORT)
 ```
 
-Container chạy `dagster dev -m tohaku_lake.definitions`, mount `pipelines/transform/dbt` (đọc ghi: dbt viết manifest và artefact vào `target/`, đã gitignore) volume `dagster-home` (`DAGSTER_HOME`, lịch sử run) và `dagster.yaml` của module (chỉ đọc, đè lên `$DAGSTER_HOME/dagster.yaml`: run coordinator có hàng đợi, giới hạn đồng thời, tắt telemetry). Chạy với uid của chủ repo (`TOHAKU_SECRET_UID`, mặc định 1000). Không mount secret nào: Trino không có xác thực, Kafka cũng vậy. Profile dbt nằm ở `dbt_profiles/profiles.yml` (`DBT_PROFILES_DIR`), đọc host/port Trino từ `TOHAKU_TRINO_HOST`/`TOHAKU_TRINO_PORT` (container: `trino:8080`; host: `127.0.0.1:18080`).
+Bốn service, cùng một image và cùng `dagster.yaml` (spec 2026-11-12 §4.1):
+
+| Service | Lệnh | Vai trò |
+|---|---|---|
+| `dagster-db` | Postgres 17 | lưu run, event log, schedule (`storage.postgres`) |
+| `dagster-code` | `dagster code-server start -m tohaku_lake.definitions` (cổng 4000) | code location; run (dbt, bảo trì) chạy trong tiến trình con của nó |
+| `dagster-webserver` | `dagster-webserver -w workspace.yaml` | UI và GraphQL |
+| `dagster-daemon` | `dagster-daemon run -w workspace.yaml` | lịch, sensor, hàng đợi run, `run_monitoring` |
+
+- Secret: `.secrets/dagster-db-password` (một dòng, mode 600; `TOHAKU_DAGSTER_DB_PASSWORD_FILE`). `infra/services/dagster/entrypoint.sh` đưa nó vào biến `DAGSTER_PG_PASSWORD` mà `dagster.yaml` đọc; Dagster không đọc secret từ file.
+- `dagster.yaml` ghi rõ `scheme: postgresql+psycopg2`: SQLAlchemy 2.1 mặc định dùng psycopg 3, còn `dagster-postgres` cài psycopg2.
+- `run_monitoring`: run mất worker (OOM, restart container) bị đánh FAILURE sau 180 giây thay vì giữ tag và pool mãi; launcher mặc định không resume, tick sau chạy lại (commit Iceberg là tất cả hoặc không).
+- Volume `dagster-home` của bản cũ (`dagster dev`, SQLite) không được migrate: chưa chạy production, lịch sử run không cần giữ. Có thể xoá bằng `docker volume rm tohaku-cdc_dagster-home` khi không còn service nào dùng.
+- Mount `pipelines/transform/dbt` (đọc ghi: dbt viết artefact vào `target/`, đã gitignore). Chạy với uid của chủ repo (`TOHAKU_SECRET_UID`, mặc định 1000). Profile dbt ở `dbt_profiles/profiles.yml` (`DBT_PROFILES_DIR`), đọc host/port Trino từ `TOHAKU_TRINO_HOST`/`TOHAKU_TRINO_PORT` (container: `trino:8080`; host: `127.0.0.1:18080`).
 
 Trên host (không cần container): `uv run --project pipelines/orchestration/dagster dagster dev -m tohaku_lake.definitions`.
 
