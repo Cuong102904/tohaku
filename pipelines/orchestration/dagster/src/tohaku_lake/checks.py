@@ -16,7 +16,7 @@ from dagster import (
     multi_asset_check,
 )
 
-from . import kafka_admin, trino
+from . import kafka_admin, schema_contract, trino
 from .maintenance import SOURCE_TABLES, qualified
 from .resources import LakeResource
 
@@ -413,6 +413,45 @@ def sink_lag(context: AssetCheckExecutionContext, lake: LakeResource) -> Iterato
         )
 
 
+def schema_check_severity(findings: list[schema_contract.Finding]) -> AssetCheckSeverity | None:
+    """ERROR if any finding is an ERROR, WARN if there are only warnings, None when clean."""
+    if any(finding.severity == "ERROR" for finding in findings):
+        return AssetCheckSeverity.ERROR
+    return AssetCheckSeverity.WARN if findings else None
+
+
+@multi_asset_check(
+    specs=_specs(
+        "raw_schema_matches_type_map",
+        "raw and events columns match the dbt type map and the newest registry schema: removed "
+        "or retyped column is an error (dbt is blocked), a new unmapped column a warning",
+    ),
+)
+def raw_schema_matches_type_map(
+    context: AssetCheckExecutionContext, lake: LakeResource
+) -> Iterator[AssetCheckResult]:
+    findings = schema_contract.contract_findings(lake, schema_contract.DEFAULT_DBT_PROJECT_DIR)
+    raw_tables = _existing(lake, "raw")
+    for source in SOURCE_TABLES:
+        if source not in raw_tables:
+            yield _missing("events", source, "raw_schema_matches_type_map", f"raw.{source}")
+            continue
+        table_findings = findings[source]
+        severity = schema_check_severity(table_findings)
+        yield AssetCheckResult(
+            asset_key=_asset("events", source),
+            check_name="raw_schema_matches_type_map",
+            passed=severity is None,
+            severity=severity or AssetCheckSeverity.ERROR,
+            metadata={
+                "findings": "; ".join(
+                    f"{f.severity} {f.column}: {f.message}" for f in table_findings
+                )
+                or "none",
+            },
+        )
+
+
 ALL_CHECKS = [
     no_duplicate_key,
     delete_has_payload,
@@ -421,4 +460,5 @@ ALL_CHECKS = [
     raw_has_no_delete_files,
     duplicate_rate,
     sink_lag,
+    raw_schema_matches_type_map,
 ]
