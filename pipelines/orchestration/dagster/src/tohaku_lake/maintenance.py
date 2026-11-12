@@ -14,10 +14,11 @@ Trino 484 notes, found while building this:
   override is needed (and none is wanted: it would let a typo drop the watermark snapshot).
 """
 
+import math
 import re
 from datetime import UTC, date, datetime, time
 
-from dagster import Config, OpExecutionContext, job, op
+from dagster import AssetKey, AssetObservation, Config, OpExecutionContext, job, op
 
 from . import trino
 from .resources import LakeResource
@@ -29,6 +30,11 @@ SOURCE_TABLES: dict[str, tuple[str, ...]] = {
 }
 LAYERS = ("raw", "events", "core")
 SNAPSHOT_RETENTION = "7d"
+# raw keeps every snapshot back to the events watermark (spec 2026-11-12 section 3.1): never
+# below the catalog minimum, never above 30 days (past that, dbt has been down for a month and
+# alerts fired long ago; the watermark is then expired and --full-refresh rebuilds events).
+RAW_RETENTION_FLOOR_HOURS = 168
+RAW_RETENTION_CAP_HOURS = 720
 
 _IDENTIFIER = re.compile(r"[a-z][a-z0-9_]*")
 _PREFIX = re.compile(r"([a-z][a-z0-9_]*)?")
@@ -93,6 +99,22 @@ def expire_sql(layer: str, table: str, retention: str, prefix: str = "") -> list
     ]
 
 
+def raw_retention_hours(watermark_committed_at: datetime | None, now: datetime) -> int:
+    """Expiry threshold of ``raw.<table>`` in hours: old enough to keep the snapshot the next dbt
+    load starts from. No watermark (events empty) or a watermark ahead of ``now`` (clock skew)
+    gives the floor."""
+    if watermark_committed_at is None:
+        return RAW_RETENTION_FLOOR_HOURS
+    age_hours = (now - watermark_committed_at).total_seconds() / 3600
+    wanted = math.ceil(age_hours) + 1 if age_hours > 0 else 0
+    return min(RAW_RETENTION_CAP_HOURS, max(RAW_RETENTION_FLOOR_HOURS, wanted))
+
+
+def watermark_committed_at_sql(table: str, prefix: str = "") -> str:
+    """Commit time of the raw snapshot the newest events row was loaded from."""
+    return f"SELECT max(raw_committed_at) FROM {qualified('events', table, prefix)}"
+
+
 # -- job ------------------------------------------------------------------------------------------
 
 
@@ -115,11 +137,13 @@ class MaintenanceConfig(Config):
     snapshot_retention: str = SNAPSHOT_RETENTION
 
 
-@op
+# No output: the op yields one AssetObservation per raw table (expiry threshold).
+@op(out={})
 def maintenance_tables(context: OpExecutionContext, config: MaintenanceConfig, lake: LakeResource):
     """Compact the past-day partitions of ``raw`` and ``events`` (today's partition belongs to
     the sink and to the running load), then expire their snapshots and orphan files."""
     day = date.fromisoformat(config.before_day) if config.before_day else _today()
+    loaded = _existing_tables(lake, "events")
     for layer in ("raw", "events"):
         existing = _existing_tables(lake, layer)
         for table in SOURCE_TABLES:
@@ -128,14 +152,31 @@ def maintenance_tables(context: OpExecutionContext, config: MaintenanceConfig, l
                 continue
             sql = optimize_sql(layer, table, day, lake.schema_prefix)
             context.log.info(f"{sql} -> {trino.query(sql, lake.trino_url)}")
+            if layer == "raw":
+                retention = f"{_raw_retention(lake, table, table in loaded)}h"
+            else:
+                retention = config.snapshot_retention
             results = trino.execute_all(
-                expire_sql(layer, table, config.snapshot_retention, lake.schema_prefix),
-                lake.trino_url,
+                expire_sql(layer, table, retention, lake.schema_prefix), lake.trino_url
             )
             context.log.info(
-                f"{layer}.{table}: expired snapshots ({config.snapshot_retention}), "
-                f"orphans {results[-1]}"
+                f"{layer}.{table}: expired snapshots ({retention}), orphans {results[-1]}"
             )
+            if layer == "raw":
+                yield AssetObservation(
+                    asset_key=AssetKey(["raw", table]),
+                    metadata={"expire_retention_hours": int(retention[:-1])},
+                )
+
+
+def _raw_retention(lake: LakeResource, table: str, events_exists: bool) -> int:
+    """Threshold for raw.<table>; a failed watermark read raises (fail closed: no expiry)."""
+    watermark = None
+    if events_exists:
+        watermark = trino.query(
+            watermark_committed_at_sql(table, lake.schema_prefix), lake.trino_url
+        )[0][0]
+    return raw_retention_hours(watermark, datetime.now(UTC))
 
 
 @job

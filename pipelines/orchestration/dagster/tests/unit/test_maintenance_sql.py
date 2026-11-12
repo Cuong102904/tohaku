@@ -1,10 +1,17 @@
 """Maintenance SQL builders: pure functions, no stack needed."""
 
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
-from tohaku_lake.maintenance import SNAPSHOT_RETENTION, expire_sql, optimize_sql, qualified
+from tohaku_lake.maintenance import (
+    SNAPSHOT_RETENTION,
+    expire_sql,
+    optimize_sql,
+    qualified,
+    raw_retention_hours,
+    watermark_committed_at_sql,
+)
 
 
 def test_optimize_raw_filters_on_kafka_ts():
@@ -66,3 +73,35 @@ def test_prefixes_are_validated(bad):
 def test_retention_values_are_validated(bad):
     with pytest.raises(ValueError):
         expire_sql("raw", "payment_attempt", bad)
+
+
+# -- raw expiry follows the events watermark (spec 2026-11-12 section 3.1) -----------------------
+
+NOW = datetime(2026, 11, 12, 12, 0, tzinfo=UTC)
+
+
+def test_raw_retention_hours_without_watermark():
+    assert raw_retention_hours(None, NOW) == 168
+
+
+def test_raw_retention_hours_recent_watermark():
+    assert raw_retention_hours(NOW - timedelta(hours=2), NOW) == 168
+
+
+def test_raw_retention_hours_old_watermark():
+    assert raw_retention_hours(NOW - timedelta(hours=200, minutes=30), NOW) == 202
+
+
+def test_raw_retention_hours_cap():
+    assert raw_retention_hours(NOW - timedelta(days=40), NOW) == 720
+
+
+def test_raw_retention_hours_clock_skew():
+    assert raw_retention_hours(NOW + timedelta(minutes=5), NOW) == 168
+
+
+def test_watermark_committed_at_sql():
+    assert (
+        watermark_committed_at_sql("payment_intent", "test_x_")
+        == 'SELECT max(raw_committed_at) FROM iceberg.test_x_events."payment_intent"'
+    )
