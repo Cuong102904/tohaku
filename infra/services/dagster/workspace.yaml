@@ -1,0 +1,7 @@
+# Code location served by the dagster-code container (dagster code-server). The webserver and
+# the daemon load definitions from it over gRPC, so a code change restarts only dagster-code.
+load_from:
+  - grpc_server:
+      host: dagster-code
+      port: 4000
+      location_name: tohaku_lake

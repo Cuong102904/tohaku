@@ -246,7 +246,27 @@ services:
   # has no authentication and Kafka needs none. The dbt project is mounted read-write because dbt
   # writes its manifest and run artefacts under target/ (gitignored); the container runs as the
   # repo owner so those files stay editable.
-  dagster:
+  # Dagster (profile lake): Postgres store, one code server, the webserver and the daemon as
+  # separate processes (spec 2026-11-12 section 4.1). All share the image, DAGSTER_HOME and
+  # dagster.yaml; the password reaches dagster.yaml through infra/services/dagster/entrypoint.sh.
+  dagster-db:
+    image: postgres:17.11@sha256:748a18a54d3842d43bc156f0840d78029b8d349e0feca98c12b9c4ce3404a6b3
+    profiles: [lake]
+    environment:
+      POSTGRES_DB: dagster
+      POSTGRES_USER: dagster
+      POSTGRES_PASSWORD_FILE: /run/secrets/dagster-db-password
+    volumes:
+      - dagster-db-data:/var/lib/postgresql/data
+      - ${TOHAKU_DAGSTER_DB_PASSWORD_FILE:-./.secrets/dagster-db-password}:/run/secrets/dagster-db-password:ro
+    # One instance: run history and event logs of a few thousand runs; sized like lakekeeper-db.
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dagster -d dagster"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+  dagster-code:
     image: tohaku-lake-dagster:0.1.0
     profiles: [lake]
     build:
@@ -254,8 +274,11 @@ services:
       dockerfile: pipelines/orchestration/dagster/Dockerfile
     user: "${TOHAKU_SECRET_UID:-1000}"
     depends_on:
+      dagster-db: {condition: service_healthy}
       trino: {condition: service_healthy}
-    environment:
+    entrypoint: ["/opt/tohaku/entrypoint.sh"]
+    command: ["dagster", "code-server", "start", "-h", "0.0.0.0", "-p", "4000", "-m", "tohaku_lake.definitions"]
+    environment: &dagster-env
       TOHAKU_TRINO_URL: http://trino:8080
       TOHAKU_TRINO_HOST: trino
       TOHAKU_TRINO_PORT: "8080"
@@ -266,16 +289,43 @@ services:
       TOHAKU_SINK_CONNECTOR: ${TOHAKU_SINK_CONNECTOR:-tohaku-iceberg-cdc}
       TOHAKU_DAGSTER_SCHEDULES: ${TOHAKU_DAGSTER_SCHEDULES:-stopped}
       DBT_LOG_PATH: /opt/dagster/home/dbt-logs
-    volumes:
+    volumes: &dagster-volumes
       - ./pipelines/transform/dbt:/opt/tohaku/dbt
       - dagster-home:/opt/dagster/home
-      # Instance config: queued run coordinator, one lake_dbt_job run at a time.
       - ./pipelines/orchestration/dagster/dagster.yaml:/opt/dagster/home/dagster.yaml:ro
+      - ./infra/services/dagster/workspace.yaml:/opt/dagster/workspace.yaml:ro
+      - ./infra/services/dagster/entrypoint.sh:/opt/tohaku/entrypoint.sh:ro
+      - ${TOHAKU_DAGSTER_DB_PASSWORD_FILE:-./.secrets/dagster-db-password}:/run/secrets/dagster-db-password:ro
+    # Run workers (dbt build, Iceberg maintenance) are child processes of the code server.
+    mem_limit: 2g
+  dagster-webserver:
+    image: tohaku-lake-dagster:0.1.0
+    profiles: [lake]
+    user: "${TOHAKU_SECRET_UID:-1000}"
+    depends_on:
+      dagster-code: {condition: service_started}
+    entrypoint: ["/opt/tohaku/entrypoint.sh"]
+    command: ["dagster-webserver", "-h", "0.0.0.0", "-p", "3000", "-w", "/opt/dagster/workspace.yaml"]
+    environment: *dagster-env
+    volumes: *dagster-volumes
     # 13001: Grafana (profile monitoring) already defaults to 13000.
     ports: ["127.0.0.1:${TOHAKU_DAGSTER_PORT:-13001}:3000"]
-    mem_limit: 2g
+    mem_limit: 512m
+  dagster-daemon:
+    image: tohaku-lake-dagster:0.1.0
+    profiles: [lake]
+    user: "${TOHAKU_SECRET_UID:-1000}"
+    depends_on:
+      dagster-code: {condition: service_started}
+    entrypoint: ["/opt/tohaku/entrypoint.sh"]
+    command: ["dagster-daemon", "run", "-w", "/opt/dagster/workspace.yaml"]
+    environment: *dagster-env
+    volumes: *dagster-volumes
+    # Scheduler, run queue and run monitoring only; runs execute in dagster-code.
+    mem_limit: 512m
 volumes:
   dagster-home:
+  dagster-db-data:
   rustfs-data:
   lakekeeper-db-data:
   kafka-data:
