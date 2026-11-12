@@ -270,8 +270,8 @@
         },
         {
           "refId": "B",
-          "expr": "time() - tohaku_lake_raw_last_change_timestamp_seconds",
-          "legendFormat": "raw đổi: {{table}}",
+          "expr": "time() - tohaku_lake_raw_pending_since_timestamp_seconds",
+          "legendFormat": "raw chờ nạp: {{table}}",
           "datasource": {
             "type": "prometheus",
             "uid": "tohaku-prometheus"

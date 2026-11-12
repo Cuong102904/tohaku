@@ -186,27 +186,15 @@ groups:
   # has nothing behind it (no run yet), so a fresh stack does not fire "stale".
   - name: tohaku-lake-dagster
     rules:
-      # dbt is data-driven: stale means raw has data newer than the last successful load and
-      # that load is over 30 minutes old. An idle raw (no new data) never fires.
+      # dbt is data-driven: stale means data that arrived in raw after the last successful load
+      # has waited over 30 minutes. The exporter leaves the series out when nothing waits, so an
+      # idle raw, a fresh stack and a load that starts within minutes of a commit never fire.
       - alert: LakeDbtStale
-        expr: |
-          (time() - max(tohaku_lake_job_last_success_timestamp_seconds{job="lake_dbt"}) > 1800)
-            and on()
-          (max(tohaku_lake_raw_last_change_timestamp_seconds)
-             > on() (max(tohaku_lake_job_last_success_timestamp_seconds{job="lake_dbt"}) or vector(0)))
+        expr: time() - min(tohaku_lake_raw_pending_since_timestamp_seconds) > 1800
         labels: {severity: critical}
         annotations:
-          summary: 'raw có dữ liệu mới nhưng events chưa nạp thành công quá 30 phút'
-          runbook: 'Xem run dbt gần nhất trong Dagster (lake_dbt), check raw_schema_matches_type_map và events_watermark_valid; xem pipelines/orchestration/dagster/README.md'
-
-      - alert: LakeDbtStale
-        expr: |
-          absent(tohaku_lake_job_last_success_timestamp_seconds{job="lake_dbt"})
-            and on() (time() - max(tohaku_lake_raw_last_change_timestamp_seconds) > 1800)
-        labels: {severity: critical, reason: never_loaded}
-        annotations:
-          summary: 'raw có dữ liệu từ hơn 30 phút nhưng events chưa từng được nạp thành công'
-          runbook: 'Kiểm sensor lake_automation_sensor đã bật chưa (TOHAKU_DAGSTER_SCHEDULES) và run dbt gần nhất'
+          summary: 'raw có dữ liệu chờ nạp vào events quá 30 phút'
+          runbook: 'Xem run dbt gần nhất trong Dagster (lake_dbt), sensor lake_automation_sensor, check raw_schema_matches_type_map và events_watermark_valid; xem pipelines/orchestration/dagster/README.md'
 
       - alert: LakeMaintenanceStale
         expr: time() - tohaku_lake_job_last_success_timestamp_seconds{job="maintenance"} > 93600

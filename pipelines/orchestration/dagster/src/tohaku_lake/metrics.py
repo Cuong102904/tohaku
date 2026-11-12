@@ -37,6 +37,9 @@ CHECK_NAMES = (
 CHECK_LAYERS = ("raw", "events", "core")
 OBSERVATION_SCAN = 1000  # newest raw observations read to find the last data-version change
 DATA_VERSION_TAG = "dagster/data_version"
+# Data version of a raw table that does not exist yet (raw_observe.NO_TABLE; not imported, because
+# raw_observe imports assets_dbt, which parses the dbt project the exporter container lacks).
+NO_TABLE = "none"
 FINISHED = [DagsterRunStatus.SUCCESS, DagsterRunStatus.FAILURE, DagsterRunStatus.CANCELED]
 
 
@@ -70,45 +73,67 @@ def _job_samples(instance) -> list[Sample]:
     return samples
 
 
-def _dbt_samples(instance) -> list[Sample]:
+def _dbt_last_success(instance) -> float | None:
     """Last success of dbt = the oldest of the newest materializations of events/<table>: both are
     built by one run, so the older one bounds when the whole load last succeeded."""
     newest = []
     for table in SOURCE_TABLES:
         records = instance.fetch_materializations(AssetKey(["events", table]), limit=1).records
         if not records:
-            return []
+            return None
         newest.append(records[0].timestamp)
+    return min(newest)
+
+
+def _dbt_samples(last_success: float | None) -> list[Sample]:
+    if last_success is None:
+        return []
     return [
         Sample(
-            "tohaku_lake_job_last_success_timestamp_seconds", {"job": DBT_JOB_LABEL}, min(newest)
+            "tohaku_lake_job_last_success_timestamp_seconds", {"job": DBT_JOB_LABEL}, last_success
         )
     ]
 
 
-def _raw_change_samples(instance) -> list[Sample]:
+def _versions(instance, table: str) -> list[tuple[float, str]]:
+    """(timestamp, data version) of the newest raw observations, oldest first."""
+    records = instance.fetch_observations(AssetKey(["raw", table]), limit=OBSERVATION_SCAN).records
+    versioned = []
+    for record in records:
+        observation = record.event_log_entry.asset_observation
+        version = observation.tags.get(DATA_VERSION_TAG) if observation else None
+        if version is not None:
+            versioned.append((record.timestamp, version))
+    return list(reversed(versioned))
+
+
+def _pending_samples(instance, last_success: float | None) -> list[Sample]:
+    """When raw first had data the last successful load did not read: the first observation after
+    that load whose version differs from the one the load saw ("none", a missing table, never
+    counts). Left out when nothing waits, so LakeDbtStale stays quiet on an idle raw and on a fresh
+    stack. The scan covers OBSERVATION_SCAN minutes; a load older than that is compared with the
+    oldest version in the window (the raw_to_events_lag check catches anything older)."""
     samples = []
     for table in SOURCE_TABLES:
-        records = instance.fetch_observations(
-            AssetKey(["raw", table]), limit=OBSERVATION_SCAN
-        ).records
-        versioned = [
-            (r.timestamp, r.event_log_entry.asset_observation.tags.get(DATA_VERSION_TAG))
-            for r in records
-            if r.event_log_entry.asset_observation is not None
-            and r.event_log_entry.asset_observation.tags.get(DATA_VERSION_TAG) is not None
-        ]
-        if not versioned:
+        versions = _versions(instance, table)
+        if not versions:
             continue
-        current = versioned[0][1]
-        changed_at = versioned[0][0]
-        for timestamp, version in versioned:  # newest first
-            if version != current:
+        baseline = None
+        if last_success is not None:
+            before = [version for timestamp, version in versions if timestamp <= last_success]
+            baseline = before[-1] if before else versions[0][1]
+        for timestamp, version in versions:
+            if last_success is not None and timestamp <= last_success:
+                continue
+            if version not in (NO_TABLE, baseline):
+                samples.append(
+                    Sample(
+                        "tohaku_lake_raw_pending_since_timestamp_seconds",
+                        {"table": table},
+                        timestamp,
+                    )
+                )
                 break
-            changed_at = timestamp
-        samples.append(
-            Sample("tohaku_lake_raw_last_change_timestamp_seconds", {"table": table}, changed_at)
-        )
     return samples
 
 
@@ -188,10 +213,11 @@ def backup_samples(backup_dir: Path | None, now: datetime) -> list[Sample]:
 
 def collect(instance, now: datetime, backup_dir: Path | None = None) -> list[Sample]:
     try:
+        last_success = _dbt_last_success(instance)
         samples = (
             _job_samples(instance)
-            + _dbt_samples(instance)
-            + _raw_change_samples(instance)
+            + _dbt_samples(last_success)
+            + _pending_samples(instance, last_success)
             + _check_samples(instance)
             + _retention_samples(instance)
         )

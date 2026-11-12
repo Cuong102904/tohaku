@@ -104,7 +104,7 @@ Thêm job `lake_checks_job` chỉ gồm 7 asset check, lịch mỗi 10 phút l�
 - Job `raw_observe_job` chạy observe mỗi phút (schedule) **[phán đoán]**.
 - `lake_dbt` có `AutomationCondition.eager()`; sensor automation mặc định của Dagster bật. Bỏ `lake_dbt_schedule`. Chặn chạy chồng giữ nguyên (tag và pool); `eager()` vốn không phát run khi đang có run.
 - `lake_dbt_job` vẫn còn để chạy tay.
-- Alert `LakeDbtStale` đổi nghĩa: `raw` có dữ liệu mới (data version đổi) mà `events` chưa được materialize thành công sau đó quá 30 phút. Exporter phơi thêm `tohaku_lake_raw_last_change_timestamp_seconds{table}` (thời điểm observation đổi data version) và tính `last_success` của dbt theo lần materialize thành công gần nhất của asset `events/<bảng>`, không theo tên job (run do automation không mang tên `lake_dbt_job`).
+- Alert `LakeDbtStale` đổi nghĩa: `raw` có dữ liệu mới (data version đổi) mà `events` chưa được materialize thành công sau đó quá 30 phút. Exporter tính `last_success` của dbt theo lần materialize thành công gần nhất của asset `events/<bảng>`, không theo tên job (run do automation không mang tên `lake_dbt_job`), và phơi `tohaku_lake_raw_pending_since_timestamp_seconds{table}`: thời điểm `raw` lần đầu có data version mới (khác `none`) sau lần nạp đó; không có gì chờ thì không phơi (xem §11).
 
 ### 4.5 Báo động cho phía Dagster
 
@@ -120,7 +120,7 @@ Alert mới trong `alerts.yml`, có test trong `alerts.test.yml`:
 
 | Alert | Điều kiện | Mức |
 |---|---|---|
-| `LakeDbtStale` | `raw` đổi data version mà `events` chưa materialize thành công sau đó quá 30 phút (§4.4b) | critical |
+| `LakeDbtStale` | dữ liệu mới của `raw` chờ nạp quá 30 phút (`tohaku_lake_raw_pending_since_timestamp_seconds`, §4.4b) | critical |
 | `LakeMaintenanceStale` | không có `maintenance` thành công trong 26 giờ | warning |
 | `LakeCheckFailed` | check severity ERROR đỏ liên tục 15 phút | critical |
 | `LakeRawRetentionExtended` | ngưỡng §3.1 trên 168 giờ liên tục 24 giờ | warning |
@@ -253,3 +253,6 @@ Số IC cụ thể builder có thể đổi cho khớp đánh số hiện có.
 - §7: hai `sleep` cố định trong IC-07 giữ nguyên (có chủ đích); các chỗ khác đã là vòng chờ có deadline. Bảng `README.md` "1. POC" giữ nguyên vì thuộc branch `docs/agents-production-stance`.
 
 **Đo RAM với override CI:** tổng các đỉnh khoảng 4,7 GB (bảng ở `infra/README.md`), Trino và RustFS chạm trần do tính cả page cache, không OOM.
+
+**Sau review toàn branch.** Reviewer không thấy lỗi Critical. Ba lỗi Important cùng nằm ở `LakeDbtStale` và đã sửa: (1) bắn trên stack mới vì data version `none` được coi là dữ liệu; (2) bắn trong một lần nạp bình thường sau quãng `raw` im lặng quá 30 phút, vì rule đo tuổi lần nạp chứ không đo thời gian dữ liệu chờ; (3) sai khi `raw` im lặng quá khoảng 16 giờ (cửa sổ quét 1000 observation). Thay metric "lần đổi gần nhất" bằng `tohaku_lake_raw_pending_since_timestamp_seconds` và một rule duy nhất `time() - min(...) > 1800`. Lần nạp cũ hơn cửa sổ quét được so với version cũ nhất trong cửa sổ; dữ liệu chờ lâu hơn nữa do check `raw_to_events_lag` bắt.
+
