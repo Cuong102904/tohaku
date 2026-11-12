@@ -18,7 +18,7 @@ from dagster import (
 
 from . import kafka_admin, schema_contract, trino
 from .resources import LakeResource
-from .sources import SOURCE_TABLES, qualified
+from .sources import DEFAULT_DBT_PROJECT_DIR, SOURCE_TABLES, qualified
 
 RAW_TO_EVENTS_MAX_LAG = timedelta(minutes=20)
 SINK_LAG_THRESHOLD = 1000  # messages
@@ -397,7 +397,7 @@ def schema_check_severity(findings: list[schema_contract.Finding]) -> AssetCheck
 def raw_schema_matches_type_map(
     context: AssetCheckExecutionContext, lake: LakeResource
 ) -> Iterator[AssetCheckResult]:
-    findings = schema_contract.contract_findings(lake, schema_contract.DEFAULT_DBT_PROJECT_DIR)
+    findings = schema_contract.contract_findings(lake, DEFAULT_DBT_PROJECT_DIR)
     raw_tables = _existing(lake, "raw")
     for source in SOURCE_TABLES:
         if source not in raw_tables:
