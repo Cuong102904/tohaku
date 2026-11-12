@@ -120,14 +120,48 @@ def _observe(instance, version):
     return instance.fetch_observations(AssetKey(["raw", "payment_intent"]), limit=1).records[0]
 
 
-def test_raw_last_change(instance):
+def _dbt_success(instance):
+    _run_job(
+        instance,
+        "__ASSET_JOB",
+        events=[
+            AssetMaterialization(AssetKey(["events", t]))
+            for t in ("payment_intent", "payment_attempt")
+        ],
+    )
+
+
+def _pending(instance):
+    return _values(collect(instance, NOW), "tohaku_lake_raw_pending_since_timestamp_seconds")
+
+
+def test_pending_ignores_missing_table(instance):
+    _observe(instance, "none")
+    _observe(instance, "none")
+    assert _pending(instance) == {}
+
+
+def test_pending_never_loaded(instance):
+    _observe(instance, "none")
+    first = _observe(instance, "10")
     _observe(instance, "10")
+    assert _pending(instance)[(("table", "payment_intent"),)] == pytest.approx(
+        first.timestamp, abs=1e-3
+    )
+
+
+def test_pending_after_last_load(instance):
+    _observe(instance, "10")
+    _dbt_success(instance)
+    _observe(instance, "10")  # same data the load already read: nothing pending
+    assert _pending(instance) == {}
     changed = _observe(instance, "11")
     _observe(instance, "11")
-    samples = collect(instance, NOW)
-    assert _values(samples, "tohaku_lake_raw_last_change_timestamp_seconds")[
-        (("table", "payment_intent"),)
-    ] == pytest.approx(changed.timestamp, abs=1e-3)
+    assert _pending(instance)[(("table", "payment_intent"),)] == pytest.approx(
+        changed.timestamp, abs=1e-3
+    )
+    _dbt_success(instance)
+    assert _pending(instance) == {}
 
 
 def test_check_failed(instance):
@@ -195,3 +229,9 @@ def test_catalog_backup_age(tmp_path):
 def test_catalog_backup_missing(tmp_path):
     assert backup_samples(tmp_path, NOW) == []
     assert backup_samples(None, NOW) == []
+
+
+def test_no_table_matches_raw_observe():
+    from tohaku_lake import metrics, raw_observe
+
+    assert metrics.NO_TABLE == raw_observe.NO_TABLE

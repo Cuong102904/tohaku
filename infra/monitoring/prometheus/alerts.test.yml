@@ -435,55 +435,37 @@ tests:
               runbook: 'Chạy scripts/registry-backup.sh cho project này; xem README mục backup registry'
 
   # -- Dagster side of the lake (spec 2026-11-12 sections 4.4b, 4.5) ------------------------------
-  # dbt stale: last success at t=0, raw got new data at t=600 and dbt never caught up. time() is
-  # seconds since the start of the test, so timestamps are written in the same clock.
+  # dbt stale: data has waited in raw since t=600 and no load took it. time() is seconds since the
+  # start of the test, so timestamps are written in the same clock.
   - interval: 1m
     input_series:
-      - series: 'tohaku_lake_job_last_success_timestamp_seconds{job="lake_dbt"}'
-        values: '0x40'
-      - series: 'tohaku_lake_raw_last_change_timestamp_seconds{table="payment_intent"}'
-        values: '0x9 600x30'
+      - series: 'tohaku_lake_raw_pending_since_timestamp_seconds{table="payment_intent"}'
+        values: '_x9 600x40'
     alert_rule_test:
-      - eval_time: 29m
+      - eval_time: 39m
         alertname: LakeDbtStale
         exp_alerts: []
-      - eval_time: 31m
+      - eval_time: 41m
         alertname: LakeDbtStale
         exp_alerts:
           - exp_labels: {severity: critical}
             exp_annotations:
-              summary: 'raw có dữ liệu mới nhưng events chưa nạp thành công quá 30 phút'
-              runbook: 'Xem run dbt gần nhất trong Dagster (lake_dbt), check raw_schema_matches_type_map và events_watermark_valid; xem pipelines/orchestration/dagster/README.md'
+              summary: 'raw có dữ liệu chờ nạp vào events quá 30 phút'
+              runbook: 'Xem run dbt gần nhất trong Dagster (lake_dbt), sensor lake_automation_sensor, check raw_schema_matches_type_map và events_watermark_valid; xem pipelines/orchestration/dagster/README.md'
 
-  # Idle raw: the last change is older than the last load, however old both are: never stale.
-  # A fresh stack (no series at all) is silent as well.
+  # Healthy after a quiet hour: data arrives at t=3600 and the load takes it a minute later (the
+  # series disappears). Also covers a fresh stack and an idle raw: no series, no alert.
   - interval: 1m
     input_series:
-      - series: 'tohaku_lake_job_last_success_timestamp_seconds{job="lake_dbt"}'
-        values: '1000x200'
-      - series: 'tohaku_lake_raw_last_change_timestamp_seconds{table="payment_intent"}'
-        values: '500x200'
+      - series: 'tohaku_lake_raw_pending_since_timestamp_seconds{table="payment_intent"}'
+        values: '_x60 3600 _x60'
     alert_rule_test:
-      - eval_time: 3h
+      - eval_time: 61m
         alertname: LakeDbtStale
         exp_alerts: []
-
-  # Never loaded: raw has data since t=100 and no dbt success exists.
-  - interval: 1m
-    input_series:
-      - series: 'tohaku_lake_raw_last_change_timestamp_seconds{table="payment_intent"}'
-        values: '100x60'
-    alert_rule_test:
-      - eval_time: 30m
+      - eval_time: 2h
         alertname: LakeDbtStale
         exp_alerts: []
-      - eval_time: 33m
-        alertname: LakeDbtStale
-        exp_alerts:
-          - exp_labels: {job: lake_dbt, severity: critical, reason: never_loaded}
-            exp_annotations:
-              summary: 'raw có dữ liệu từ hơn 30 phút nhưng events chưa từng được nạp thành công'
-              runbook: 'Kiểm sensor lake_automation_sensor đã bật chưa (TOHAKU_DAGSTER_SCHEDULES) và run dbt gần nhất'
 
   # Maintenance: last success at t=0; stale after 26 hours. Second case: exporter up, never a
   # success for 26 hours.
