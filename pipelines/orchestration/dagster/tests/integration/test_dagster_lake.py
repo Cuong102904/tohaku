@@ -46,6 +46,7 @@ from tohaku_lake.maintenance import maintenance
 from tohaku_lake.raw_observe import raw_sources
 from tohaku_lake.registry import delete_subject
 from tohaku_lake.resources import LakeResource
+from tohaku_lake.schema_contract import contract_findings
 from tohaku_lake.settings import Settings
 
 pytestmark = pytest.mark.lake
@@ -845,6 +846,75 @@ def test_ic22_poison_pill_recovery(poison: World, tmp_path):
     emit_attempts(poison, "after", 5, lsn_base=3_000, extra=lambda _i: {"amount": "12345"})
     poison.sink.wait_commit(ATTEMPT, 15)
     assert poison.count(poison.raw(ATTEMPT)) == end + 5 - bad  # missing == the bad records
+
+
+# -- IC-31 ----------------------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def contract() -> Iterator[World]:
+    world = _new_world()
+    try:
+        world.lake.create_namespaces()
+        world.producer.ensure_topics()
+        world.sink.register()
+        yield world
+    finally:
+        _teardown(world)
+
+
+def _findings(world: World) -> list:
+    return contract_findings(world.resource, DBT_PROJECT)["payment_attempt"]
+
+
+def _value_schema() -> dict:
+    return json.loads((AVRO_DIR / "payment_attempt.Value.avsc").read_text())
+
+
+def test_ic31_source_schema_change(contract: World):
+    """A new source column warns and dbt still runs; a retyped or removed mapped column is an
+    ERROR and dbt does not run (spec 2026-11-12 section 6.1)."""
+    emit_attempts(contract, "base", 3, lsn_base=1_000)
+    emit_intents(contract, "base", 1, lsn_base=1_500)
+    contract.sink.wait_commit(ATTEMPT, 3)
+    contract.sink.wait_commit(INTENT, 1)
+    assert _findings(contract) == []
+    materialize_lake(contract)
+
+    # (a) a new nullable column: WARN, the load still runs.
+    value = _value_schema()
+    value["fields"].append({"name": "ic31_new", "type": ["null", "string"], "default": None})
+    contract.producer.evolve_value_schema("payment_attempt", value)
+    emit_attempts(contract, "new", 2, lsn_base=2_000, extra=lambda _i: {"ic31_new": "x"})
+    contract.sink.wait_commit(ATTEMPT, 5)
+    findings = _findings(contract)
+    assert [(f.severity, f.column) for f in findings] == [("WARN", "ic31_new")], findings
+    materialize_lake(contract)
+    events_rows = contract.count(contract.events(ATTEMPT))
+
+    # (b) a mapped int column widened to long at the source: ERROR, dbt is blocked.
+    _relax_compatibility(contract)
+    field = next(f for f in value["fields"] if f["name"] == "multiple_capture_count")
+    field["type"] = ["null", "long"]
+    contract.producer.evolve_value_schema("payment_attempt", value)
+    emit_attempts(contract, "wide", 2, lsn_base=3_000, extra=lambda _i: {"ic31_new": "y"})
+    contract.sink.wait_commit(ATTEMPT, 7)
+    assert ("ERROR", "multiple_capture_count") in [
+        (f.severity, f.column) for f in _findings(contract)
+    ]
+    blocked = materialize(
+        [lake_dbt], resources=contract.resources, instance=contract.instance, raise_on_error=False
+    )
+    assert not blocked.success
+    assert "SchemaContractError" in failure_text(blocked) or "dbt did not run" in failure_text(
+        blocked
+    )
+    assert contract.count(contract.events(ATTEMPT)) == events_rows
+
+    # (c) a mapped column dropped at the source: ERROR as well.
+    value["fields"] = [f for f in value["fields"] if f["name"] != "connector"]
+    contract.producer.evolve_value_schema("payment_attempt", value)
+    assert ("ERROR", "connector") in [(f.severity, f.column) for f in _findings(contract)]
 
 
 # -- IC-23 ----------------------------------------------------------------------------------------
