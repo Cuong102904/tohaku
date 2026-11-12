@@ -93,7 +93,7 @@ def _aux(tmp_path: Path, pg_type: str, handling_table: dict, extra_columns=()) -
     policy = tmp_path / "policy.yaml"
     policy.write_text(yaml.safe_dump({"tables": {"public.t": columns}}))
     handling = tmp_path / "handling.yml"
-    handling.write_text(yaml.safe_dump({"t": handling_table}))
+    handling.write_text(yaml.safe_dump({"t": {"primary_key": ["c"], **handling_table}}))
     return policy, handling
 
 
@@ -206,3 +206,30 @@ def test_committed_type_map_matches_avro(table):
     generated = _generate(AVRO / f"{table}.Value.avsc")
     committed = yaml.safe_load((TYPE_MAPS / f"{table}.yml").read_text())
     assert committed == generated
+
+
+def test_primary_key_is_copied_from_column_handling():
+    document = _generate(AVRO / "payment_attempt.Value.avsc")
+    assert document["sources"][0]["tables"][0]["meta"]["primary_key"] == [
+        "attempt_id",
+        "merchant_id",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("entry", "message"),
+    [
+        ({}, "declare primary_key"),
+        ({"primary_key": ["attempt_id", "nope"]}, "not in the type map"),
+    ],
+)
+def test_bad_primary_key_is_refused(tmp_path, entry, message):
+    handling = yaml.safe_load(HANDLING.read_text())
+    table = handling["payment_attempt"]
+    table.pop("primary_key")
+    table.update(entry)
+    path = tmp_path / "column_handling.yml"
+    path.write_text(yaml.safe_dump(handling))
+    result = _run(AVRO / "payment_attempt.Value.avsc", handling=path)
+    assert result.returncode == 1
+    assert message in result.stderr

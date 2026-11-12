@@ -1,1 +1,1 @@
-{{ cdc_dedup(ref('payment_attempt'), ['attempt_id', 'merchant_id']) }}
+{{ cdc_dedup(ref('payment_attempt'), cdc_primary_key('raw', 'payment_attempt')) }}

@@ -20,7 +20,7 @@ from pathlib import Path
 from dagster import AssetKey, DagsterEventType, DagsterInstance, DagsterRunStatus, RunsFilter
 from dagster._core.storage.asset_check_execution_record import AssetCheckExecutionRecordStatus
 
-from .maintenance import SOURCE_TABLES
+from .sources import SOURCE_TABLES
 
 DBT_JOB_LABEL = "lake_dbt"  # dbt runs are started by automation: tracked by materialization
 JOBS = ("maintenance", "lake_checks_job", "raw_observe_job")

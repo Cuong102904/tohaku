@@ -17,8 +17,8 @@ from dagster import (
 )
 
 from . import kafka_admin, schema_contract, trino
-from .maintenance import SOURCE_TABLES, qualified
 from .resources import LakeResource
+from .sources import SOURCE_TABLES, qualified
 
 RAW_TO_EVENTS_MAX_LAG = timedelta(minutes=20)
 SINK_LAG_THRESHOLD = 1000  # messages

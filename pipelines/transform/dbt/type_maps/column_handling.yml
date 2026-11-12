@@ -1,4 +1,7 @@
-# Hand-written; read by gen-type-map.py (--handling). Per table:
+# Hand-written; read by gen-type-map.py (--handling). The tables listed here are the lake's source
+# tables (tohaku_lake.sources reads them from the generated type maps). Per table:
+#   primary_key:     the Postgres primary key, the Debezium Key schema's fields (tested against the
+#                    key fixtures). Dedup of core.stg_, the checks and maintenance key on it.
 #   ignored_columns: columns of the Avro schema deliberately left out of the type map
 #                    ({name, reason}); they are listed so a new raw column is not a silent WARN.
 #   toast:           handling of columns whose Postgres type can be TOAST-ed (TEXT, JSON, JSONB,
@@ -6,10 +9,12 @@
 #                    the flatten step fails the run when Debezium sends
 #                    __debezium_unavailable_value for that column.
 payment_intent:
+  primary_key: [payment_id, merchant_id]
   ignored_columns: []
   toast:
     tax_status: fail
 payment_attempt:
+  primary_key: [attempt_id, merchant_id]
   ignored_columns: []
   toast:
     payment_method: fail
