@@ -25,7 +25,6 @@ from .maintenance import SOURCE_TABLES
 DBT_JOB_LABEL = "lake_dbt"  # dbt runs are started by automation: tracked by materialization
 JOBS = ("maintenance", "lake_checks_job", "raw_observe_job")
 CHECK_NAMES = (
-    "no_duplicate_key",
     "delete_has_payload",
     "raw_to_events_lag",
     "events_watermark_valid",

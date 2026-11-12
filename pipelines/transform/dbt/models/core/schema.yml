@@ -1,6 +1,7 @@
 version: 2
 
 # core.stg_<table>: events without technical duplicates, one row per (pk, source_lsn).
+# The uniqueness tests below run in CI only (var ci_guards); see their config.
 models:
   - name: stg_payment_attempt
     description: "payment_attempt: một dòng cho mỗi (attempt_id, merchant_id, source_lsn); bản trùng kỹ thuật của events đã được bỏ."
@@ -8,6 +9,11 @@ models:
       - unique:
           arguments:
             column_name: "attempt_id || '|' || merchant_id || '|' || cast(source_lsn as varchar)"
+          config:
+            # CI guard only (var ci_guards, set by the integration tests): cdc_dedup keeps one row
+            # per (pk, source_lsn) by construction, so in production this full scan can never fail.
+            # It catches a change of the stg_ definition, which is a code change and is tested in CI.
+            enabled: "{{ var('ci_guards', false) | as_bool }}"
     columns:
       - name: attempt_id
         data_tests: [not_null]
@@ -22,6 +28,11 @@ models:
       - unique:
           arguments:
             column_name: "payment_id || '|' || merchant_id || '|' || cast(source_lsn as varchar)"
+          config:
+            # CI guard only (var ci_guards, set by the integration tests): cdc_dedup keeps one row
+            # per (pk, source_lsn) by construction, so in production this full scan can never fail.
+            # It catches a change of the stg_ definition, which is a code change and is tested in CI.
+            enabled: "{{ var('ci_guards', false) | as_bool }}"
     columns:
       - name: payment_id
         data_tests: [not_null]

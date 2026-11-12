@@ -2,7 +2,7 @@ version: 2
 
 # Column documentation comes from the type map (type_maps/); only the contract tests live here.
 # events keeps technical duplicates on purpose (the same (pk, source_lsn) can appear twice after a
-# replay), so uniqueness is tested on core.stg_<table>, not here.
+# replay), so uniqueness is tested on core.stg_<table> (a CI guard, var ci_guards), not here.
 models:
   - name: payment_attempt
     description: "Một dòng cho mỗi event của payment_attempt trong raw, đã flatten và ép kiểu; còn bản trùng kỹ thuật."

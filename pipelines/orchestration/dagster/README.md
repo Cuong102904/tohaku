@@ -63,11 +63,12 @@ Các lịch mặc định **STOPPED**; bật trong UI, hoặc đặt `TOHAKU_DAG
 
 ### Asset check
 
-Bảy check, mỗi check gắn vào cả hai bảng (UI: 7 check, 14 kết quả). `no_duplicate_key` gắn vào `core/stg_<bảng>`, các check còn lại gắn vào `events/<bảng>`.
+Bảy check, mỗi check gắn vào cả hai bảng (UI: 7 check, 14 kết quả), đều gắn vào `events/<bảng>` (bảng `raw_schema_matches_type_map` ở mục hợp đồng schema).
+
+Không có check trùng khoá trên `core.stg_<bảng>`: `cdc_dedup` giữ một dòng mỗi `(pk, source_lsn)` theo cách dựng, nên ở production check đó không bao giờ đỏ mà vẫn quét cả bảng. Tính duy nhất là chốt chặn của CI: test `unique` của dbt trên `stg_` chỉ bật khi `--vars` có `ci_guards: true` (IC-11), bắt được khi ai đó đổi định nghĩa `stg_`.
 
 | Check | Đạt khi |
 |---|---|
-| `no_duplicate_key` | `count(*) = count(distinct (pk, merchant_id, source_lsn))` trên `core.stg_<bảng>` |
 | `delete_has_payload` | không có dòng `is_deleted` của `events` mà cột khoá null |
 | `raw_to_events_lag` | `max(committed_at)` của `raw."<bảng>$snapshots"` trừ `max(raw_committed_at)` của `events` < 20 phút |
 | `events_watermark_valid` | snapshot mốc của `events` (`raw_snapshot_id` của dòng có `raw_committed_at` lớn nhất) còn trong `raw."<bảng>$snapshots"`. Đỏ: lần dbt sau sẽ lỗi, chạy `dbt run --full-refresh` |
@@ -99,7 +100,7 @@ Script dừng connector (`PUT /connectors/<c>/stop`), chờ `STOPPED`, `PATCH /c
 >
 > Sau SIGKILL, worker được bật lại bằng `docker compose ... start connect` (không `up`), nên container không bị tạo lại từ bộ file compose khác (ví dụ thiếu overlay nối network nguồn).
 
-Chạy asset, check và job ngay trong tiến trình (`materialize`, `execute_in_process`), resource trỏ `127.0.0.1` và ba namespace `test_<run_id>_raw|_events|_core`; không cần container dagster. IC-07 (SIGKILL worker Connect giữa batch 1.000 event, `raw` = 1.000 offset khác nhau, `events` = 1.000), IC-11 (tự ghi dòng riêng; 14 kết quả check đạt; thay view `stg_` bằng bảng có dòng trùng thì `no_duplicate_key` đỏ; chạy lại dbt thì xanh), IC-09 (3 commit, `maintenance` còn 1 file mỗi bảng, số dòng không đổi, retention ngắn hơn 7 ngày bị từ chối, expire còn 1 snapshot; ca multipart), IC-12 (restart Lakekeeper), IC-14 (`replay.sh` về offset 0: `events` thêm bản trùng, `stg_` không đổi), IC-17 (200 event phát hai lần: `duplicate_rate` cảnh báo nhưng run vẫn thành công), IC-20 (expire snapshot mốc: check đỏ trước, dbt lỗi có hướng dẫn, `--full-refresh` khôi phục), IC-22 (sink FAILED vì giá trị không ép được kiểu, `replay.sh` qua offset hỏng, số bản ghi thiếu bằng số bản ghi hỏng), IC-23 (`DELETE` một dòng của `raw`: `raw_has_no_delete_files` đỏ). `TOHAKU_EVIDENCE_DIR` giữ transcript replay và danh sách file của ca multipart.
+Chạy asset, check và job ngay trong tiến trình (`materialize`, `execute_in_process`), resource trỏ `127.0.0.1` và ba namespace `test_<run_id>_raw|_events|_core`; không cần container dagster. IC-07 (SIGKILL worker Connect giữa batch 1.000 event, `raw` = 1.000 offset khác nhau, `events` = 1.000), IC-11 (tự ghi dòng riêng; 14 kết quả check đạt; thay view `stg_` bằng bảng có dòng trùng thì test `unique` của dbt (`ci_guards`) đỏ; chạy lại dbt thì xanh), IC-09 (3 commit, `maintenance` còn 1 file mỗi bảng, số dòng không đổi, retention ngắn hơn 7 ngày bị từ chối, expire còn 1 snapshot; ca multipart), IC-12 (restart Lakekeeper), IC-14 (`replay.sh` về offset 0: `events` thêm bản trùng, `stg_` không đổi), IC-17 (200 event phát hai lần: `duplicate_rate` cảnh báo nhưng run vẫn thành công), IC-20 (expire snapshot mốc: check đỏ trước, dbt lỗi có hướng dẫn, `--full-refresh` khôi phục), IC-22 (sink FAILED vì giá trị không ép được kiểu, `replay.sh` qua offset hỏng, số bản ghi thiếu bằng số bản ghi hỏng), IC-23 (`DELETE` một dòng của `raw`: `raw_has_no_delete_files` đỏ). `TOHAKU_EVIDENCE_DIR` giữ transcript replay và danh sách file của ca multipart.
 
 ### Phát hiện khi dựng
 
