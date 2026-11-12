@@ -603,3 +603,25 @@ def test_ic06_duplicates_kept_in_events_collapsed_in_stg(world: World):
         f"SELECT count(*) FROM (SELECT DISTINCT attempt_id, merchant_id, source_lsn FROM {events})"
     )
     assert _scalar(f"SELECT count(*) FROM {stg}") < _scalar(f"SELECT count(*) FROM {events}")
+
+
+def test_toast_placeholder_fails_run(world: World):
+    """An unchanged TOAST-able column arrives as __debezium_unavailable_value: the load fails and
+    names the column instead of storing the placeholder as data (spec 2026-11-12 section 6.2).
+    Last test of the module: the record stays in raw, so every later load of this run fails."""
+    raw, events = world.raw(ATTEMPT_RAW), world.events("payment_attempt")
+    world.dbt("run", "--select", "events")
+    loaded = _scalar(f"SELECT count(*) FROM {events}")
+    raw_before = _scalar(f"SELECT count(*) FROM {raw}")
+
+    key, row = _attempt(900)
+    after = dict(row, status="charged", payment_method="__debezium_unavailable_value")
+    world.producer.emit(
+        "payment_attempt", "u", key, row, after, lsn=9900, txid=7, ts_ms=BASE_US // 1000 + 900
+    )
+    world.producer.flush()
+    world.sink.wait_commit(ATTEMPT_RAW, raw_before + 1)
+
+    output = world.dbt("run", "--select", "events", check=False)
+    assert "payment_attempt.payment_method: unavailable TOAST value" in output, output[-3000:]
+    assert _scalar(f"SELECT count(*) FROM {events}") == loaded  # nothing half-loaded
