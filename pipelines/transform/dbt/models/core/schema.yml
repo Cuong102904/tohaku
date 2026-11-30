@@ -136,8 +136,24 @@ models:
       - name: delivered_at
         data_tests: [not_null]
 
+  - name: recon_run
+    description: "Nhật ký watermark và tham số của mỗi lần chạy đối soát thành công (ghi thêm bởi hook on-run-end)."
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "run_id"
+          config:
+            enabled: "{{ var('ci_guards', false) | as_bool }}"
+    columns:
+      - name: run_id
+        data_tests: [not_null]
+      - name: as_of
+        data_tests: [not_null]
+      - name: computed_at
+        data_tests: [not_null]
+
   - name: recon_run_input
-    description: "Tham số và watermark đầu run của một lần chạy đối soát (bản stub ở Task 10, thay bởi Task 11)."
+    description: "Tham số và watermark đầu run của một lần chạy đối soát (đọc từ core.recon_run gần nhất và chặn as_of giảm)."
     columns:
       - name: run_id
         data_tests: [not_null]
@@ -231,4 +247,41 @@ models:
               arguments:
                 values: ["matched", "missing_internal", "duplicate"]
       - name: as_of
+        data_tests: [not_null]
+
+  - name: recon_status_history
+    description: "Lịch sử thay đổi trạng thái đối soát (chỉ ghi thêm, không DELETE): mỗi dòng ghi nhận một lần status hoặc diff_type của một khoá thay đổi tại một as_of."
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "subject || '|' || subject_key || '|' || run_id"
+          config:
+            enabled: "{{ var('ci_guards', false) | as_bool }}"
+    columns:
+      - name: subject
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["capture_event", "file_line"]
+      - name: subject_key
+        data_tests: [not_null]
+      - name: status
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["matched", "matched_with_diff", "pending", "missing_in_file", "missing_internal", "duplicate"]
+      - name: diff_type
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["amount", "fee", "both"]
+              config:
+                where: "diff_type is not null"
+      - name: as_of
+        data_tests: [not_null]
+      - name: run_id
+        data_tests: [not_null]
+      - name: computed_at
         data_tests: [not_null]

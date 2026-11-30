@@ -11,6 +11,9 @@ seed-paths: ["seeds"]
 target-path: "target"
 clean-targets: ["target", "dbt_packages"]
 
+on-run-end:
+  - "{{ record_recon_run(results) }}"
+
 vars:
   # Optional override, unset by default (production):
   #   schema_prefix: prefix of every namespace and of the raw source; tests use test_<run_id>_.
