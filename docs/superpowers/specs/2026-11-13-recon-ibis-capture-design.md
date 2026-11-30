@@ -1,9 +1,10 @@
 # Lát đối soát Ibis (chỉ giao dịch thanh toán): thiết kế
 
 - Ngày: 2026-11-13
-- Trạng thái: chờ duyệt
+- Trạng thái: đã duyệt
 - Tài liệu nền: `docs/02` §6 (đối soát, KPI-RECON-*), `docs/03` §3.2–3.4 và §4.3, §4.6 (format file Ibis, mô hình settlement chung, `connector_cost`), `docs/05` §7, §10, §13.3 (luật sinh file, lỗi cài), `docs/decisions/006` (nguyên tắc dữ liệu, lát "luồng file của một connector").
 - Phụ thuộc: lát lake raw/events/core đã ở `main` (`docs/decisions/009`, spec `2026-11-07-bronze-raw-redesign-design.md` và `2026-11-12-lake-production-hardening-design.md`); simulator lát 1 (đã ở `main`). Spec này viết lại sau khi đối chiếu với code của `main` ở commit `3f28f85`.
+- Quyết định bổ sung: `docs/decisions/010-recon-incremental-and-status-history.md` (đối soát incremental theo khoá, trigger theo file và lịch, `as_of` và lịch sử trạng thái). Nó thay các mục 4.3, 5.4 và 8 của bản đầu spec này; các mục đó đã được viết lại bên dưới.
 
 Ký hiệu: **[chốt]** người yêu cầu đã quyết; **[phán đoán]** người viết spec tự quyết, builder được đổi nếu ghi lý do; **[chưa kiểm]** giả định chưa được chứng minh.
 
@@ -20,6 +21,7 @@ Vì sao không có refund, chargeback **[chốt]**: OLTP mới có `payment_inte
 - Simulator sinh biểu phí `connector_cost` của Ibis và file `STL` mỗi ngày làm việc, đúng format `03` §3.2, có cài lỗi đối soát và lỗi file, kèm đáp án. Cùng seed thì ra cùng file.
 - Pipeline nạp file và biểu phí vào lake: từ chối file cắt cụt, bỏ qua file gửi lại y hệt, bản sửa thay trọn batch, đánh dấu dòng hỏng mà vẫn nạp phần còn lại. Idempotent: nạp lại cùng thư mục không đổi kết quả.
 - Đối soát gắn mỗi sự kiện capture qua Ibis và mỗi dòng file một trạng thái theo `02` §6.1, tính **theo ngày báo cáo `as_of`** (chỉ thấy file đã giao tới hết ngày đó); đạt A10 trên phạm vi lát: bắt ≥ 99% số khoản lệch đã cài, báo nhầm ≤ 1%.
+- Đối soát chạy **incremental theo khoá** và lưu lịch sử trạng thái (`010`); kết quả incremental phải bằng kết quả dựng lại toàn bộ trên cùng đầu vào và cùng `as_of`.
 - Có test tự động cho từng phần và một test toàn tuyến trên stack local.
 
 **Không phải mục tiêu**
@@ -42,7 +44,9 @@ OLTP Postgres ── CDC (đã có) ──────────────�
 .data/landing/ibis/STL-*.CSV ─────────────────┴──▶ Dagster sensor ─▶ raw.landing_* (Iceberg, PyIceberg)
 .data/answers/recon_breaks.csv (pipeline KHÔNG đọc)                 ─▶ dbt: core.settlement_line,
                                                                          core.connector_cost,
-                                                                         core.recon_internal, core.recon_file_line
+                                                                         core.recon_capture_event, core.recon_internal,
+                                                                         core.recon_file_line, core.recon_status_history,
+                                                                         core.recon_run
 test A10 (chỉ test đọc đáp án) ◀────────────────────────────────────────┘
 ```
 
@@ -126,7 +130,7 @@ Catalog: cùng Lakekeeper REST catalog, warehouse `tohaku` và cùng tiền tố
 
 ### 4.2 Luật nạp
 
-1. Sensor quét gốc landing, xếp file theo `mtime` rồi tên. Một file là "đã thấy" khi bộ ba `(file_hash, file_name, delivered_at)` đã có trong `raw.landing_file`. Mỗi tick nạp mọi file chưa thấy trong **một** run; run mang tag `tohaku/landing` giới hạn 1 trong `dagster.yaml` (cùng cơ chế với `tohaku/dbt-lake`) và `run_key` theo tập bộ ba, nên hai run không nạp chồng nhau.
+1. Sensor quét gốc landing bằng `stat`, lưu cursor Dagster ánh xạ `(relative_path, mtime_ns, size_bytes) -> file_hash` cho các file **đã xác nhận có trong `raw.landing_file`**. Nếu mọi file trên đĩa đều khớp cursor thì bỏ qua tick ngay (`< 1 ms`), không đọc file băm lại `sha256` và không gọi Iceberg catalog. Với file chưa có trong cursor hoặc đổi `mtime_ns`/`size_bytes`, sensor mới tính sha256 và đối chiếu `raw.landing_file`: một file là "đã thấy" khi bộ ba `(file_hash, file_name, delivered_at)` đã có trong `raw.landing_file`. Nếu run nạp lỗi giữa chừng, file chưa vào `raw.landing_file` nên chưa được ghi vào cursor và tick sau vẫn nhặt lại. Mỗi tick nạp mọi file chưa thấy theo `mtime` rồi tên trong **một** run; run mang tag `tohaku/landing` giới hạn 1 trong `dagster.yaml` (cùng cơ chế với `tohaku/dbt-lake`) và `run_key` theo tập bộ ba, nên hai run không nạp chồng nhau.
 2. **File trùng hash** (gửi lại y hệt, khác tên hoặc `delivered_at`): ghi một dòng `landing_file` với `status = duplicate` cho mỗi bộ ba, không nạp dòng.
 3. **Kiểm toàn vẹn** trước khi ghi dòng nào: tên file, mã hoá UTF-8, thứ tự loại dòng, số dòng và tổng ở `SF`/`SC`/`RF`/`RC`/`FF` so với thân file. Sai thì `status = rejected`, lý do cụ thể, không ghi dòng nào. File thay thế đến sau là file khác hash nên được nạp bình thường. **Mọi lỗi khi đọc một file** (kể cả lỗi không lường trước ở bước đọc) chỉ làm file đó `rejected` với lý do `unreadable`; các file sau vẫn được nạp. Lỗi khi ghi vào catalog thì không bị nuốt: run lỗi và tick sau thử lại.
 4. **Dòng hỏng**: dòng `SB` không đúng **21** trường (`03` §3.2 ghi "22 trường" nhưng liệt kê 21 tên; danh sách tên là chuẩn, builder sửa con số trong `03`) hoặc số tiền không phải số nguyên không âm. Dòng vẫn được ghi vào `raw.ibis_stl_line` nguyên văn (theo `009`: `raw` là "đã nhận gì"); dbt đánh dấu là không hợp lệ và loại khỏi `core.settlement_line`. `landing_file.bad_row_count` ghi số dòng này; các dòng còn lại vẫn nạp, `status = loaded`.
@@ -134,23 +138,24 @@ Catalog: cùng Lakekeeper REST catalog, warehouse `tohaku` và cùng tiền tố
 6. **Bản sửa batch không xử lý ở `raw`**: `raw` giữ mọi file; việc chọn bản hiện hành làm ở dbt (§5.1).
 7. Bảng tham chiếu: mỗi file là một ảnh chụp đầy đủ; nạp như file thường (trùng hash chỉ ghi `duplicate`).
 
-`batch_id` của Ibis là **ngày trong tên file** (`03` §3.2: mỗi ngày là một batch) **[phán đoán]**. File chia phần (`NN` = 01, 02) là các phần của cùng batch; dòng rút tiền chỉ nằm ở phần cuối. Bản sửa của một batch là **một bộ file mới đủ mọi phần** của ngày đó, giao muộn hơn. Phần hiện hành của batch = với mỗi `(connector, batch_id, part)`, file `loaded` có `delivered_at` mới nhất (và đã giao tới hết ngày `as_of`). Giới hạn đã biết: bản sửa ít phần hơn bản gốc sẽ để lại phần cũ; chấp nhận vì bản sửa là bộ đủ phần. File cắt cụt bị từ chối không bao giờ là phần hiện hành.
+`batch_id` của Ibis là **ngày trong tên file** (`03` §3.2: mỗi ngày là một batch) **[phán đoán]**. File chia phần (`NN` = 01, 02) là các phần của cùng batch; dòng rút tiền chỉ nằm ở phần cuối. Bản sửa của một batch là một đợt giao mới (bắt đầu từ `part = 01` mới có `delivered_at` mới hơn đợt cũ), **kể cả khi bản sửa có ít phần hơn bản gốc**. Bộ phần hiện hành của batch = (1) với mỗi `(connector, batch_id, part)`, chọn file `loaded` (đã giao tới hết ngày `as_of`) có `delivered_at` mới nhất; (2) loại mọi `part > 01` có `delivered_at < delivered_at(part = 01 hiện hành)` và mọi `part > K` nếu `part = K` đã chứa dòng `payout` kết thúc batch. Như vậy các phần hợp lệ trong cùng đợt (giao lệch nhau vài phút, `part 02 >= part 01`) vẫn giữ đủ, còn bản sửa 1 phần sẽ thay thế sạch bản gốc 2 phần. File cắt cụt bị từ chối không bao giờ là phần hiện hành.
 
 ### 4.3 Chạy và giám sát
 
-- Sensor mặc định theo `TOHAKU_DAGSTER_SCHEDULES` như các lịch khác. Các bảng `raw` của landing là các asset của một multi-asset nạp (khoá `raw/<bảng>`, trùng khoá `source` của dbt), nên model dbt phụ thuộc chúng và chạy theo `AutomationCondition.eager()`.
+- Sensor mặc định theo `TOHAKU_DAGSTER_SCHEDULES` như các lịch khác. Các bảng `raw` của landing là các asset của một multi-asset nạp (khoá `raw/<bảng>`, trùng khoá `source` của dbt), nên `recon_dbt` phụ thuộc chúng; điều kiện chạy của `recon_dbt` nêu ở bullet sau.
 - **Model landing và đối soát là một asset dbt riêng `recon_dbt`** (tag dbt `recon`), tách khỏi `lake_dbt` (`exclude="tag:recon"`): bảng landing có thể chưa tồn tại và một model lỗi không được làm hỏng việc nạp `events`; đối soát không rebuild mỗi lần CDC commit và không chiếm pool `dbt_lake` của việc nạp `events`. `recon_dbt` có tag run và pool riêng, giới hạn 1.
-- Asset check (đưa vào `ALL_CHECKS` và `CHECK_NAMES` của exporter): có file `rejected` trong 24 giờ qua (WARN); không có file Ibis mới quá 2 ngày làm việc tính từ **ảnh chụp lịch mới nhất**, hàm tính nhận `now` làm tham số (ERROR). Ở local dữ liệu giả lập dừng ở quá khứ nên check và alert này luôn đỏ; README ghi rõ, và test dùng `now` giả lập.
-- Alert Prometheus theo exporter đã có: thêm metric số file `rejected` và tuổi file Ibis mới nhất.
+- **Điều kiện chạy của `recon_dbt`** (`010` mục 2): (a) sau khi `landing_ingest` nạp xong một lô file; (b) lịch hằng ngày sau giờ giao file (06:00 giờ VN), để nhặt capture mới và chuyển `pending` thành `missing_in_file`. **Không** chạy khi `core.stg_payment_attempt` đổi: tín hiệu CDC bị loại khỏi điều kiện tự động hoá (`AutomationCondition.eager().ignore(...)` hoặc điều kiện tương đương; builder xác nhận API ở Dagster 1.13.28 **[chưa kiểm]**). Giữa hai lần chạy, capture mới chưa có trong kết quả: đối soát là bài toán theo ngày. Run Dagster truyền `as_of` = ngày VN hiện tại; khoảng cách tối thiểu giữa hai run cấu hình được.
+- Asset check (đưa vào `ALL_CHECKS` và `CHECK_NAMES` của exporter): có file `rejected` trong 24 giờ qua (WARN); không có file Ibis mới quá 2 ngày làm việc tính từ **ảnh chụp lịch mới nhất**, hàm tính nhận `now` làm tham số (ERROR); kết quả đối chiếu incremental khớp full-refresh `recon_incremental_matches_full_refresh` (ERROR). Ở local dữ liệu giả lập dừng ở quá khứ nên check và alert độ tươi file Ibis luôn đỏ; README ghi rõ, và test dùng `now` giả lập.
+- Alert Prometheus theo exporter đã có: thêm metric số file `rejected`, tuổi file Ibis mới nhất, và kết quả kiểm tra `recon_incremental_matches_full_refresh`.
 
 ## 5. Phần C: chuẩn hoá và đối soát (dbt)
 
-Model trong project dbt hiện có (`pipelines/transform/dbt`), lớp `core` theo `009`, mọi model dưới đây mang tag `recon` (chạy trong `recon_dbt`, §4.3). `core` mặc định là view; các model đối soát cấu hình `table` rõ ràng. Test độ duy nhất quét toàn bảng theo quy ước của main: chỉ chạy ở CI (`var ci_guards`).
+Model trong project dbt hiện có (`pipelines/transform/dbt`), lớp `core` theo `009`, mọi model dưới đây mang tag `recon` (chạy trong `recon_dbt`, §4.3). `core` mặc định là view. `settlement_line`, `connector_cost`, `business_calendar` là `table` dựng lại toàn bộ mỗi run **[phán đoán]**: chúng chỉ đọc `raw.*` của landing (khoảng 1 triệu dòng khi đủ ba connector, `05` §16); nếu đo thấy chậm thì chuyển sang cơ chế của §5.5. `recon_capture_event`, `recon_internal`, `recon_file_line` là incremental `merge` theo khoá (§5.5); `recon_status_history` chỉ ghi thêm. Test độ duy nhất quét toàn bảng theo quy ước của main: chỉ chạy ở CI (`var ci_guards`).
 
 ### 5.1 `core.settlement_line`
 
 Mô hình settlement chung `03` §3.3, một dòng cho mỗi dòng `SB` của **batch hiện hành**:
-- Chỉ xét file đã giao tới hết ngày `as_of` (giờ VN; biến dbt `as_of`, mặc định ngày hiện tại) **trước** khi chọn phần hiện hành `(connector, batch_id, part)` (§4.2); dòng của bản cũ cùng phần bị loại. File giao sau `as_of` hoàn toàn vô hình.
+- Chỉ xét file đã giao tới hết ngày `as_of` (giờ VN; biến dbt `as_of`, mặc định ngày hiện tại) **trước** khi chọn bộ phần hiện hành của batch (§4.2): lấy mới nhất theo `(connector, batch_id, part)` rồi loại mọi `part > 01` cũ hơn `part = 01` hiện hành hoặc đứng sau phần đã chứa dòng `payout`; dòng của bản cũ bị loại. File giao sau `as_of` hoàn toàn vô hình.
 - Khử trùng vật lý theo `(file_hash, line_no)` (§4.2 mục 5); bỏ dòng không hợp lệ (§4.2 mục 4).
 - Ép kiểu, đổi `CR`/`DR` thành dấu, gross/fee minor, `net = gross − fee`, `event_type` từ mã sự kiện, `settlement_date` từ tên file.
 - Giữ `file_name`, `line_no`, `delivered_at` để truy vết.
@@ -162,7 +167,7 @@ Từ ảnh chụp tham chiếu **mới nhất**. `connector_cost` kiểm SCD2: k
 
 ### 5.3 Sự kiện nội bộ
 
-Nguồn: `core.stg_payment_attempt`. Model này **là lịch sử**, không phải trạng thái hiện tại: một dòng cho mỗi phiên bản nghiệp vụ (khử trùng theo `(pk, source_lsn)`). Một sự kiện capture = một attempt có `connector = 'ibis'` từng có phiên bản `status = 'charged'`; lấy **phiên bản `charged` đầu tiên** (theo `source_lsn`) của mỗi attempt, nên một attempt cho đúng một sự kiện dù sau đó có thêm phiên bản. Ngày sự kiện = `modified_at` của phiên bản đó đổi sang giờ VN (`modified_at` ở `events` là `timestamp(6)` không múi giờ, giá trị UTC: `type_maps/payment_attempt.yml` ép từ `io.debezium.time.MicroTimestamp`; builder xác nhận một lần bằng một dòng thật và thêm test cho capture 00:00–06:59 giờ VN). Giờ capture của simulator (`modified_at` hiện tại của attempt) bằng giờ capture ở đây chỉ khi không có cập nhật nào sau `charged`: simulator có unit test cho điều đó. Ngày đến hạn = ngày sự kiện + n ngày làm việc theo `core.business_calendar`, n là cam kết trong `connector_cost` (Ibis 3).
+Nguồn: `core.stg_payment_attempt`. Model này **là lịch sử**, không phải trạng thái hiện tại: một dòng cho mỗi phiên bản nghiệp vụ (khử trùng theo `(pk, source_lsn)`). Một sự kiện capture = một attempt có `connector = 'ibis'` từng có phiên bản `status = 'charged'`; lấy **phiên bản `charged` đầu tiên** (theo `source_lsn`) của mỗi attempt, nên một attempt cho đúng một sự kiện dù sau đó có thêm phiên bản. Ngày sự kiện = `modified_at` của phiên bản đó đổi sang giờ VN (`modified_at` ở `events` là `timestamp(6)` không múi giờ, giá trị UTC: `type_maps/payment_attempt.yml` ép từ `io.debezium.time.MicroTimestamp`; builder xác nhận một lần bằng một dòng thật và thêm test cho capture 00:00–06:59 giờ VN). Giờ capture của simulator (`modified_at` hiện tại của attempt) bằng giờ capture ở đây chỉ khi không có cập nhật nào sau `charged`: simulator có unit test cho điều đó. Ngày đến hạn = ngày sự kiện + n ngày làm việc theo `core.business_calendar`, n là cam kết trong `connector_cost` (Ibis 3). `recon_capture_event` là incremental `merge` theo `connector_transaction_id`, lấy phần mới theo `source_lsn` (§5.5); phiên bản `charged` đầu tiên của một attempt đã có trong bảng chỉ bị thay nếu một phiên bản `charged` có `source_lsn` nhỏ hơn đến muộn.
 
 ### 5.4 Ghép và trạng thái
 
@@ -173,7 +178,7 @@ Khoá ghép: `connector` + `external_ref` (`transaction_id` ↔ `connector_trans
 | Trạng thái | Điều kiện |
 |---|---|
 | `matched` | Có dòng, gross và currency khớp, phí khớp phí kỳ vọng |
-| `matched_with_diff` | Có dòng nhưng lệch gross (`diff_type = amount`) hoặc lệch phí (`diff_type = fee`); ghi cả hai giá trị |
+| `matched_with_diff` | Có dòng nhưng lệch gross (`diff_type = amount`), lệch phí (`diff_type = fee`), hoặc lệch cả hai (`diff_type = both`); ghi cả hai giá trị |
 | `pending` | Chưa có dòng, ngày báo cáo ≤ ngày đến hạn |
 | `missing_in_file` | Chưa có dòng, ngày báo cáo > ngày đến hạn |
 
@@ -181,38 +186,56 @@ Khoá ghép: `connector` + `external_ref` (`transaction_id` ↔ `connector_trans
 
 - Phí kỳ vọng = `connector_cost` có hiệu lực tại ngày sự kiện theo `card_scheme`, làm tròn như simulator (half-up tới minor unit) **[phán đoán]**: quy tắc làm tròn là hợp đồng, ghi trong README của module.
 - Không có tolerance cho VND; USD so ở minor unit, cũng không có tolerance vì Ibis không quy đổi (`02` §6.2).
-- **Ngày báo cáo** là tham số `as_of` (dbt var, một biến dùng chung cho `settlement_line` và các model `recon_*`). Run do Dagster kích hoạt dùng ngày hiện tại; test luôn truyền `as_of` tường minh vì dữ liệu là thời gian giả lập; kết quả ghi rõ `as_of`. `pending` / `missing_in_file` được tính từ dòng đã giao tới hết ngày `as_of`. File đến muộn làm thay đổi kết quả ngày cũ (`02` §6.2): model chạy lại toàn bộ, không incremental **[phán đoán]**: khối lượng Ibis nhỏ; ghi ngưỡng chuyển sang incremental ở §8.
+- **Ngày báo cáo** là tham số `as_of` (dbt var, một biến dùng chung cho `settlement_line` và các model `recon_*`), **bắt buộc, không có giá trị mặc định** để một run không âm thầm dùng ngày hiện tại. Run do Dagster kích hoạt truyền ngày VN hiện tại và ghi vào `core.recon_run`; test luôn truyền tường minh vì dữ liệu là thời gian giả lập. Với cùng đầu vào và cùng `as_of`, kết quả là hàm xác định. `pending` / `missing_in_file` được tính từ dòng đã giao tới hết ngày `as_of`. File đến muộn làm thay đổi kết quả ngày cũ (`02` §6.2): các khoản bị ảnh hưởng được tính lại theo khoá và ghi đè vào bảng hiện tại, trạng thái cũ vẫn còn trong `core.recon_status_history` (§5.5).
 - Dòng `rút tiền` (payout) không ghép với sự kiện nội bộ; kiểm riêng: tổng net các dòng thanh toán của mọi phần trong batch = số tiền rút ở phần cuối (dbt test, WARN).
+
+### 5.5 Chạy incremental, `as_of` và lịch sử trạng thái (`010`)
+
+Lý do và các phương án đã loại nằm ở `010`; đây là quy tắc cài đặt.
+
+- **Model.** `recon_capture_event`, `recon_internal`, `recon_file_line`: `materialized = incremental`, `incremental_strategy = merge`, `unique_key` là danh sách cột khoá (`dbt-trino` 1.11.0 đã được kiểm chạy trên Iceberg qua Lakekeeper, `010`). Khoá: `recon_capture_event` và `recon_internal` theo `(connector, connector_transaction_id)`; `recon_file_line` theo `(file_name, line_no)`. Trạng thái của một dòng chỉ phụ thuộc các dòng cùng `(connector, external_ref, event_type)` nên tính lại theo khoá là đủ.
+- **Watermark và `core.recon_run`.** Mỗi run bắt đầu bằng model `core.recon_run_input` (một dòng): `run_id`, `as_of`, `as_of_prev` (của run thành công gần nhất), `ingested_at_max` và `source_lsn_max` **quan sát lúc bắt đầu run**, cùng các giá trị của run trước. Hook `on-run-end` chỉ khi cả run thành công mới thêm dòng đó vào `core.recon_run`; watermark không bao giờ tính lại ở cuối run, nên file nạp giữa chừng được nhặt ở run sau. Run đầu tiên (chưa có `recon_run`) coi mọi khoá là bị ảnh hưởng.
+- **Tập khoá bị ảnh hưởng** (`recon_affected_keys`, `ephemeral`) là hợp của:
+  1. khoá của mọi dòng thuộc **mọi file của một `(connector, batch_id)` có file mới nạp** (`ingested_at` > watermark trước). Lấy từ `raw` nên bao cả dòng của bản bị thay: dòng cũ mất tư cách hiện hành cũng được tính lại;
+  2. khoá của sự kiện nội bộ có `source_lsn` > watermark trước;
+  3. khoá đang `pending` mà `due_date` < `as_of`;
+  4. khoá của dòng thuộc file có `delivered_at` trong khoảng (`as_of_prev`, `as_of`] hết ngày VN: file đã nạp nhưng chỉ nhìn thấy được khi `as_of` tăng (bổ sung cho `010` mục 1; ở production gần như rỗng vì `as_of` là ngày hiện tại, nhưng cần cho test và cho chạy bù);
+  5. nếu ảnh chụp `connector_cost` hoặc `business_calendar` mới khác ảnh trước: khoá của sự kiện có ngày sự kiện ≥ `effective_from` nhỏ nhất bị đổi (ngày của dòng lịch bị đổi). Hiếm nên chấp nhận chi phí cao.
+- **`as_of` không giảm.** `core.recon_run_input` lỗi (dbt `exception`) nếu `as_of` < `as_of_prev`. Muốn dùng `as_of` nhỏ hơn (test, điều tra) thì chạy `--full-refresh` vào schema riêng (`target.schema` khác), không bao giờ vào bảng chính.
+- **`core.recon_status_history`**, chỉ ghi thêm, không `DELETE`: `subject` (`capture_event`|`file_line`), `subject_key` (`connector|connector_transaction_id` hoặc `file_name|line_no`), `status`, `diff_type`, `as_of`, `run_id`, `computed_at`. Mỗi run thêm một dòng cho mỗi khoá bị ảnh hưởng có trạng thái **khác dòng lịch sử gần nhất** của khoá đó (hoặc chưa có). "Hôm đó khoản này ở trạng thái gì" = dòng lịch sử mới nhất có `as_of` ≤ ngày hỏi.
+- **Lưới an toàn.** (a) Test toàn tuyến so incremental với full-refresh (§6 mục 6). (b) Job Dagster định kỳ `recon_verify_job` (lịch `recon_verify_schedule`, mặc định `STOPPED` theo `TOHAKU_DAGSTER_SCHEDULES`) chạy `dbt build --select tag:recon --full-refresh` vào schema tạm (`<prefix>core_verify`) với `as_of` của lần chạy `core.recon_run` gần nhất (bỏ qua nếu chưa có run), so từng dòng `recon_capture_event`, `recon_internal`, `recon_file_line` với bảng chính `core.*`, xoá schema tạm sau khi so, và báo sai khác qua asset check `recon_incremental_matches_full_refresh` (ERROR nếu khác) kèm metric Prometheus; tần suất do vận hành quyết định (mặc định hằng tuần).
+- **Partition và tài nguyên** (theo `AGENTS.md`): `recon_*` partition theo tháng của `due_date` (`recon_file_line` theo tháng của `settlement_date`), `recon_status_history` theo tháng của `computed_at` **[phán đoán]**; compaction do job `maintenance` hay job riêng quyết định theo đo ở lát này **[chưa kiểm]**. Pool `recon_dbt` giới hạn 1 nên không có hai run `MERGE` đồng thời.
 
 ## 6. Đo độ đúng (A10)
 
 Test tích hợp toàn tuyến, chỉ test đọc `.data/answers/`:
 
 1. Dựng stack lake, chạy simulator `backfill` cho một cửa sổ ngắn (2026-03-16 → 2026-04-30: có đổi phí 1/4, file muộn, bản sửa, file cắt cụt) **[phán đoán]**, rồi `settle`.
-2. Đưa các dòng `payment_attempt`, `payment_intent` của OLTP vào Kafka bằng `DebeziumFixtureProducer` (mỗi dòng một event dạng snapshot `r`) rồi chạy sink thật và dbt; **Debezium thật không nằm trong test này** vì nghiệm thu CDC với nguồn thật vẫn BLOCKED (README), và CI không có Postgres nguồn. Bật sensor, chờ nạp xong, chạy dbt với `as_of` tương ứng.
+2. Đưa các dòng `payment_attempt`, `payment_intent` của OLTP vào Kafka bằng `DebeziumFixtureProducer` (mỗi dòng một event dạng snapshot `r`) rồi chạy sink thật và dbt; **Debezium thật không nằm trong test này** vì nghiệm thu CDC với nguồn thật vẫn BLOCKED (README), và CI không có Postgres nguồn. Bật sensor, chờ nạp xong, chạy dbt (`recon_dbt` incremental) với `as_of` tương ứng, theo thứ tự `as_of` tăng dần.
 3. So `core.recon_internal` + `core.recon_file_line` với `recon_breaks.csv`:
    - **recall** = số khoản đáp án được pipeline báo đúng loại ÷ số khoản đáp án ≥ 0,99;
    - **báo nhầm** = số khoản pipeline báo lệch mà đáp án không có ÷ số khoản pipeline báo lệch ≤ 0,01.
    - Ánh xạ loại: `amount_diff`/`fee_diff` ↔ `matched_with_diff` + `diff_type`; `duplicate_*` ↔ `duplicate`.
 4. So `raw.landing_file` với `file_events.csv`: mỗi lỗi file có đúng kết cục kỳ vọng.
-5. So `pending`/`matched`/`missing_in_file` với `settlement_expected.csv.gz` ở hai `as_of`: 2026-05-15 (sau file cuối) và 2026-04-10 (giữa cửa sổ: nhiều file đã nằm trong landing nhưng giao sau ngày đó, nên phải vô hình; có file `late` chưa về).
+5. So `pending`/`matched`/`missing_in_file` với `settlement_expected.csv.gz` ở hai `as_of` (chạy incremental nối tiếp, 2026-04-10 rồi 2026-05-15): 2026-05-15 (sau file cuối) và 2026-04-10 (giữa cửa sổ: nhiều file đã nằm trong landing nhưng giao sau ngày đó, nên phải vô hình; có file `late` chưa về). `core.recon_status_history` phải có đủ lịch sử: khoản `pending` ở 2026-04-10 và `matched` ở 2026-05-15 có hai dòng, theo đúng thứ tự.
+6. **Incremental = full-refresh.** Với mỗi `as_of` ở mục 5, dựng lại toàn bộ bằng `--full-refresh` vào schema riêng và khẳng định `recon_capture_event`, `recon_internal`, `recon_file_line` giống hệt bảng incremental từng dòng. Cùng một test giữ các ca: file đến không theo thứ tự, bản sửa thay batch (khoá chỉ có ở bản cũ), capture mới giữa hai run, đổi biểu phí. Đây là điều kiện nghiệm thu của lát (`010`).
 
 Dung sai 99%/1% là của dữ liệu cả năm; trên cửa sổ ngắn số khoản ít nên mục tiêu thật của test là **khớp tuyệt đối** với đáp án, và chỉ chấp nhận lệch khi giải thích được bằng một quy tắc đã ghi **[phán đoán]**.
 
 ## 7. Test khác
 
-Danh sách test chi tiết của từng phần nằm trong plan (`docs/superpowers/plans/2026-11-13-recon-ibis-capture.md`), mỗi task một nhóm. Các nhóm: simulator (format, ngày quyết toán, làm tròn phí, từng loại lỗi, cùng seed cùng byte); bộ đọc Ibis (không cần stack); nạp (trùng, crash, thứ tự đến, file lạ, hai run chồng); dbt (độ duy nhất, SCD2, `as_of`, một trạng thái cho mỗi dòng).
+Danh sách test chi tiết của từng phần nằm trong plan (`docs/superpowers/plans/2026-11-13-recon-ibis-capture.md`), mỗi task một nhóm. Các nhóm: simulator (format, ngày quyết toán, làm tròn phí, từng loại lỗi, cùng seed cùng byte); bộ đọc Ibis (không cần stack); nạp (trùng, crash, thứ tự đến, file lạ, hai run chồng); dbt (độ duy nhất, SCD2, `as_of`, một trạng thái cho mỗi dòng); đối soát incremental (bằng full-refresh, từng nguồn của tập khoá bị ảnh hưởng, watermark lấy lúc bắt đầu run, `as_of` không giảm, lịch sử chỉ ghi khi trạng thái đổi).
 
 ## 8. Rủi ro và giới hạn
 
 - Luật merchant mới (T+7) chưa được xử lý vì không merchant mới nào đi qua Ibis; lát Kestrel/Heron cần nguồn ngày onboard (`merchant_profile`), không suy từ capture đầu tiên.
 - Câu chuyện D3 chưa có trong simulator; khi thêm, dòng về trễ phải đi qua cùng `delivered_at` và `as_of` như file muộn.
-- `recon_dbt` rebuild toàn bộ mỗi lần có file landing mới hoặc `core.stg_payment_attempt` đổi. Khi CDC commit liên tục, tần suất này cao: tăng khoảng cách tối thiểu giữa hai run hoặc chuyển incremental khi đo thấy chậm.
-- Đối soát chạy lại toàn bộ mỗi lần: ổn với Ibis (≈ 200 nghìn dòng/năm); khi gộp ba connector (≈ 1 triệu dòng settlement, `05` §16) cần đo lại và cân nhắc incremental theo cửa sổ ngày đến hạn.
+- Incremental theo khoá đúng chỉ khi tập khoá bị ảnh hưởng (§5.5) không sót: một khoá sót là một lỗi đối soát im lặng. Giảm rủi ro bằng test so với full-refresh (§6 mục 6) và job so định kỳ; chấp nhận chi phí của job full-refresh tăng theo khối lượng.
+- `settlement_line` và các bảng tham chiếu vẫn dựng lại toàn bộ mỗi run (§5 đầu mục). Khi gộp ba connector (≈ 1 triệu dòng) cần đo lại; nếu chậm, đưa `settlement_line` vào cơ chế khoá bị ảnh hưởng. Capture mới chỉ xuất hiện trong kết quả ở run kế tiếp (file hoặc lịch), nên đối soát có độ trễ tới một chu kỳ.
 - Landing là thư mục cục bộ: môi trường thật cần nơi nhận file (SFTP hoặc bucket) có quyền chỉ ghi cho acquirer, và sensor đọc qua cấu hình; không đổi code nạp.
 - File tham chiếu là ảnh chụp đầy đủ: ngoài đời biểu phí thường nằm ở DB billing (`03` §4.6); khi đó đổi nguồn của `raw.ref_connector_cost`, giữ nguyên `core.connector_cost`.
 - Mã sự kiện Ibis tự đặt (OQ-03-04); đổi sang mã thật chỉ đổi bảng ánh xạ trong model staging.
 
 ## 9. Việc cho builder tự quyết
 
-Tên chính xác của module, bảng và asset; cách sensor xếp lô; có dùng partition cho `raw` hay không; khối lượng cửa sổ của test toàn tuyến; cách ghi nguyên tử ở §4.2 mục 5; định dạng chi tiết của bộ mã sự kiện Ibis. Mọi lựa chọn ghi vào phần "Findings khi xây" của spec này.
+Tên chính xác của module, bảng và asset; cách sensor xếp lô; có dùng partition cho `raw` hay không; khối lượng cửa sổ của test toàn tuyến; cách ghi nguyên tử ở §4.2 mục 5; định dạng chi tiết của bộ mã sự kiện Ibis; cách cài hook `on-run-end` ghi `core.recon_run`; partition và compaction của các bảng đối soát (§5.5). Mọi lựa chọn ghi vào phần "Findings khi xây" của spec này.
