@@ -2,13 +2,13 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Simulator sinh biểu phí, lịch ngày làm việc và file settlement Ibis có cài lỗi kèm đáp án; pipeline nạp chúng vào lake và đối soát với capture trong `core.stg_payment_attempt` theo ngày báo cáo `as_of`, đạt A10.
+**Goal:** Simulator sinh biểu phí, lịch ngày làm việc và file settlement Ibis có cài lỗi kèm đáp án; pipeline nạp chúng vào lake và đối soát với capture trong `core.stg_payment_attempt` theo ngày báo cáo `as_of`, chạy incremental theo khoá và lưu lịch sử trạng thái, đạt A10.
 
-**Architecture:** Simulator thêm lệnh `tohaku-sim settle` đọc OLTP, ghi `landing/` và `.data/answers/`. Dagster thêm sensor nạp landing bằng PyIceberg vào `raw.*` (cùng Lakekeeper, warehouse `tohaku`). dbt thêm các model tag `recon` trong `core`, chạy bằng asset Dagster riêng `recon_dbt` tách khỏi `lake_dbt`.
+**Architecture:** Simulator thêm lệnh `tohaku-sim settle` đọc OLTP, ghi `landing/` và `.data/answers/`. Dagster thêm sensor nạp landing bằng PyIceberg vào `raw.*` (cùng Lakekeeper, warehouse `tohaku`). dbt thêm các model tag `recon` trong `core` (đối soát là incremental `merge` theo khoá), chạy bằng asset Dagster riêng `recon_dbt` tách khỏi `lake_dbt`, kích hoạt khi có file mới và theo lịch ngày, không theo CDC commit.
 
 **Tech Stack:** Python 3.12, numpy (simulator), psycopg; Dagster 1.13.28 + dagster-dbt, PyIceberg (REST catalog), dbt-trino 1.11.0, Trino 484, Lakekeeper.
 
-**Spec:** `docs/superpowers/specs/2026-11-13-recon-ibis-capture-design.md` (đã đối chiếu với `customer/main` ở `3f28f85`).
+**Spec:** `docs/superpowers/specs/2026-11-13-recon-ibis-capture-design.md` (đã đối chiếu với `customer/main` ở `3f28f85`); **Quyết định:** `docs/decisions/010-recon-incremental-and-status-history.md` (đã áp vào spec §4.3, §5.5, §6, §8).
 
 ## Global Constraints
 
@@ -21,15 +21,17 @@
 - `card_scheme` của biểu phí = nhãn `card_network` OLTP: `Visa`, `Mastercard`, `JCB`, `Napas`.
 - `raw` chỉ ghi thêm, **không bao giờ `DELETE`** (`decisions/009`). Bảng landing không nằm trong `SOURCE_TABLES` (đó là bảng CDC); `maintenance`, `schema_contract`, `raw_observe` của CDC không đụng tới chúng.
 - Model dbt của lát này mang tag `recon`; `lake_dbt` đổi thành `select="events core"` + `exclude="tag:recon"`; `recon_dbt` là asset dbt riêng chọn `tag:recon`, có tag run và pool riêng giới hạn 1. Test độ duy nhất quét toàn bảng chỉ chạy ở CI (`var ci_guards`), như `core/schema.yml` hiện có.
+- Đối soát (`010`): `recon_capture_event`, `recon_internal`, `recon_file_line` là incremental `merge` theo khoá; `settlement_line`, `connector_cost`, `business_calendar` là `table` dựng lại toàn bộ. `as_of` là var **bắt buộc, không mặc định**, và không giảm giữa các run vào bảng chính (muốn giảm thì `--full-refresh` vào schema riêng). `recon_dbt` không chạy theo thay đổi của `core.stg_payment_attempt`. `core.recon_status_history` chỉ ghi thêm, không `DELETE`.
 - Pin mọi dependency mới đúng phiên bản trong `pyproject.toml` và cập nhật `uv.lock`.
 
 ## Review Focus
 
-1. File **giao sau `as_of`** vô hình: ở `as_of` giữa cửa sổ, file giao sau đó (kể cả bản sửa) không được làm đổi kết cục. Test ở Task 9, 10 và 11.
-2. File đến **không theo thứ tự** (bản sửa có `mtime` trước bản gốc): phần hiện hành theo `delivered_at` mới nhất của từng `(connector, batch_id, part)`, không theo thứ tự nạp. Test ở Task 7 và 9.
+1. File **giao sau `as_of`** vô hình: ở `as_of` giữa cửa sổ, file giao sau đó (kể cả bản sửa) không được làm đổi kết cục. Test ở Task 9, 10 và 13.
+2. File đến **không theo thứ tự** và bản sửa ít phần hơn bản gốc: phần hiện hành theo `delivered_at` mới nhất và loại `part > 01` cũ hơn `part = 01` hiện hành (hoặc sau phần có `payout`), không theo thứ tự nạp; `landing_sensor` dùng cursor để bỏ qua tick khi đĩa không đổi mà vẫn bắt đúng file mới/đổi. Test ở Task 7, 8 và 9.
 3. Nạp **lặp**: crash giữa lúc ghi dòng và `landing_file`, file gửi lại, hai run chồng nhau: không dòng trùng ở `core`, file gửi lại được ghi `duplicate` đúng một lần. Test ở Task 7, 8, 9.
 4. **File lạ** (nhị phân, sai mã hoá, rỗng) chỉ làm chính nó `rejected`; file sau vẫn được nạp. Test ở Task 6 và 7.
-5. Attempt có nhiều phiên bản; capture giờ VN 00:00–06:59; đổi biểu phí đúng ngày `effective_from`: đúng một sự kiện, ngày VN đúng, dòng SCD2 đúng. Test ở Task 1, 3 và 10.
+5. **Incremental = full-refresh**: tập khoá bị ảnh hưởng không sót (file mới, bản sửa thay batch với khoá chỉ có ở bản cũ, sự kiện CDC mới, `pending` quá hạn, `as_of` tăng làm lộ file, đổi biểu phí hoặc lịch). Watermark lấy lúc bắt đầu run. Có cả test lẫn job kiểm tra định kỳ. Test ở Task 10, 11, 12 và 13.
+6. Attempt có nhiều phiên bản; capture giờ VN 00:00–06:59; đổi biểu phí đúng ngày `effective_from`; lệch cả gross lẫn fee (`diff_type = 'both'`): đúng một sự kiện, ngày VN đúng, dòng SCD2 đúng. Test ở Task 1, 3 và 10.
 
 ---
 
@@ -48,8 +50,8 @@
 **Pipeline** (`pipelines/orchestration/dagster/src/tohaku_lake/`, quyết định trong spec §4)
 - `landing/ibis.py`, `landing/reference.py`: parse và kiểm toàn vẹn (thuần, không I/O mạng).
 - `landing/store.py`, `landing/ingest.py`: schema và ghi PyIceberg; `ingest_file`, `pending_files`.
-- `assets_landing.py`: multi-asset nạp, sensor, check. `assets_dbt.py`, `definitions.py`, `metrics.py`, `settings.py`, `resources.py`, `checks.py` (sửa); `dagster.yaml` (thêm tag limit).
-- `pipelines/transform/dbt/models/core/`: `stg_ibis_settlement_line.sql`, `settlement_line.sql`, `connector_cost.sql`, `business_calendar.sql`, `recon_capture_event.sql`, `recon_internal.sql`, `recon_file_line.sql`, `schema.yml` (sửa); `models/landing_sources.yml` (source `raw.landing_file`, `raw.ibis_stl_line`, `raw.ref_*`); macro `macros/fee_minor.sql`.
+- `assets_landing.py`: multi-asset nạp, sensor (kèm cursor `(rel_path, mtime_ns, size_bytes) -> file_hash`), check. `recon_verify.py`: job/schedule và check đối chiếu incremental với full-refresh. `assets_dbt.py`, `definitions.py`, `metrics.py`, `settings.py`, `resources.py`, `checks.py` (sửa); `dagster.yaml` (thêm tag limit).
+- `pipelines/transform/dbt/models/core/`: `stg_ibis_settlement_line.sql`, `settlement_line.sql`, `connector_cost.sql`, `business_calendar.sql`, `recon_affected_keys.sql` (ephemeral), `recon_capture_event.sql`, `recon_internal.sql`, `recon_file_line.sql`, `recon_run_input.sql`, `recon_run.sql`, `recon_status_history.sql`, `schema.yml` (sửa); `models/landing_sources.yml` (source `raw.landing_file`, `raw.ibis_stl_line`, `raw.ref_*`); macro `macros/fee_minor.sql`, `macros/record_recon_run.sql` (hook `on-run-end`).
 
 ---
 
@@ -211,9 +213,10 @@ def test_fee_minor_rounds_half_up():
   - `ensure_tables(catalog, namespace: str) -> None` (gọi lúc code location khởi động và đầu mỗi lần nạp).
   - `@dataclass(frozen=True) IngestResult(file_name: str, file_hash: str, status: Literal["loaded","rejected","duplicate"], rows: int, bad_rows: int, reason: str | None)`
   - `ingest_file(catalog, namespace: str, root: Path, path: Path, now: datetime) -> IngestResult`: sha256; bộ ba `(file_hash, file_name, delivered_at)` đã có trong `landing_file` thì không làm gì; hash đã có với bộ ba khác → ghi một dòng `duplicate` và dừng; parse (mọi lỗi ở bước này thành `rejected` với `reason` là `RejectedFile.reason` hoặc `unreadable`); ghi dòng dữ liệu trước, `landing_file` **sau cùng**. Không `DELETE`. Lỗi ghi vào catalog không bị bắt.
-  - `pending_files(root: Path, seen: set[tuple[str, str, datetime]]) -> list[tuple[Path, str]]`: mọi file dưới `ibis/` và `reference/*/` mà bộ ba `(hash, name, delivered_at)` chưa có trong `seen`, sắp theo `(mtime, name)`, bỏ `*.tmp`; trả cả hash đã tính.
+  - `pending_files(root: Path, seen: set[tuple[str, str, datetime]], known_hashes: dict[tuple[str, int, int], str] | None = None) -> list[tuple[Path, str]]`: mọi file dưới `ibis/` và `reference/*/` (bỏ `*.tmp`) mà bộ ba `(hash, name, delivered_at)` chưa có trong `seen`, sắp theo `(mtime, name)`. Nếu `known_hashes` có `(relative_path, mtime_ns, size_bytes)` khớp thì tái dùng hash không đọc lại đĩa; file mới hoặc đổi `mtime_ns`/`size_bytes` mới băm sha256; trả cả hash.
+  - `load_seen_files(catalog, namespace: str) -> tuple[set[tuple[str, str, datetime]], dict[str, str]]`: đọc `raw.landing_file` khi cần kiểm tra file mới/đổi.
 
-- [ ] **Step 1: Test hỏng:** `test_ingest_twice_no_new_rows`, `test_resend_recorded_duplicate_once` (nạp ba lần, đúng một dòng `duplicate`), `test_rejected_writes_no_rows`, `test_bad_rows_written_verbatim`, `test_crash_before_file_record_then_retry` (monkeypatch lỗi khi ghi `landing_file`; sau nạp lại có đúng một dòng `landing_file`, số `(file_hash, line_no)` khác nhau bằng số dòng `SB`, dòng trùng vật lý được phép), `test_poison_file_does_not_block_next` (file nhị phân rồi file hợp lệ: file đầu `rejected`/`unreadable`, file sau `loaded`), `test_correction_before_original_mtime_both_loaded`, `test_tmp_files_ignored`, `test_naive_delivered_at_rejected`. Tích hợp: `test_tables_visible_to_trino` (ghi bằng PyIceberg, đọc bằng Trino qua `trino.py`).
+- [ ] **Step 1: Test hỏng:** `test_ingest_twice_no_new_rows`, `test_resend_recorded_duplicate_once` (nạp ba lần, đúng một dòng `duplicate`), `test_rejected_writes_no_rows`, `test_bad_rows_written_verbatim`, `test_crash_before_file_record_then_retry` (monkeypatch lỗi khi ghi `landing_file`; sau nạp lại có đúng một dòng `landing_file`, số `(file_hash, line_no)` khác nhau bằng số dòng `SB`, dòng trùng vật lý được phép), `test_poison_file_does_not_block_next` (file nhị phân rồi file hợp lệ: file đầu `rejected`/`unreadable`, file sau `loaded`), `test_correction_before_original_mtime_both_loaded`, `test_tmp_files_ignored`, `test_naive_delivered_at_rejected`, `test_pending_files_reuses_known_hashes_without_reading_disk`. Tích hợp: `test_tables_visible_to_trino` (ghi bằng PyIceberg, đọc bằng Trino qua `trino.py`).
 - [ ] **Step 2:** chạy → FAIL
 - [ ] **Step 3:** Cài đặt.
 - [ ] **Step 4:** unit → PASS; tích hợp trên stack lake (`docker compose -f docker-compose.yml -f infra/services/kafka-connect/lake.compose.yml --profile lake up -d --wait`) → PASS
@@ -229,12 +232,12 @@ def test_fee_minor_rounds_half_up():
 **Interfaces:**
 - Consumes: Task 7.
 - Produces:
-  - Multi-asset `landing_ingest` với `AssetSpec` cho khoá `raw/landing_file`, `raw/ibis_stl_line`, `raw/ref_connector_cost`, `raw/ref_business_calendar` (trùng khoá `source` của dbt, để `recon_dbt` phụ thuộc chúng). Sensor `landing_sensor` (mặc định theo `TOHAKU_DAGSTER_SCHEDULES`, `minimum_interval_seconds=60`), mỗi tick nạp mọi `pending_files` theo thứ tự trong **một** run, `run_key` = băm của tập bộ ba, tag run `tohaku/landing: "1"`.
-  - `recon_dbt`: `@dbt_assets(select="tag:recon", name="recon_dbt", pool=...)` cùng translator, `AutomationCondition.eager()`; `lake_dbt` và `recon_dbt` có tập node rời nhau. Chạy `dbt build --select tag:recon`.
+  - Multi-asset `landing_ingest` với `AssetSpec` cho khoá `raw/landing_file`, `raw/ibis_stl_line`, `raw/ref_connector_cost`, `raw/ref_business_calendar` (trùng khoá `source` của dbt, để `recon_dbt` phụ thuộc chúng). Sensor `landing_sensor` (mặc định theo `TOHAKU_DAGSTER_SCHEDULES`, `minimum_interval_seconds=60`): lưu cursor JSON trong Dagster ánh xạ `(relative_path, mtime_ns, size_bytes) -> file_hash` chỉ cho các file **đã xác nhận có trong `raw.landing_file`**. Mỗi tick `stat` đĩa: nếu mọi file khớp cursor thì `SkipReason` ngay (`< 1 ms`, không đọc file băm sha256 và không gọi Iceberg catalog); nếu có file mới hoặc đổi `mtime_ns`/`size_bytes` mới đối chiếu `raw.landing_file`, nạp mọi `pending_files` theo thứ tự trong **một** run (`run_key` = băm của tập bộ ba, tag run `tohaku/landing: "1"`). Cursor chỉ cập nhật cho file đã có trong `raw.landing_file` (đồng bộ lại từ `raw.landing_file` khi cursor trống/reset).
+  - `recon_dbt`: `@dbt_assets(select="tag:recon", name="recon_dbt", pool=...)` cùng translator; `lake_dbt` và `recon_dbt` có tập node rời nhau. Điều kiện tự động hoá: `AutomationCondition.eager()` **bỏ tín hiệu của `core.stg_payment_attempt`** (`.ignore(...)` hoặc tương đương; xác nhận API ở Dagster 1.13.28), cộng schedule hằng ngày sau 06:00 giờ VN (`recon_dbt_daily`, theo `TOHAKU_DAGSTER_SCHEDULES`). Run truyền `--vars` với `as_of` = ngày VN hiện tại. Chạy `dbt build --select tag:recon`.
   - Asset check (thêm vào `ALL_CHECKS`): `landing_no_rejected_24h` (WARN), `ibis_file_fresh` (ERROR nếu file Ibis mới nhất cũ hơn 2 ngày làm việc tính từ ảnh chụp lịch có `delivered_at` mới nhất; hàm tính `ibis_file_age_business_days(now, newest_file, calendar_rows) -> int` nhận `now`).
   - Metric: `tohaku_lake_landing_rejected_files_total{connector}`, `tohaku_lake_landing_newest_file_timestamp_seconds{connector}`; alert `LakeLandingFileRejected`, `LakeLandingStale`. README ghi: ở local alert `LakeLandingStale` và check `ibis_file_fresh` đỏ vì dữ liệu giả lập dừng ở quá khứ.
 
-- [ ] **Step 1: Test hỏng:** `test_sensor_requests_run_when_new_file`, `test_sensor_skips_when_nothing_new`, `test_sensor_run_key_stable_for_same_files`, `test_landing_run_tag_limit_in_dagster_yaml`, `test_lake_dbt_and_recon_dbt_disjoint` (không node nào thuộc cả hai), `test_lake_dbt_runs_without_landing_tables` (`lake_dbt` không chọn model `recon`), `test_checks_registered`, `test_ibis_file_age_uses_given_now_and_latest_calendar`, `test_metrics_render_landing_samples`, promtool test cho 2 alert mới. Tích hợp: thả 3 file vào landing tạm, materialize `landing_ingest`, `raw.landing_file` có 3 dòng.
+- [ ] **Step 1: Test hỏng:** `test_sensor_requests_run_when_new_file`, `test_sensor_skips_when_nothing_new`, `test_sensor_skips_via_cursor_without_hashing_or_catalog`, `test_sensor_rehashes_when_mtime_or_size_changes`, `test_sensor_cursor_not_updated_for_failed_ingest`, `test_sensor_run_key_stable_for_same_files`, `test_landing_run_tag_limit_in_dagster_yaml`, `test_lake_dbt_and_recon_dbt_disjoint` (không node nào thuộc cả hai), `test_lake_dbt_runs_without_landing_tables` (`lake_dbt` không chọn model `recon`), `test_recon_dbt_not_triggered_by_cdc_asset` (điều kiện không phụ thuộc `stg_payment_attempt`), `test_recon_dbt_triggered_by_landing_ingest`, `test_recon_daily_schedule_registered`, `test_recon_run_passes_as_of_vn_date` (23:30 UTC → ngày VN kế tiếp), `test_checks_registered`, `test_ibis_file_age_uses_given_now_and_latest_calendar`, `test_metrics_render_landing_samples`, promtool test cho 2 alert mới. Tích hợp: thả 3 file vào landing tạm, materialize `landing_ingest`, `raw.landing_file` có 3 dòng.
 - [ ] **Step 2:** chạy → FAIL
 - [ ] **Step 3:** Cài đặt.
 - [ ] **Step 4:** unit + promtool + tích hợp → PASS; `dbt parse` không lỗi
@@ -244,53 +247,95 @@ def test_fee_minor_rounds_half_up():
 
 **Files:**
 - Create: `pipelines/transform/dbt/models/core/stg_ibis_settlement_line.sql`, `settlement_line.sql`, `connector_cost.sql`, `business_calendar.sql`, `macros/fee_minor.sql`, `models/landing_sources.yml`
-- Modify: `models/core/schema.yml`, `dbt_project.yml` (var `as_of`, tag `recon` cho các model này)
+- Modify: `models/core/schema.yml`, `dbt_project.yml` (var `as_of` bắt buộc, không mặc định; tag `recon` cho các model này; `settlement_line`, `connector_cost`, `business_calendar` là `table`)
 - Test: dbt tests trong `schema.yml`; `tests/integration/test_dbt_settlement.py`
 
 **Interfaces:**
 - Consumes: bảng Task 7.
 - Produces:
-  - `core.settlement_line`: cột `connector, settlement_date, batch_id, part, event_type ('settled'|'payout'), external_ref, gross_minor (bigint, có dấu), currency, fee_total_minor, net_minor, file_name, line_no, delivered_at`. Thứ tự: (1) chỉ xét file `loaded` có `delivered_at` ≤ hết ngày `as_of` giờ VN; (2) chọn phần hiện hành = với mỗi `(connector, batch_id, part)`, file có `delivered_at` mới nhất; (3) khử trùng vật lý `(file_hash, line_no)`; (4) bỏ dòng không hợp lệ (số trường ≠ 21 hoặc số tiền không phải số nguyên không âm).
+  - `core.settlement_line`: cột `connector, settlement_date, batch_id, part, event_type ('settled'|'payout'), external_ref, gross_minor (bigint, có dấu), currency, fee_total_minor, net_minor, file_name, line_no, delivered_at`. Thứ tự: (1) chỉ xét file `loaded` có `delivered_at` ≤ hết ngày `as_of` giờ VN; (2) với mỗi `(connector, batch_id, part)`, chọn file có `delivered_at` mới nhất; (3) loại mọi `part > 01` có `delivered_at < delivered_at(part = 01 hiện hành)` và mọi `part > K` nếu `part = K` đã chứa dòng `payout` (bản sửa ít phần hơn bản gốc sẽ xoá sạch phần dư cũ); (4) khử trùng vật lý `(file_hash, line_no)`; (5) bỏ dòng không hợp lệ (số trường ≠ 21 hoặc số tiền không phải số nguyên không âm).
   - `core.connector_cost`, `core.business_calendar`: từ ảnh chụp có `delivered_at` mới nhất (và ≤ `as_of`); kiểu đúng (`decimal(9,4)`, `date`, `boolean`).
   - Macro `fee_minor(gross, pct, fixed)` = `CAST(floor(gross * pct / 100 + 0.5) AS bigint) + fixed` (`pct` kiểu `decimal`, không `double`).
   - dbt test: `unique(file_name, line_no)` (CI), `not_null(external_ref)` cho `settled`, SCD2 không chồng lấn, mọi `card_network` Ibis trong `core.stg_payment_attempt` có biểu phí (CI).
 
-- [ ] **Step 1: Test hỏng (tích hợp):** `test_correction_replaces_whole_batch`, `test_correction_with_earlier_mtime_still_wins_by_delivered_at` (thứ tự nạp đảo, `delivered_at` quyết định), `test_file_delivered_after_as_of_is_invisible` (cùng dữ liệu, hai `as_of`), `test_rejected_file_never_current`, `test_parts_of_same_day_both_current` (phần 02 giao sau phần 01 vài phút, cả hai còn), `test_physical_duplicates_collapsed`, `test_bad_rows_excluded`, `test_cr_dr_sign`, `test_fee_macro_matches_simulator` (bảng giá trị cố định giống `test_fee_minor_rounds_half_up`).
+- [ ] **Step 1: Test hỏng (tích hợp):** `test_correction_replaces_whole_batch`, `test_single_part_correction_drops_old_second_part`, `test_correction_with_earlier_mtime_still_wins_by_delivered_at` (thứ tự nạp đảo, `delivered_at` quyết định), `test_file_delivered_after_as_of_is_invisible` (cùng dữ liệu, hai `as_of`), `test_rejected_file_never_current`, `test_parts_of_same_day_both_current` (phần 02 giao sau phần 01 vài phút, cả hai còn), `test_physical_duplicates_collapsed`, `test_bad_rows_excluded`, `test_cr_dr_sign`, `test_fee_macro_matches_simulator` (bảng giá trị cố định giống `test_fee_minor_rounds_half_up`).
 - [ ] **Step 2:** chạy → FAIL
 - [ ] **Step 3:** Cài đặt.
 - [ ] **Step 4:** `dbt build --select +settlement_line connector_cost business_calendar --vars '{as_of: 2026-05-15}'` và test tích hợp → PASS
 - [ ] **Step 5:** `git commit -m "transform: settlement chung từ file Ibis, biểu phí và lịch ngày làm việc"`
 
-### Task 10: dbt: đối soát
+### Task 10: dbt: đối soát incremental theo khoá
 
 **Files:**
-- Create: `models/core/recon_capture_event.sql`, `recon_internal.sql`, `recon_file_line.sql`
+- Create: `models/core/recon_affected_keys.sql` (ephemeral), `recon_capture_event.sql`, `recon_internal.sql`, `recon_file_line.sql`
 - Modify: `models/core/schema.yml`
 - Test: `tests/integration/test_dbt_recon.py`
 
 **Interfaces:**
-- Consumes: Task 9; `core.stg_payment_attempt` (lịch sử, có `source_lsn`; `modified_at` là `timestamp(6)` UTC không múi giờ).
+- Consumes: Task 9; `core.stg_payment_attempt` (lịch sử, có `source_lsn`; `modified_at` là `timestamp(6)` UTC không múi giờ); `core.recon_run_input` (Task 11: `as_of`, `as_of_prev`, watermark mới và cũ). Task 10 dùng một bản stub của `recon_run_input` trong test; Task 11 thay bằng model thật.
 - Produces:
-  - `core.recon_capture_event`: một dòng mỗi attempt Ibis đã từng `charged`: phiên bản `charged` có `source_lsn` nhỏ nhất; `event_date_vn = date(modified_at + interval '7' hour)`; `due_date` qua `core.business_calendar` + `settlement_delay_days`; `expected_fee_minor` theo `connector_cost` hiệu lực ngày `event_date_vn`.
-  - `core.recon_internal`: `connector, connector_transaction_id, event_date_vn, due_date, gross_minor, expected_fee_minor, file_gross_minor, file_fee_minor, status ('matched'|'matched_with_diff'|'pending'|'missing_in_file'), diff_type ('amount'|'fee'|null), as_of`.
-  - `core.recon_file_line`: `file_name, line_no, external_ref, status ('matched'|'missing_internal'|'duplicate'), as_of`. Bản gốc của dòng trùng = nhỏ nhất theo `(delivered_at, file_name, line_no)`. Dòng `payout` không có trong model này.
-  - Var `as_of` (date, dùng chung với Task 9), mặc định `current_date`; model `table`, full rebuild; tag `recon`.
-  - dbt test: mỗi sự kiện nội bộ đúng một dòng (CI); `status` thuộc tập cho phép; test WARN tổng net các phần = payout.
+  - `core.recon_affected_keys` (ephemeral): tập khoá theo spec §5.5: (1) khoá mọi dòng của mọi file thuộc `(connector, batch_id)` có file mới nạp; (2) khoá sự kiện nội bộ có `source_lsn` > watermark; (3) khoá `pending` có `due_date` < `as_of`; (4) khoá dòng của file có `delivered_at` trong (`as_of_prev`, `as_of`]; (5) khoá bị ảnh hưởng khi ảnh chụp `connector_cost`/`business_calendar` mới khác ảnh trước. Run đầu: mọi khoá.
+  - `core.recon_capture_event` (incremental `merge`, `unique_key = (connector, connector_transaction_id)`): một dòng mỗi attempt Ibis đã từng `charged`: phiên bản `charged` có `source_lsn` nhỏ nhất; `event_date_vn = date(modified_at + interval '7' hour)`; `due_date` qua `core.business_calendar` + `settlement_delay_days`; `expected_fee_minor` theo `connector_cost` hiệu lực ngày `event_date_vn`.
+  - `core.recon_internal` (incremental `merge`, cùng khoá): `connector, connector_transaction_id, event_date_vn, due_date, gross_minor, expected_fee_minor, file_gross_minor, file_fee_minor, status ('matched'|'matched_with_diff'|'pending'|'missing_in_file'), diff_type ('amount'|'fee'|'both'|null), as_of`. Partition theo tháng của `due_date`.
+  - `core.recon_file_line` (incremental `merge`, `unique_key = (file_name, line_no)`): `file_name, line_no, external_ref, status ('matched'|'missing_internal'|'duplicate'), as_of`. Bản gốc của dòng trùng = nhỏ nhất theo `(delivered_at, file_name, line_no)`. Dòng `payout` không có trong model này. Partition theo tháng của `settlement_date`.
+  - Var `as_of` (date, dùng chung với Task 9) **bắt buộc**, không có giá trị mặc định; tag `recon`.
+  - dbt test: mỗi sự kiện nội bộ đúng một dòng (CI); `status` thuộc tập cho phép; `diff_type` trong `('amount','fee','both')`; test WARN tổng net các phần = payout.
 
-- [ ] **Step 1: Test hỏng (tích hợp, dữ liệu viết tay vào bảng `raw` + `events` qua fixture có kiểu cột đúng như `type_maps`):** `test_matched`, `test_amount_diff`, `test_fee_diff`, `test_pending_before_due`, `test_missing_after_due`, `test_missing_internal`, `test_duplicate_in_file_and_across_files`, `test_attempt_updated_after_charged_counts_once`, `test_capture_at_vn_early_morning_uses_vn_date` (`2026-01-05 18:30 UTC`), `test_fee_change_day_uses_new_row`, `test_late_file_changes_old_result` (cùng `as_of` sau ngày file muộn giao, kết quả đổi `missing_in_file` → `matched` khi `as_of` tăng qua `delivered_at`), `test_file_delivered_after_as_of_is_invisible` (`pending` thay vì `matched`).
+- [ ] **Step 1: Test hỏng (tích hợp, dữ liệu viết tay vào bảng `raw` + `events` qua fixture có kiểu cột đúng như `type_maps`):** `test_matched`, `test_amount_diff`, `test_fee_diff`, `test_amount_and_fee_both_diff`, `test_pending_before_due`, `test_missing_after_due`, `test_missing_internal`, `test_duplicate_in_file_and_across_files`, `test_attempt_updated_after_charged_counts_once`, `test_capture_at_vn_early_morning_uses_vn_date` (`2026-01-05 18:30 UTC`), `test_fee_change_day_uses_new_row`, `test_late_file_changes_old_result` (cùng `as_of` sau ngày file muộn giao, kết quả đổi `missing_in_file` → `matched` khi `as_of` tăng qua `delivered_at`), `test_file_delivered_after_as_of_is_invisible` (`pending` thay vì `matched`).
+  Incremental (mỗi ca chạy incremental nối tiếp rồi `--full-refresh` vào schema riêng và so từng dòng): `test_incremental_equals_full_refresh_late_file`, `..._out_of_order_correction`, `test_correction_recomputes_keys_only_in_old_batch` (khoá chỉ có ở bản bị thay chuyển `matched` → `pending`/`missing_in_file`), `..._new_capture_between_runs`, `..._pending_turns_missing_when_as_of_advances`, `..._as_of_advance_reveals_ingested_file` (nguồn 4 của tập khoá), `..._connector_cost_change_recomputes_keys` (nguồn 5), `test_second_run_without_new_input_merges_zero_rows` (tập khoá rỗng, không đổi snapshot dữ liệu của bảng).
+- [ ] **Step 2:** chạy → FAIL
+- [ ] **Step 3:** Cài đặt. Trước khi chốt `merge`, chạy lại phép thử `dbt-trino` merge trên Iceberg của `010` nếu phiên bản thay đổi.
+- [ ] **Step 4:** → PASS
+- [ ] **Step 5:** `git commit -m "transform: đối soát capture Ibis incremental theo khoá"`
+
+### Task 11: Watermark, `as_of` không giảm, lịch sử trạng thái
+
+**Files:**
+- Create: `models/core/recon_run_input.sql`, `recon_run.sql`, `recon_status_history.sql`, `macros/record_recon_run.sql`
+- Modify: `dbt_project.yml` (`on-run-end` cho tag `recon`), `models/core/schema.yml`
+- Test: `tests/integration/test_dbt_recon_history.py`
+
+**Interfaces:**
+- Consumes: Task 10.
+- Produces:
+  - `core.recon_run_input` (table, một dòng, dựng đầu run): `run_id, as_of, as_of_prev, ingested_at_max, source_lsn_max` (quan sát lúc bắt đầu run), `ingested_at_prev, source_lsn_prev` (từ dòng mới nhất của `core.recon_run`, rỗng ở run đầu). Lỗi (dbt `exception`) nếu `as_of` < `as_of_prev`.
+  - `core.recon_run` (incremental `append`): dòng của `recon_run_input` thêm vào bởi hook `on-run-end` **chỉ khi toàn run thành công**; thêm `computed_at`. Watermark không tính lại ở cuối run.
+  - `core.recon_status_history` (incremental `append`, không `DELETE`): `subject ('capture_event'|'file_line'), subject_key, status, diff_type, as_of, run_id, computed_at`; mỗi run thêm một dòng cho mỗi khoá bị ảnh hưởng có `status` hoặc `diff_type` khác dòng lịch sử gần nhất của khoá (hoặc chưa có dòng). Partition theo tháng của `computed_at`.
+
+- [ ] **Step 1: Test hỏng:** `test_as_of_decrease_fails_and_writes_nothing`, `test_full_refresh_other_schema_allows_smaller_as_of`, `test_run_row_written_only_on_success` (run lỗi giữa chừng thì watermark không tiến, run sau nhặt lại), `test_watermark_is_value_at_run_start` (dòng nạp sau khi `recon_run_input` dựng xong được nhặt ở run kế tiếp, không bị mất), `test_history_appends_only_on_status_change`, `test_history_answers_status_at_past_as_of` (khoản `pending` ở 04-10, `matched` ở 05-15 → hai dòng; hỏi ngày 04-20 trả `pending`), `test_history_not_deleted_by_full_refresh_of_main_tables`.
 - [ ] **Step 2:** chạy → FAIL
 - [ ] **Step 3:** Cài đặt.
 - [ ] **Step 4:** → PASS
-- [ ] **Step 5:** `git commit -m "transform: đối soát capture Ibis với file settlement"`
+- [ ] **Step 5:** `git commit -m "transform: watermark, as_of không giảm và lịch sử trạng thái đối soát"`
 
-### Task 11: Test toàn tuyến A10, tài liệu
+### Task 12: Job lưới an toàn đối chiếu full-refresh định kỳ (Dagster)
+
+**Files:**
+- Create: `pipelines/orchestration/dagster/src/tohaku_lake/recon_verify.py`
+- Modify: `pipelines/orchestration/dagster/src/tohaku_lake/checks.py` (`ALL_CHECKS`), `definitions.py` (job + schedule), `metrics.py` (`CHECK_NAMES` + metric sai khác), `infra/monitoring/prometheus/alerts.yml` và `alerts.test.yml`
+- Test: `pipelines/orchestration/dagster/tests/unit/test_recon_verify.py`, `pipelines/orchestration/dagster/tests/integration/test_recon_verify_lake.py`
+
+**Interfaces:**
+- Consumes: Task 8, 10, 11 (`core.recon_run`, các model `tag:recon`).
+- Produces:
+  - Hàm `diff_recon_tables(trino_url, main_core_ns, verify_core_ns) -> list[TableDiff]`: so `recon_capture_event`, `recon_internal`, `recon_file_line` giữa hai schema bằng `EXCEPT` hai chiều trên Trino, trả số dòng thừa/thiếu ở mỗi bảng.
+  - Job `recon_verify_job` + lịch `recon_verify_schedule` (hằng tuần, mặc định theo `TOHAKU_DAGSTER_SCHEDULES`): đọc `as_of` mới nhất từ `core.recon_run` (nếu chưa có run thì skip); chạy `dbt build --select tag:recon --full-refresh --target-schema <prefix>core_verify --vars '{as_of: ...}'` (dùng pool riêng hoặc không chạy trùng `recon_dbt` trên `core` chính vì ghi vào schema tạm, kèm tag `tohaku/recon-verify: "1"` giới hạn 1); chạy `diff_recon_tables`; luôn dọn schema tạm trong `finally` (trừ khi giữ để debug qua cờ cấu hình); ghi kết quả `AssetCheckResult` cho `recon_incremental_matches_full_refresh` (`ERROR` nếu có sai khác).
+  - Metric `tohaku_lake_recon_verify_diff_rows_total{table}` và alert `LakeReconIncrementalDrift` (`promtool test` xanh).
+
+- [ ] **Step 1: Test hỏng:** unit `test_diff_sql_uses_both_directions`, `test_verify_skips_when_no_recon_run`, `test_verify_schedule_registered`, `test_verify_cleans_temp_schema_on_failure`, promtool test cho `LakeReconIncrementalDrift`. Tích hợp: tạo sai khác cố ý giữa `core` và full-refresh → check `recon_incremental_matches_full_refresh` đỏ và schema tạm được dọn; khi khớp → check xanh.
+- [ ] **Step 2:** chạy → FAIL
+- [ ] **Step 3:** Cài đặt.
+- [ ] **Step 4:** unit + promtool + tích hợp → PASS
+- [ ] **Step 5:** `git commit -m "orchestration: job lưới an toàn đối chiếu recon incremental với full-refresh"`
+
+### Task 13: Test toàn tuyến A10, tài liệu
 
 **Files:**
 - Create: `pipelines/orchestration/dagster/tests/integration/test_recon_ibis_e2e.py`
 - Modify: `.github/workflows/lake-integration.yml` (thêm service Postgres cùng phiên bản với `infra/services/versions.lock.json` và biến `TOHAKU_TEST_OLTP_DSN`), `docs/03-data-sources.md` (§3.2 "22 trường" → "21 trường"), `README.md` (bảng trạng thái), spec (mục "Findings khi xây")
 - Interfaces: Consumes mọi task trước.
 
-- [ ] **Step 1: Viết test:** OLTP test → `backfill --from 2026-03-16 --to 2026-04-30` (gồm đổi phí 1/4), `settle` qua subprocess; đưa dòng `payment_attempt`/`payment_intent` vào Kafka bằng `DebeziumFixtureProducer` (một event `r` mỗi dòng, `lsn` tăng dần), sink thật nạp `raw`, sensor nạp landing, chạy `lake_dbt` rồi `recon_dbt` với `as_of = 2026-05-15` và `as_of = 2026-04-10`. Khẳng định: với `as_of` cuối, mọi khoản trong `recon_breaks.csv` có mặt đúng loại và **không có** khoản lệch nào ngoài đáp án (ghi recall/báo nhầm vào output test; ngưỡng cứng 0,99/0,01); kết cục từng file khớp `file_events.csv`; `pending`/`missing_in_file`/`matched` khớp `settlement_expected.csv.gz` suy theo `as_of` ở cả hai ngày (ở 2026-04-10 file giao sau đó phải vô hình). Debezium thật không nằm trong test (spec §6).
+- [ ] **Step 1: Viết test:** OLTP test → `backfill --from 2026-03-16 --to 2026-04-30` (gồm đổi phí 1/4), `settle` qua subprocess; đưa dòng `payment_attempt`/`payment_intent` vào Kafka bằng `DebeziumFixtureProducer` (một event `r` mỗi dòng, `lsn` tăng dần), sink thật nạp `raw`, sensor nạp landing, chạy `lake_dbt` rồi `recon_dbt` **incremental nối tiếp** với `as_of = 2026-04-10` rồi `as_of = 2026-05-15`. Khẳng định: với `as_of` cuối, mọi khoản trong `recon_breaks.csv` có mặt đúng loại và **không có** khoản lệch nào ngoài đáp án (ghi recall/báo nhầm vào output test; ngưỡng cứng 0,99/0,01); kết cục từng file khớp `file_events.csv`; `pending`/`missing_in_file`/`matched` khớp `settlement_expected.csv.gz` suy theo `as_of` ở cả hai ngày (ở 2026-04-10 file giao sau đó phải vô hình). Khẳng định thêm: (a) sau mỗi `as_of`, `recon_capture_event`, `recon_internal`, `recon_file_line` bằng từng dòng kết quả `--full-refresh` vào schema riêng (spec §6 mục 6); (b) `core.recon_status_history` có khoản `pending` ở 2026-04-10 rồi `matched` ở 2026-05-15 theo đúng thứ tự. Debezium thật không nằm trong test (spec §6).
 - [ ] **Step 2:** chạy trên stack (`TOHAKU_TEST_OLTP_DSN`, profile lake) → sửa tới khi PASS; mọi lệch có giải thích phải thành quy tắc ghi trong spec, không nới ngưỡng.
 - [ ] **Step 3:** Chạy toàn bộ: `uv run --project simulator pytest simulator/tests`, unit + tích hợp Dagster, `dbt build`, `ruff check`, promtool → xanh.
 - [ ] **Step 4:** Ghi Findings vào spec, sửa `docs/03`, README.
