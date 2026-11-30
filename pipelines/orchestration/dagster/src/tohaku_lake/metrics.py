@@ -29,6 +29,7 @@ JOBS = (
     "raw_observe_job",
     "landing_ingest_job",
     "recon_dbt_job",
+    "recon_verify_job",
 )
 CDC_CHECK_NAMES = (
     "delete_has_payload",
@@ -43,7 +44,14 @@ LANDING_CHECK_SPECS: tuple[tuple[str, str], ...] = (
     ("landing_no_rejected_24h", "landing_file"),
     ("ibis_file_fresh", "ibis_stl_line"),
 )
-CHECK_NAMES = CDC_CHECK_NAMES + tuple(name for name, _ in LANDING_CHECK_SPECS)
+RECON_CHECK_SPECS: tuple[tuple[str, str, str], ...] = (
+    ("recon_incremental_matches_full_refresh", "core", "recon_internal"),
+)
+CHECK_NAMES = (
+    CDC_CHECK_NAMES
+    + tuple(name for name, _ in LANDING_CHECK_SPECS)
+    + tuple(name for name, _, _ in RECON_CHECK_SPECS)
+)
 CHECK_LAYERS = ("raw", "events", "core")
 OBSERVATION_SCAN = 1000  # newest raw observations read to find the last data-version change
 DATA_VERSION_TAG = "dagster/data_version"
@@ -166,6 +174,10 @@ def _check_samples(instance) -> list[Sample]:
         (name, table, AssetCheckKey(AssetKey(["raw", table]), name))
         for name, table in LANDING_CHECK_SPECS
     )
+    keys.extend(
+        (name, table, AssetCheckKey(AssetKey([layer, table]), name))
+        for name, layer, table in RECON_CHECK_SPECS
+    )
     for name, table, key in keys:
         records = storage.get_asset_check_execution_history(
             key,
@@ -261,6 +273,39 @@ def backup_samples(backup_dir: Path | None, now: datetime) -> list[Sample]:
     return [Sample("tohaku_lake_catalog_backup_age_seconds", {}, age)]
 
 
+def _recon_verify_samples(instance) -> list[Sample]:
+    """Per-table drift row counts from the latest recon_incremental_matches_full_refresh check."""
+    from dagster import AssetCheckKey
+
+    storage = instance.event_log_storage
+    key = AssetCheckKey(
+        AssetKey(["core", "recon_internal"]), "recon_incremental_matches_full_refresh"
+    )
+    records = storage.get_asset_check_execution_history(
+        key,
+        limit=1,
+        status={
+            AssetCheckExecutionRecordStatus.SUCCEEDED,
+            AssetCheckExecutionRecordStatus.FAILED,
+        },
+    )
+    if not records:
+        return []
+    evaluation = records[0].event.dagster_event.event_specific_data if records[0].event else None
+    metadata = getattr(evaluation, "metadata", None) or {}
+    diff_entry = metadata.get("diff_rows_by_table")
+    if diff_entry is None or not isinstance(diff_entry.value, dict):
+        return []
+    return [
+        Sample(
+            "tohaku_lake_recon_verify_diff_rows_total",
+            {"table": str(table)},
+            float(count),
+        )
+        for table, count in sorted(diff_entry.value.items())
+    ]
+
+
 def collect(instance, now: datetime, backup_dir: Path | None = None) -> list[Sample]:
     try:
         last_success = _dbt_last_success(instance)
@@ -271,6 +316,7 @@ def collect(instance, now: datetime, backup_dir: Path | None = None) -> list[Sam
             + _check_samples(instance)
             + _retention_samples(instance)
             + _landing_samples(instance)
+            + _recon_verify_samples(instance)
         )
     except Exception:  # noqa: BLE001 - an unreadable instance is itself the metric
         return [Sample("tohaku_lake_exporter_up", {}, 0.0)] + backup_samples(backup_dir, now)

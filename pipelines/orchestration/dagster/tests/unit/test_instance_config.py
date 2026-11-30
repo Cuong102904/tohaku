@@ -31,4 +31,5 @@ def test_landing_run_tag_limit_in_dagster_yaml():
     limits = CONFIG["concurrency"]["runs"]["tag_concurrency_limits"]
     assert {"key": "tohaku/landing", "limit": 1} in limits
     assert {"key": "tohaku/recon-dbt", "limit": 1} in limits
+    assert {"key": "tohaku/recon-verify", "limit": 1} in limits
     assert CONFIG["concurrency"]["pools"]["default_limit"] == 1

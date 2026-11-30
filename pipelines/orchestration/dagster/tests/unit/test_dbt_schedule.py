@@ -71,8 +71,13 @@ def test_checks_job_selects_only_checks():
     from tohaku_lake.definitions import defs
 
     job = defs.resolve_job_def("lake_checks_job")
+    verify_job = defs.resolve_job_def("recon_verify_job")
     check_keys = {key for check in ALL_CHECKS for key in check.check_keys}
-    assert job.asset_layer.asset_graph.asset_check_keys >= check_keys
+    covered = (
+        job.asset_layer.asset_graph.asset_check_keys
+        | verify_job.asset_layer.asset_graph.asset_check_keys
+    )
+    assert covered >= check_keys
     executed = job.asset_layer.executable_asset_keys
     assert not any(key.path[0] in ("events", "core") for key in executed)
 

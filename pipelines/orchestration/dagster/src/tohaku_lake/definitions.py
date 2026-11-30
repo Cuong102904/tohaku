@@ -31,6 +31,11 @@ from .assets_landing import landing_ingest, landing_ingest_job, landing_sensor
 from .checks import ALL_CHECKS
 from .maintenance import maintenance
 from .raw_observe import raw_observe_job, raw_observe_schedule, raw_sources
+from .recon_verify import (
+    recon_incremental_matches_full_refresh,
+    recon_verify_job,
+    recon_verify_schedule,
+)
 from .resources import LakeResource
 
 maintenance_schedule = ScheduleDefinition(
@@ -54,7 +59,13 @@ recon_dbt_daily = ScheduleDefinition(
 # The checks on their own (spec 2026-11-12 section 4.4): a failed dbt run skips the checks it
 # carries, which is exactly when raw_to_events_lag, sink_lag and events_watermark_valid matter.
 # No pool: the checks only read. The checks also stay in lake_dbt_job, so each load reports at once.
-lake_checks_job = define_asset_job("lake_checks_job", selection=AssetSelection.checks(*ALL_CHECKS))
+# recon_incremental_matches_full_refresh runs a full-refresh dbt build on its own weekly schedule
+# (recon_verify_job) rather than every 10 minutes here.
+lake_checks_job = define_asset_job(
+    "lake_checks_job",
+    selection=AssetSelection.checks(*ALL_CHECKS)
+    - AssetSelection.checks(recon_incremental_matches_full_refresh),
+)
 lake_checks_schedule = ScheduleDefinition(
     name="lake_checks_schedule",
     job=lake_checks_job,
@@ -63,7 +74,13 @@ lake_checks_schedule = ScheduleDefinition(
     default_status=SCHEDULE_STATUS,
 )
 
-SCHEDULES = [raw_observe_schedule, maintenance_schedule, lake_checks_schedule, recon_dbt_daily]
+SCHEDULES = [
+    raw_observe_schedule,
+    maintenance_schedule,
+    lake_checks_schedule,
+    recon_dbt_daily,
+    recon_verify_schedule,
+]
 
 # Evaluates AutomationCondition.eager() of the dbt models every 30 seconds; same default status
 # as the schedules. Its runs carry the same tags as lake_dbt_job (concurrency, max runtime, retry).
@@ -76,7 +93,7 @@ lake_automation_sensor = AutomationConditionSensorDefinition(
 
 recon_automation_sensor = AutomationConditionSensorDefinition(
     "recon_automation_sensor",
-    target=AssetSelection.assets(recon_dbt),
+    target=AssetSelection.assets(recon_dbt).without_checks(),
     run_tags=RECON_DBT_RUN_TAGS,
     default_status=DefaultSensorStatus(SCHEDULE_STATUS.value),
 )
@@ -87,6 +104,7 @@ defs = Definitions(
     jobs=[
         lake_dbt_job,
         recon_dbt_job,
+        recon_verify_job,
         landing_ingest_job,
         maintenance,
         lake_checks_job,

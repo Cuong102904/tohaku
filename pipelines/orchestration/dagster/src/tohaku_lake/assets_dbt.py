@@ -186,7 +186,11 @@ def recon_dbt(context: AssetExecutionContext, dbt: DbtCliResource, lake: LakeRes
     yield from dbt.cli(["build", "--vars", json.dumps(variables)], context=context).stream()
 
 
-recon_dbt_job = define_asset_job("recon_dbt_job", selection=[recon_dbt], tags=RECON_DBT_RUN_TAGS)
+recon_dbt_job = define_asset_job(
+    "recon_dbt_job",
+    selection=AssetSelection.assets(recon_dbt).without_checks(),
+    tags=RECON_DBT_RUN_TAGS,
+)
 
 
 def dbt_resource() -> DbtCliResource:

@@ -545,8 +545,13 @@ def test_checks_registered() -> None:
     assert "ibis_file_fresh" in names
 
     lake_checks_job = defs.resolve_job_def("lake_checks_job")
+    recon_verify_job = defs.resolve_job_def("recon_verify_job")
     check_keys = {key for check in ALL_CHECKS for key in check.check_keys}
-    assert lake_checks_job.asset_layer.asset_graph.asset_check_keys >= check_keys
+    covered = (
+        lake_checks_job.asset_layer.asset_graph.asset_check_keys
+        | recon_verify_job.asset_layer.asset_graph.asset_check_keys
+    )
+    assert covered >= check_keys
 
 
 def test_ibis_file_age_uses_given_now_and_latest_calendar() -> None:
