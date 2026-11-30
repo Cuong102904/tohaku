@@ -1,0 +1,13 @@
+"RH","2026-04-03","ibis","STL","002"
+"FH","STL-20260403.01.002.CSV","01","2026-04-03"
+"SH","2026-04-03","01"
+"CH","transaction_id","invoice_id","paypal_reference_id","paypal_reference_id_type","transaction_event_code","transaction_initiation_date","transaction_completion_date","transaction_debit_or_credit","gross_transaction_amount","gross_transaction_currency","fee_debit_or_credit","fee_amount","fee_currency","custom_field","consumer_id","payment_tracking_id","store_id","bank_reference_id","credit_transactional_fee","credit_promotional_fee","credit_term"
+"SB","ibis_tx_010","","","","I0001","2026-03-31T02:00:00Z","2026-03-31T02:00:00Z","CR",120000,"VND","DR",2160,"VND","","","","","","","",""
+"SB","malformed_short","only_three_fields"
+"SB","malformed_amt","","","","I0001","2026-03-31T02:00:00Z","2026-03-31T02:00:00Z","CR","NOT_A_NUMBER","VND","DR","100","VND","","","","","","","",""
+"SB","ibis_payout_20260403_01","","","","I0400","2026-04-03T00:00:00Z","2026-04-03T00:00:00Z","DR",117840,"VND","DR",0,"VND","","","","","","","",""
+"SF",120000,117840,2160
+"SC",4
+"RF",120000,117840,2160
+"RC",4
+"FF",4
