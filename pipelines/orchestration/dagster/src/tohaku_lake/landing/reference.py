@@ -52,6 +52,9 @@ def parse_reference(kind: ReferenceKind, data: bytes) -> list[dict[str, str]]:
             f"expected header {expected_header} for {kind}, got {tuple(header) if header else ()}",
         )
 
+    if text.count('"') % 2 != 0:
+        raise RejectedFile("bad_structure", f"unclosed quote in {kind}")
+
     rows: list[dict[str, str]] = []
     try:
         for row_num, row in enumerate(reader, start=2):

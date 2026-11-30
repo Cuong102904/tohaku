@@ -8,7 +8,9 @@
 
   {%- set ns = namespace(
       run_input_node=none,
-      has_downstream_success=false,
+      has_internal_success=false,
+      has_file_line_success=false,
+      has_status_history_success=false,
       has_failure=false
   ) -%}
 
@@ -17,16 +19,20 @@
     {%- if status_str not in ('success', 'pass', 'warn') -%}
       {%- set ns.has_failure = true -%}
     {%- endif -%}
-    {%- if res.node is defined and res.node.resource_type == 'model' -%}
-      {%- if res.node.name == 'recon_run_input' and status_str == 'success' -%}
+    {%- if res.node is defined and res.node.resource_type == 'model' and status_str == 'success' -%}
+      {%- if res.node.name == 'recon_run_input' -%}
         {%- set ns.run_input_node = res.node -%}
-      {%- elif res.node.name in ('recon_internal', 'recon_file_line', 'recon_status_history') and status_str == 'success' -%}
-        {%- set ns.has_downstream_success = true -%}
+      {%- elif res.node.name == 'recon_internal' -%}
+        {%- set ns.has_internal_success = true -%}
+      {%- elif res.node.name == 'recon_file_line' -%}
+        {%- set ns.has_file_line_success = true -%}
+      {%- elif res.node.name == 'recon_status_history' -%}
+        {%- set ns.has_status_history_success = true -%}
       {%- endif -%}
     {%- endif -%}
   {%- endfor -%}
 
-  {%- if ns.has_failure or ns.run_input_node is none or not ns.has_downstream_success -%}
+  {%- if ns.has_failure or ns.run_input_node is none or not (ns.has_internal_success and ns.has_file_line_success and ns.has_status_history_success) -%}
     {{- return('') -}}
   {%- endif -%}
 

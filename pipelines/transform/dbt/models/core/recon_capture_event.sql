@@ -94,6 +94,7 @@ affected_capture_keys AS (
   WHERE existing.due_date >= DATE '{{ min_cal_date }}'
   {% endif %}
 ),
+{% endif %}
 
 target_captures AS (
   SELECT
@@ -120,50 +121,15 @@ target_captures AS (
       CAST(a.modified_at + INTERVAL '7' hour AS date) AS event_date_vn,
       a.source_lsn,
       row_number() OVER (
-        PARTITION BY a.attempt_id, a.merchant_id
+        PARTITION BY a.connector, a.connector_transaction_id
         ORDER BY a.source_lsn ASC
       ) AS charged_rank
     FROM {{ ref('stg_payment_attempt') }} a
+    {% if is_incremental() and ctx.get('ready') and as_of_prev is not none %}
     INNER JOIN affected_capture_keys ak
       ON a.connector = ak.connector
      AND a.connector_transaction_id = ak.connector_transaction_id
-    WHERE a.connector = 'ibis'
-      AND a.status = 'charged'
-      AND COALESCE(a.is_deleted, false) = false
-      {{ lsn_max_filter }}
-  )
-  WHERE charged_rank = 1
-),
-{% else %}
-target_captures AS (
-  SELECT
-    attempt_id,
-    merchant_id,
-    connector,
-    connector_transaction_id,
-    card_network,
-    currency,
-    gross_minor,
-    event_ts_utc,
-    event_date_vn,
-    source_lsn
-  FROM (
-    SELECT
-      a.attempt_id,
-      a.merchant_id,
-      a.connector,
-      a.connector_transaction_id,
-      a.card_network,
-      a.currency,
-      a.amount AS gross_minor,
-      a.modified_at AS event_ts_utc,
-      CAST(a.modified_at + INTERVAL '7' hour AS date) AS event_date_vn,
-      a.source_lsn,
-      row_number() OVER (
-        PARTITION BY a.attempt_id, a.merchant_id
-        ORDER BY a.source_lsn ASC
-      ) AS charged_rank
-    FROM {{ ref('stg_payment_attempt') }} a
+    {% endif %}
     WHERE a.connector = 'ibis'
       AND a.status = 'charged'
       AND a.connector_transaction_id IS NOT NULL
@@ -174,7 +140,6 @@ target_captures AS (
   )
   WHERE charged_rank = 1
 ),
-{% endif %}
 
 business_days AS (
   SELECT

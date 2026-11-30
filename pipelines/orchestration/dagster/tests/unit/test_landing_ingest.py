@@ -6,7 +6,6 @@ import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-import pyarrow as pa
 import pytest
 from pyiceberg.catalog.sql import SqlCatalog
 
@@ -574,7 +573,6 @@ def test_pending_files_reuses_known_hashes_without_reading_disk(
     hashes_by_path = dict(after_change)
     assert hashes_by_path[p1] != first[0][1]
     assert hashes_by_path[p2] == first[1][1]
-    assert isinstance(pa.table({"x": [1]}), pa.Table)
 
 
 def test_reference_files_loaded_and_catalog_error_not_swallowed(

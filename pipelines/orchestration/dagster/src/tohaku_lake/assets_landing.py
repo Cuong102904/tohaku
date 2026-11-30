@@ -48,7 +48,10 @@ def _scan_disk(root: Path) -> dict[str, tuple[int, int, str, datetime]]:
     """Stat candidate files on disk once: ``relative_path -> (mtime_ns, size, name, delivered_at)``."""
     found: dict[str, tuple[int, int, str, datetime]] = {}
     for path in ingest._iter_landing_candidates(root):
-        st = path.stat()
+        try:
+            st = path.stat()
+        except OSError:
+            continue
         rel_path = path.relative_to(root).as_posix()
         found[rel_path] = (
             st.st_mtime_ns,
@@ -188,14 +191,13 @@ def landing_sensor(context: SensorEvaluationContext, lake: LakeResource):
         (rel_path, mtime_ns, size_bytes): file_hash
         for rel_path, (mtime_ns, size_bytes, file_hash) in cursor_map.items()
     }
-    pending = pending_files(root, normalized_seen, known_hashes=known_hashes)
-    pending_rels = {path.relative_to(root).as_posix() for path, _ in pending}
 
     # Update cursor ONLY for files on disk already confirmed present in raw.landing_file.
     new_cursor: dict[str, tuple[int, int, str]] = {}
-    for rel_path, (mtime_ns, size_bytes, file_name, delivered_at) in disk_files.items():
-        if rel_path in pending_rels:
-            continue
+    pending_triples: list[list[str]] = []
+    for rel_path, (mtime_ns, size_bytes, file_name, delivered_at) in sorted(
+        disk_files.items(), key=lambda item: (item[1][0], item[0])
+    ):
         key = (rel_path, mtime_ns, size_bytes)
         if key in known_hashes:
             file_hash = known_hashes[key]
@@ -203,23 +205,19 @@ def landing_sensor(context: SensorEvaluationContext, lake: LakeResource):
             try:
                 file_hash = ingest._hash_file(root / rel_path)
             except OSError:
-                continue
+                file_hash = ""
         if (file_hash, file_name, delivered_at) in normalized_seen:
-            new_cursor[rel_path] = (mtime_ns, size_bytes, file_hash)
+            if file_hash:
+                new_cursor[rel_path] = (mtime_ns, size_bytes, file_hash)
+            continue
+        pending_triples.append([file_hash, file_name, delivered_at.isoformat()])
 
     if new_cursor != cursor_map:
         context.update_cursor(_dump_cursor(new_cursor))
 
-    if not pending:
+    if not pending_triples:
         return SkipReason("no pending landing files")
 
-    triples = sorted(
-        [
-            file_hash,
-            disk_files[path.relative_to(root).as_posix()][2],
-            disk_files[path.relative_to(root).as_posix()][3].isoformat(),
-        ]
-        for path, file_hash in pending
-    )
+    triples = sorted(pending_triples)
     run_key = hashlib.sha256(json.dumps(triples).encode("utf-8")).hexdigest()
     return RunRequest(run_key=run_key, tags=LANDING_RUN_TAGS)

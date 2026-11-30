@@ -300,16 +300,15 @@ def test_recon_verify_job_passes_when_matching_and_fails_on_drift(
     verify_env: tuple[LakeFixture, Path],
 ) -> None:
     lake_fixture, landing_root = verify_env
-    lake_resource = LakeResource.from_settings(SETTINGS, schema_prefix=lake_fixture.prefix)
     lake_resource = LakeResource(
-        trino_url=lake_resource.trino_url,
-        kafka_bootstrap=lake_resource.kafka_bootstrap,
-        topic_prefix=lake_resource.topic_prefix,
-        sink_connector=lake_resource.sink_connector,
+        trino_url=SETTINGS.trino_url,
+        kafka_bootstrap=SETTINGS.kafka_bootstrap,
+        topic_prefix=SETTINGS.topic_prefix,
+        sink_connector=SETTINGS.sink_connector,
         schema_prefix=lake_fixture.prefix,
         landing_dir=str(landing_root),
-        lakekeeper_url=lake_resource.lakekeeper_url,
-        warehouse=lake_resource.warehouse,
+        lakekeeper_url=SETTINGS.lakekeeper_url,
+        warehouse=SETTINGS.warehouse,
     )
     verify_ns = f"{lake_fixture.prefix}core_verify"
     verify_job = defs.resolve_job_def("recon_verify_job")

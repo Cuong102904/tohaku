@@ -60,7 +60,7 @@ jobs:
         run: |
           command -v psql >/dev/null || (sudo apt-get update && sudo apt-get install -y postgresql-client)
           simulator/scripts/fetch_hyperswitch_migrations.sh
-          for dir in $(ls -d simulator/.data/vendor/hyperswitch/migrations/*/ | sort); do
+          for dir in $(ls -d .data/vendor/hyperswitch/migrations/*/ | sort); do
             if [ -f "${dir}metadata.toml" ]; then
               psql -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 55432 -U tohaku -d sim_test -f "${dir}up.sql" > /dev/null
             else
