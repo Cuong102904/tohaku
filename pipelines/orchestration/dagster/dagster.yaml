@@ -39,14 +39,18 @@ run_coordinator:
 
 concurrency:
   runs:
-    # One run of lake_dbt_job at a time (tag set on the job, tohaku_lake.assets_dbt): two
-    # overlapping loads would read the same snapshot range of raw and append it twice.
+    # One run of lake_dbt_job, landing_ingest_job, and recon_dbt_job at a time (tags set on
+    # the jobs/sensors): prevents overlapping snapshot appends or Iceberg MERGE conflicts.
     tag_concurrency_limits:
       - key: "tohaku/dbt-lake"
         limit: 1
+      - key: "tohaku/landing"
+        limit: 1
+      - key: "tohaku/recon-dbt"
+        limit: 1
   pools:
-    # Pool dbt_lake (on the dbt assets) also covers launches from the UI, which do not carry the
-    # job tag. No other op uses a pool.
+    # Pools (dbt_lake, dbt_recon, landing_ingest) also cover launches from the UI, which do not
+    # carry the job tag.
     default_limit: 1
 
 telemetry:

@@ -23,8 +23,14 @@ from dagster._core.storage.asset_check_execution_record import AssetCheckExecuti
 from .sources import SOURCE_TABLES
 
 DBT_JOB_LABEL = "lake_dbt"  # dbt runs are started by automation: tracked by materialization
-JOBS = ("maintenance", "lake_checks_job", "raw_observe_job")
-CHECK_NAMES = (
+JOBS = (
+    "maintenance",
+    "lake_checks_job",
+    "raw_observe_job",
+    "landing_ingest_job",
+    "recon_dbt_job",
+)
+CDC_CHECK_NAMES = (
     "delete_has_payload",
     "raw_to_events_lag",
     "events_watermark_valid",
@@ -33,6 +39,11 @@ CHECK_NAMES = (
     "sink_lag",
     "raw_schema_matches_type_map",
 )
+LANDING_CHECK_SPECS: tuple[tuple[str, str], ...] = (
+    ("landing_no_rejected_24h", "landing_file"),
+    ("ibis_file_fresh", "ibis_stl_line"),
+)
+CHECK_NAMES = CDC_CHECK_NAMES + tuple(name for name, _ in LANDING_CHECK_SPECS)
 CHECK_LAYERS = ("raw", "events", "core")
 OBSERVATION_SCAN = 1000  # newest raw observations read to find the last data-version change
 DATA_VERSION_TAG = "dagster/data_version"
@@ -141,34 +152,74 @@ def _check_samples(instance) -> list[Sample]:
 
     samples = []
     storage = instance.event_log_storage
-    for name in CHECK_NAMES:
-        for layer in CHECK_LAYERS:
-            for table in SOURCE_TABLES:
-                asset = f"stg_{table}" if layer == "core" else table
-                key = AssetCheckKey(AssetKey([layer, asset]), name)
-                records = storage.get_asset_check_execution_history(
-                    key,
-                    limit=1,
-                    status={
-                        AssetCheckExecutionRecordStatus.SUCCEEDED,
-                        AssetCheckExecutionRecordStatus.FAILED,
-                    },
+    keys: list[tuple[str, str, AssetCheckKey]] = [
+        (
+            name,
+            table,
+            AssetCheckKey(AssetKey([layer, f"stg_{table}" if layer == "core" else table]), name),
+        )
+        for name in CDC_CHECK_NAMES
+        for layer in CHECK_LAYERS
+        for table in SOURCE_TABLES
+    ]
+    keys.extend(
+        (name, table, AssetCheckKey(AssetKey(["raw", table]), name))
+        for name, table in LANDING_CHECK_SPECS
+    )
+    for name, table, key in keys:
+        records = storage.get_asset_check_execution_history(
+            key,
+            limit=1,
+            status={
+                AssetCheckExecutionRecordStatus.SUCCEEDED,
+                AssetCheckExecutionRecordStatus.FAILED,
+            },
+        )
+        if not records:
+            continue
+        record = records[0]
+        evaluation = record.event.dagster_event.event_specific_data if record.event else None
+        severity = getattr(getattr(evaluation, "severity", None), "value", "ERROR")
+        failed = record.status == AssetCheckExecutionRecordStatus.FAILED
+        samples.append(
+            Sample(
+                "tohaku_lake_check_failed",
+                {"check": name, "table": table, "severity": severity},
+                float(failed),
+            )
+        )
+    return samples
+
+
+def _landing_samples(instance) -> list[Sample]:
+    """Rejected counts and newest loaded delivery timestamps per connector from landing_ingest."""
+    records = instance.fetch_materializations(AssetKey(["raw", "landing_file"]), limit=1).records
+    if not records:
+        return []
+    materialization = records[0].event_log_entry.asset_materialization
+    if materialization is None:
+        return []
+    samples: list[Sample] = []
+    rejected = materialization.metadata.get("rejected_files_by_connector")
+    if rejected is not None and isinstance(rejected.value, dict):
+        for connector, count in sorted(rejected.value.items()):
+            samples.append(
+                Sample(
+                    "tohaku_lake_landing_rejected_files_total",
+                    {"connector": str(connector)},
+                    float(count),
                 )
-                if not records:
-                    continue
-                record = records[0]
-                evaluation = (
-                    record.event.dagster_event.event_specific_data if record.event else None
+            )
+    newest = materialization.metadata.get("newest_loaded_timestamp_by_connector")
+    if newest is not None and isinstance(newest.value, dict):
+        for connector, ts in sorted(newest.value.items()):
+            samples.append(
+                Sample(
+                    "tohaku_lake_landing_newest_file_timestamp_seconds",
+                    {"connector": str(connector)},
+                    float(ts),
                 )
-                severity = getattr(getattr(evaluation, "severity", None), "value", "ERROR")
-                failed = record.status == AssetCheckExecutionRecordStatus.FAILED
-                samples.append(
-                    Sample(
-                        "tohaku_lake_check_failed",
-                        {"check": name, "table": table, "severity": severity},
-                        float(failed),
-                    )
-                )
+            )
     return samples
 
 
@@ -219,6 +270,7 @@ def collect(instance, now: datetime, backup_dir: Path | None = None) -> list[Sam
             + _pending_samples(instance, last_success)
             + _check_samples(instance)
             + _retention_samples(instance)
+            + _landing_samples(instance)
         )
     except Exception:  # noqa: BLE001 - an unreadable instance is itself the metric
         return [Sample("tohaku_lake_exporter_up", {}, 0.0)] + backup_samples(backup_dir, now)

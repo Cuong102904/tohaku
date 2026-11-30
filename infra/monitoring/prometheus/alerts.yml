@@ -250,3 +250,17 @@ groups:
         annotations:
           summary: 'Chưa có bản backup catalog Lakekeeper nào trong 26 giờ'
           runbook: 'Chạy infra/services/lakekeeper/scripts/backup.sh; xem infra/services/lakekeeper/README.md mục Backup và khôi phục'
+
+      - alert: LakeLandingFileRejected
+        expr: increase(tohaku_lake_landing_rejected_files_total[24h]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: 'Connector {{ $labels.connector }} có file landing bị từ chối trong 24 giờ qua'
+          runbook: 'Xem bảng raw.landing_file (cột reject_reason) và check landing_no_rejected_24h trong Dagster; yêu cầu bên gửi gửi lại file hợp lệ'
+
+      - alert: LakeLandingStale
+        expr: time() - tohaku_lake_landing_newest_file_timestamp_seconds{connector="ibis"} > 432000
+        labels: {severity: critical}
+        annotations:
+          summary: 'Chưa nhận thêm file settlement Ibis hợp lệ quá 5 ngày (có thể trễ > 2 ngày làm việc)'
+          runbook: 'Kiểm tra thư mục landing/ibis, sensor landing_sensor và check ibis_file_fresh trong Dagster; ở local alert này luôn đỏ vì dữ liệu giả lập dừng ở quá khứ'

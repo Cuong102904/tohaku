@@ -588,3 +588,44 @@ tests:
               summary: 'Chưa có bản backup catalog Lakekeeper nào trong 26 giờ'
               runbook: 'Chạy infra/services/lakekeeper/scripts/backup.sh; xem infra/services/lakekeeper/README.md mục Backup và khôi phục'
 
+  # Landing: rejected file increase fires for 24h then clears when no new rejections occur.
+  # 4-minute samples stay under the 5-minute lookback.
+  - interval: 4m
+    input_series:
+      - series: 'tohaku_lake_landing_rejected_files_total{connector="ibis"}'
+        values: '0x15 1x400'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: LakeLandingFileRejected
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: LakeLandingFileRejected
+        exp_alerts:
+          - exp_labels: {connector: ibis, severity: warning}
+            exp_annotations:
+              summary: 'Connector ibis có file landing bị từ chối trong 24 giờ qua'
+              runbook: 'Xem bảng raw.landing_file (cột reject_reason) và check landing_no_rejected_24h trong Dagster; yêu cầu bên gửi gửi lại file hợp lệ'
+      - eval_time: 26h
+        alertname: LakeLandingFileRejected
+        exp_alerts: []
+
+  # Landing: ibis file older than 5 days (432000s) fires LakeLandingStale; reference is ignored.
+  # Use negative relative timestamp (-431000) so threshold (432000s) crosses at t=1000s (between 15m and 20m).
+  - interval: 1m
+    input_series:
+      - series: 'tohaku_lake_landing_newest_file_timestamp_seconds{connector="ibis"}'
+        values: '-431000x40'
+      - series: 'tohaku_lake_landing_newest_file_timestamp_seconds{connector="reference"}'
+        values: '-431000x40'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LakeLandingStale
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: LakeLandingStale
+        exp_alerts:
+          - exp_labels: {connector: ibis, severity: critical}
+            exp_annotations:
+              summary: 'Chưa nhận thêm file settlement Ibis hợp lệ quá 5 ngày (có thể trễ > 2 ngày làm việc)'
+              runbook: 'Kiểm tra thư mục landing/ibis, sensor landing_sensor và check ibis_file_fresh trong Dagster; ở local alert này luôn đỏ vì dữ liệu giả lập dừng ở quá khứ'
+

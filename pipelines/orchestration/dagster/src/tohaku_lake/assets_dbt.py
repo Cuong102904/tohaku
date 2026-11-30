@@ -11,12 +11,15 @@ runs launched by hand. A rebuild is ``dbt run --full-refresh`` (``raw`` keeps ev
 import json
 import os
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from dagster import (
     AssetExecutionContext,
     AssetKey,
+    AssetSelection,
     AutomationCondition,
     DefaultScheduleStatus,
     define_asset_job,
@@ -109,6 +112,7 @@ DBT_POOL = "dbt_lake"
     manifest=_ensure_manifest(dbt_project),
     project=dbt_project,
     select="events core",
+    exclude="tag:recon",
     name="lake_dbt",
     dagster_dbt_translator=TRANSLATOR,
     # Op-level guard for any run of these assets (UI launches carry no job tag): the pool's
@@ -120,6 +124,69 @@ def lake_dbt(context: AssetExecutionContext, dbt: DbtCliResource, lake: LakeReso
     context.log.info(f"dbt vars: {variables}")
     assert_contract(lake, DBT_PROJECT_DIR)  # raises SchemaContractError before dbt touches events
     yield from dbt.cli(["build", "--vars", json.dumps(variables)], context=context).stream()
+
+
+VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
+
+
+def vn_today_iso(now: datetime | None = None) -> str:
+    """Return today's date in Asia/Ho_Chi_Minh (UTC+7) as YYYY-MM-DD."""
+    current = now if now is not None else datetime.now(UTC)
+    if current.tzinfo is None or current.utcoffset() is None:
+        raise ValueError("now must be timezone-aware UTC")
+    return current.astimezone(VN_TZ).date().isoformat()
+
+
+def recon_dbt_vars(
+    schema_prefix: str, as_of: str | None = None, now: datetime | None = None
+) -> dict[str, str]:
+    """dbt ``--vars`` for recon models: namespace prefix and VN reporting date ``as_of``."""
+    return {"schema_prefix": schema_prefix, "as_of": as_of or vn_today_iso(now)}
+
+
+class ReconTranslator(LakeTranslator):
+    """Keys ``core/<model>`` and ``raw/<table>``; triggers eagerly on landing updates, ignoring
+    CDC updates on ``core/stg_payment_attempt`` (decision 010)."""
+
+    def get_group_name(self, dbt_resource_props: dict[str, Any]) -> str:
+        return "recon"
+
+    def get_automation_condition(
+        self, dbt_resource_props: dict[str, Any]
+    ) -> AutomationCondition | None:
+        if dbt_resource_props["resource_type"] == "source":
+            return None
+        return AutomationCondition.eager().ignore(
+            AssetSelection.assets(AssetKey(["core", "stg_payment_attempt"]))
+        )
+
+
+RECON_TRANSLATOR = ReconTranslator(settings=DagsterDbtTranslatorSettings(enable_asset_checks=False))
+RECON_DBT_POOL = "dbt_recon"
+RECON_DBT_CONCURRENCY_TAG = "tohaku/recon-dbt"
+RECON_DBT_RUN_TAGS = {
+    RECON_DBT_CONCURRENCY_TAG: "1",
+    "dagster/max_runtime": "1800",
+    "dagster/max_retries": "3",
+    "dagster/retry_strategy": "FROM_FAILURE",
+}
+
+
+@dbt_assets(
+    manifest=_ensure_manifest(dbt_project),
+    project=dbt_project,
+    select="tag:recon",
+    name="recon_dbt",
+    dagster_dbt_translator=RECON_TRANSLATOR,
+    pool=RECON_DBT_POOL,
+)
+def recon_dbt(context: AssetExecutionContext, dbt: DbtCliResource, lake: LakeResource) -> Iterator:
+    variables = recon_dbt_vars(lake.schema_prefix)
+    context.log.info(f"recon dbt vars: {variables}")
+    yield from dbt.cli(["build", "--vars", json.dumps(variables)], context=context).stream()
+
+
+recon_dbt_job = define_asset_job("recon_dbt_job", selection=[recon_dbt], tags=RECON_DBT_RUN_TAGS)
 
 
 def dbt_resource() -> DbtCliResource:

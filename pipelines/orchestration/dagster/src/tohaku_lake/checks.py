@@ -4,8 +4,10 @@ rule, each evaluated for both source tables.
 A table that does not exist yet passes with a note: there is nothing wrong in it.
 """
 
-from collections.abc import Iterator
-from datetime import timedelta
+from collections.abc import Iterable, Iterator, Mapping
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
+from zoneinfo import ZoneInfo
 
 from dagster import (
     AssetCheckExecutionContext,
@@ -13,12 +15,17 @@ from dagster import (
     AssetCheckSeverity,
     AssetCheckSpec,
     AssetKey,
+    asset_check,
     multi_asset_check,
 )
 
 from . import kafka_admin, schema_contract, trino
+from .landing.store import require_aware_utc
 from .resources import LakeResource
 from .sources import DEFAULT_DBT_PROJECT_DIR, SOURCE_TABLES, qualified
+
+VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
+IBIS_FILE_MAX_AGE_BUSINESS_DAYS = 2
 
 RAW_TO_EVENTS_MAX_LAG = timedelta(minutes=20)
 SINK_LAG_THRESHOLD = 1000  # messages
@@ -419,6 +426,128 @@ def raw_schema_matches_type_map(
         )
 
 
+def landing_rejected_24h_sql(prefix: str = "", cutoff: datetime | None = None) -> str:
+    """Count rejected landing files ingested at or after ``cutoff`` (default: 24h ago)."""
+    table = qualified("raw", "landing_file", prefix)
+    if cutoff is None:
+        predicate = "ingested_at >= current_timestamp - INTERVAL '24' HOUR"
+    else:
+        utc_cutoff = require_aware_utc(cutoff, "cutoff").strftime("%Y-%m-%d %H:%M:%S.%f")
+        predicate = f"ingested_at >= TIMESTAMP '{utc_cutoff} UTC'"
+    return f"SELECT count(*) FROM {table} WHERE status = 'rejected' AND {predicate}"
+
+
+def newest_ibis_file_sql(prefix: str = "") -> str:
+    """``delivered_at`` of the newest loaded Ibis settlement file."""
+    table = qualified("raw", "landing_file", prefix)
+    return (
+        f"SELECT max(delivered_at) FROM {table} "
+        "WHERE connector = 'ibis' AND kind = 'settlement' AND status = 'loaded'"
+    )
+
+
+def latest_calendar_snapshot_sql(prefix: str = "") -> str:
+    """Rows of the business calendar snapshot with the newest ``delivered_at``."""
+    table = qualified("raw", "ref_business_calendar", prefix)
+    return (
+        f"SELECT date, is_business_day FROM {table} "
+        f"WHERE file_hash = (SELECT file_hash FROM {table} "
+        "ORDER BY delivered_at DESC, ingested_at DESC LIMIT 1)"
+    )
+
+
+def _parse_calendar(calendar_rows: Iterable[Mapping[str, Any]]) -> dict[date, bool]:
+    calendar: dict[date, bool] = {}
+    for row in calendar_rows:
+        raw_date = row["date"]
+        day = (
+            raw_date
+            if isinstance(raw_date, date) and not isinstance(raw_date, datetime)
+            else date.fromisoformat(str(raw_date))
+        )
+        raw_biz = row["is_business_day"]
+        is_biz = raw_biz if isinstance(raw_biz, bool) else str(raw_biz).strip().lower() == "true"
+        calendar[day] = is_biz
+    return calendar
+
+
+def ibis_file_age_business_days(
+    now: datetime, newest_file: datetime, calendar_rows: Iterable[Mapping[str, Any]]
+) -> int:
+    """Business days in VN timezone (UTC+7) strictly after ``newest_file`` up to ``now``."""
+    now_vn = require_aware_utc(now, "now").astimezone(VN_TZ).date()
+    newest_vn = require_aware_utc(newest_file, "newest_file").astimezone(VN_TZ).date()
+    if now_vn <= newest_vn:
+        return 0
+    calendar = _parse_calendar(calendar_rows)
+    business_days = 0
+    cursor = newest_vn + timedelta(days=1)
+    while cursor <= now_vn:
+        is_biz = calendar[cursor] if cursor in calendar else (cursor.weekday() < 5)
+        if is_biz:
+            business_days += 1
+        cursor += timedelta(days=1)
+    return business_days
+
+
+@asset_check(
+    asset=AssetKey(["raw", "landing_file"]),
+    description="no landing file was rejected in the last 24 hours (warning only)",
+)
+def landing_no_rejected_24h(
+    context: AssetCheckExecutionContext, lake: LakeResource
+) -> AssetCheckResult:
+    if "landing_file" not in _existing(lake, "raw"):
+        return AssetCheckResult(
+            passed=True,
+            severity=AssetCheckSeverity.WARN,
+            metadata={"note": "raw.landing_file does not exist yet"},
+        )
+    cutoff = datetime.now(UTC) - timedelta(hours=24)
+    rejected = int(
+        trino.query(landing_rejected_24h_sql(lake.schema_prefix, cutoff), lake.trino_url)[0][0]
+    )
+    return AssetCheckResult(
+        passed=rejected == 0,
+        severity=AssetCheckSeverity.WARN,
+        metadata={"rejected_last_24h": rejected},
+    )
+
+
+@asset_check(
+    asset=AssetKey(["raw", "ibis_stl_line"]),
+    description="newest loaded Ibis settlement file is at most 2 business days old",
+)
+def ibis_file_fresh(context: AssetCheckExecutionContext, lake: LakeResource) -> AssetCheckResult:
+    raw_tables = _existing(lake, "raw")
+    if not {"landing_file", "ibis_stl_line", "ref_business_calendar"} <= raw_tables:
+        return AssetCheckResult(
+            passed=True,
+            metadata={"note": "landing raw tables do not exist yet"},
+        )
+    newest_rows = trino.query(newest_ibis_file_sql(lake.schema_prefix), lake.trino_url)
+    newest = newest_rows[0][0] if newest_rows else None
+    if newest is None:
+        return AssetCheckResult(
+            passed=True,
+            metadata={"note": "no loaded ibis settlement file yet"},
+        )
+    cal_rows = [
+        {"date": d, "is_business_day": b}
+        for d, b in trino.query(latest_calendar_snapshot_sql(lake.schema_prefix), lake.trino_url)
+    ]
+    age = ibis_file_age_business_days(datetime.now(UTC), newest, cal_rows)
+    return AssetCheckResult(
+        passed=age <= IBIS_FILE_MAX_AGE_BUSINESS_DAYS,
+        severity=AssetCheckSeverity.ERROR,
+        metadata={
+            "age_business_days": age,
+            "max_age_business_days": IBIS_FILE_MAX_AGE_BUSINESS_DAYS,
+            "newest_delivered_at": str(newest),
+        },
+    )
+
+
 ALL_CHECKS = [
     delete_has_payload,
     raw_to_events_lag,
@@ -427,4 +556,6 @@ ALL_CHECKS = [
     duplicate_rate,
     sink_lag,
     raw_schema_matches_type_map,
+    landing_no_rejected_24h,
+    ibis_file_fresh,
 ]
