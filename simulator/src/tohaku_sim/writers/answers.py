@@ -4,7 +4,8 @@ from __future__ import annotations
 import csv
 import gzip
 import json
-from datetime import date
+from collections.abc import Sequence
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 from tohaku_sim import __version__
@@ -15,7 +16,10 @@ from tohaku_sim.clock import VN_TZ
 from tohaku_sim.config import SimConfig
 from tohaku_sim.engine import RunStats
 from tohaku_sim.ledger.events import Event
+from tohaku_sim.settle.faults import Break, FileEvent, FileSpec
+from tohaku_sim.settle.plan import Planned, vn_date
 from tohaku_sim.world.cards import CardWorld
+from tohaku_sim.writers.ibis_stl import stl_file_name
 
 
 def write_answers(
@@ -124,3 +128,116 @@ def count_events(answers_dir: Path, day_from: date, day_to_exclusive: date) -> d
             if day_from <= date.fromisoformat(row["day"]) < day_to_exclusive:
                 ops[_OP_CODE[row["op"]]] += int(row["count"])
     return dict(sorted(out.items()))
+
+
+def _format_utc_iso(dt: datetime) -> str:
+    if dt.tzinfo is None:
+        raise ValueError("delivered_at must be timezone-aware")
+    return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _active_file_specs(specs: Sequence[FileSpec]) -> list[FileSpec]:
+    """Select the current loaded FileSpec per (settlement_date, part), following §4.2."""
+    for spec in specs:
+        if spec.delivered_at.tzinfo is None:
+            raise ValueError("delivered_at must be timezone-aware")
+
+    latest: dict[tuple[date, int], FileSpec] = {}
+    for spec in specs:
+        if spec.kind in ("truncated", "resend"):
+            continue
+        key = (spec.settlement_date, spec.part)
+        if key not in latest or spec.delivered_at > latest[key].delivered_at:
+            latest[key] = spec
+
+    part1_delivered = {
+        d: s.delivered_at for (d, part), s in latest.items() if part == 1
+    }
+    active = [
+        s
+        for (d, part), s in latest.items()
+        if part == 1 or d not in part1_delivered or s.delivered_at >= part1_delivered[d]
+    ]
+    active.sort(key=lambda s: (s.delivered_at, stl_file_name(s.settlement_date, s.part)))
+    return active
+
+
+def write_settle_answers(
+    answers_dir: Path,
+    breaks: Sequence[Break],
+    file_events: Sequence[FileEvent],
+    specs: Sequence[FileSpec],
+    planned: Sequence[Planned],
+) -> None:
+    """Write Ibis settlement ground-truth answers (`recon_breaks.csv`, `file_events.csv`, `settlement_expected.csv.gz`)."""
+    answers_dir.mkdir(parents=True, exist_ok=True)
+
+    with open(answers_dir / "recon_breaks.csv", "w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(
+            [
+                "connector",
+                "break_type",
+                "connector_transaction_id",
+                "file_name",
+                "settlement_date",
+                "expected_gross_minor",
+                "file_gross_minor",
+                "expected_fee_minor",
+                "file_fee_minor",
+            ]
+        )
+        for b in breaks:
+            writer.writerow(
+                [
+                    "ibis",
+                    b.break_type,
+                    b.connector_transaction_id,
+                    b.file_name or "",
+                    b.settlement_date.isoformat() if b.settlement_date is not None else "",
+                    "" if b.expected_gross_minor is None else str(b.expected_gross_minor),
+                    "" if b.file_gross_minor is None else str(b.file_gross_minor),
+                    "" if b.expected_fee_minor is None else str(b.expected_fee_minor),
+                    "" if b.file_fee_minor is None else str(b.file_fee_minor),
+                ]
+            )
+
+    with open(answers_dir / "file_events.csv", "w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(["file_name", "kind", "expected_outcome", "quarantined_rows"])
+        for fe in file_events:
+            writer.writerow([fe.file_name, fe.kind, fe.expected_outcome, str(fe.quarantined_rows)])
+
+    active_specs = _active_file_specs(specs)
+    settled_location: dict[str, tuple[str, str]] = {}
+    for spec in active_specs:
+        fname = stl_file_name(spec.settlement_date, spec.part)
+        delivered_str = _format_utc_iso(spec.delivered_at)
+        for line in spec.lines:
+            if line.raw_override is not None or line.event != "payment":
+                continue
+            settled_location.setdefault(line.transaction_id, (fname, delivered_str))
+
+    with gzip.open(answers_dir / "settlement_expected.csv.gz", "wt", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(
+            [
+                "connector_transaction_id",
+                "vn_event_date",
+                "due_date",
+                "file_name",
+                "delivered_at_utc",
+            ]
+        )
+        for p in planned:
+            tid = p.capture.connector_transaction_id
+            fname, delivered_str = settled_location.get(tid, ("", ""))
+            writer.writerow(
+                [
+                    tid,
+                    vn_date(p.capture.captured_at_utc).isoformat(),
+                    p.due_date.isoformat(),
+                    fname,
+                    delivered_str,
+                ]
+            )
