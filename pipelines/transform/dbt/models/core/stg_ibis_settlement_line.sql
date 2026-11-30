@@ -90,14 +90,14 @@ valid_lines AS (
   FROM deduped_raw_lines
   WHERE field_count = 21
     AND cardinality(fields) = 21
-    AND fields[5] IN ('I0001', 'I0400')
-    AND fields[8] IN ('CR', 'DR')
-    AND fields[10] IS NOT NULL
-    AND fields[10] <> ''
-    AND regexp_like(fields[9], '^[0-9]+$')
-    AND regexp_like(fields[12], '^[0-9]+$')
-    AND TRY_CAST(fields[9] AS bigint) IS NOT NULL
-    AND TRY_CAST(fields[12] AS bigint) IS NOT NULL
+    AND element_at(fields, 5) IN ('I0001', 'I0400')
+    AND element_at(fields, 8) IN ('CR', 'DR')
+    AND element_at(fields, 10) IS NOT NULL
+    AND element_at(fields, 10) <> ''
+    AND regexp_like(element_at(fields, 9), '^[0-9]+$')
+    AND regexp_like(element_at(fields, 12), '^[0-9]+$')
+    AND TRY_CAST(element_at(fields, 9) AS bigint) IS NOT NULL
+    AND TRY_CAST(element_at(fields, 12) AS bigint) IS NOT NULL
 ),
 
 part_after_part_one AS (
@@ -125,7 +125,7 @@ payout_parts AS (
   FROM part_after_part_one f
   INNER JOIN valid_lines l
     ON l.file_hash = f.file_hash
-  WHERE l.fields[5] = 'I0400'
+  WHERE element_at(l.fields, 5) = 'I0400'
   GROUP BY f.connector, f.batch_id
 ),
 
@@ -151,17 +151,17 @@ parsed AS (
     CAST(date_parse(f.batch_id, '%Y%m%d') AS date) AS settlement_date,
     f.batch_id,
     f.part,
-    CASE l.fields[5]
+    CASE element_at(l.fields, 5)
       WHEN 'I0001' THEN 'settled'
       WHEN 'I0400' THEN 'payout'
     END AS event_type,
-    NULLIF(l.fields[1], '') AS external_ref,
-    CASE l.fields[8]
-      WHEN 'CR' THEN CAST(l.fields[9] AS bigint)
-      WHEN 'DR' THEN -CAST(l.fields[9] AS bigint)
+    NULLIF(element_at(l.fields, 1), '') AS external_ref,
+    CASE element_at(l.fields, 8)
+      WHEN 'CR' THEN CAST(element_at(l.fields, 9) AS bigint)
+      WHEN 'DR' THEN -CAST(element_at(l.fields, 9) AS bigint)
     END AS gross_minor,
-    l.fields[10] AS currency,
-    CAST(l.fields[12] AS bigint) AS fee_total_minor,
+    element_at(l.fields, 10) AS currency,
+    CAST(element_at(l.fields, 12) AS bigint) AS fee_total_minor,
     f.file_name,
     l.line_no,
     f.delivered_at

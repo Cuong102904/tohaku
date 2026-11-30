@@ -664,6 +664,7 @@ def test_bad_rows_excluded(lake_env) -> None:
     lake, catalog, root, target_dir = lake_env
     t_deliv = datetime(2026, 4, 8, 23, 0, tzinfo=UTC)
 
+    bad_empty_fields = '"SB","unbalanced_quote_row'
     bad_short = '"SB","bad_short","only_two_fields"'
     bad_non_int = _sb_line("bad_non_int", gross="12.50", fee="100")
     bad_neg = _sb_line("bad_neg", gross="-500", fee="100")
@@ -676,14 +677,22 @@ def test_bad_rows_excluded(lake_env) -> None:
     stl_bytes = _make_stl(
         batch_id="20260409",
         part=1,
-        sb_raw_lines=[bad_short, bad_non_int, bad_neg, bad_dir, good_tx, good_payout],
+        sb_raw_lines=[
+            bad_empty_fields,
+            bad_short,
+            bad_non_int,
+            bad_neg,
+            bad_dir,
+            good_tx,
+            good_payout,
+        ],
         sf=(10000, 9800, 200),
-        sc=6,
+        sc=7,
     )
     path = _write_file(root / "ibis" / "STL-20260409.01.002.CSV", stl_bytes, t_deliv)
     res = ingest_file(catalog, lake.raw_namespace, root, path, t_deliv + timedelta(minutes=1))
     assert res.status == "loaded"
-    assert res.bad_rows == 4
+    assert res.bad_rows == 5
 
     _dbt(
         lake,
