@@ -1,0 +1,9 @@
+"RH","2026-04-02","ibis","STL","002"
+"FH","STL-20260402.01.002.CSV","01","2026-04-02"
+"SH","2026-04-02","01"
+"CH","transaction_id","invoice_id","paypal_reference_id","paypal_reference_id_type","transaction_event_code","transaction_initiation_date","transaction_completion_date","transaction_debit_or_credit","gross_transaction_amount","gross_transaction_currency","fee_debit_or_credit","fee_amount","fee_currency","custom_field","consumer_id","payment_tracking_id","store_id","bank_reference_id","credit_transactional_fee","credit_promotional_fee","credit_term"
+"SF",0,0,0
+"SC",0
+"RF",0,0,0
+"RC",0
+"FF",0
