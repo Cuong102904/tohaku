@@ -69,8 +69,10 @@ def test_all_checks_registered():
         "duplicate_rate",
         "sink_lag",
         "raw_schema_matches_type_map",
+        "landing_no_rejected_24h",
+        "ibis_file_fresh",
     }
-    assert len(ALL_CHECKS) == 7
+    assert len(ALL_CHECKS) == 9
 
 
 def test_unknown_table_is_rejected():

@@ -17,7 +17,17 @@ from dagster import (
     define_asset_job,
 )
 
-from .assets_dbt import DBT_RUN_TAGS, SCHEDULE_STATUS, dbt_resource, lake_dbt, lake_dbt_job
+from .assets_dbt import (
+    DBT_RUN_TAGS,
+    RECON_DBT_RUN_TAGS,
+    SCHEDULE_STATUS,
+    dbt_resource,
+    lake_dbt,
+    lake_dbt_job,
+    recon_dbt,
+    recon_dbt_job,
+)
+from .assets_landing import landing_ingest, landing_ingest_job, landing_sensor
 from .checks import ALL_CHECKS
 from .maintenance import maintenance
 from .raw_observe import raw_observe_job, raw_observe_schedule, raw_sources
@@ -28,6 +38,16 @@ maintenance_schedule = ScheduleDefinition(
     job=maintenance,
     cron_schedule="0 3 * * *",
     execution_timezone="UTC",
+    default_status=SCHEDULE_STATUS,
+)
+
+# Daily reconciliation after the 06:00 VN settlement delivery window (decision 010): picks up
+# new captures and transitions overdue pending items to missing_in_file.
+recon_dbt_daily = ScheduleDefinition(
+    name="recon_dbt_daily",
+    job=recon_dbt_job,
+    cron_schedule="15 6 * * *",
+    execution_timezone="Asia/Ho_Chi_Minh",
     default_status=SCHEDULE_STATUS,
 )
 
@@ -43,7 +63,7 @@ lake_checks_schedule = ScheduleDefinition(
     default_status=SCHEDULE_STATUS,
 )
 
-SCHEDULES = [raw_observe_schedule, maintenance_schedule, lake_checks_schedule]
+SCHEDULES = [raw_observe_schedule, maintenance_schedule, lake_checks_schedule, recon_dbt_daily]
 
 # Evaluates AutomationCondition.eager() of the dbt models every 30 seconds; same default status
 # as the schedules. Its runs carry the same tags as lake_dbt_job (concurrency, max runtime, retry).
@@ -54,11 +74,25 @@ lake_automation_sensor = AutomationConditionSensorDefinition(
     default_status=DefaultSensorStatus(SCHEDULE_STATUS.value),
 )
 
+recon_automation_sensor = AutomationConditionSensorDefinition(
+    "recon_automation_sensor",
+    target=AssetSelection.assets(recon_dbt),
+    run_tags=RECON_DBT_RUN_TAGS,
+    default_status=DefaultSensorStatus(SCHEDULE_STATUS.value),
+)
+
 defs = Definitions(
-    assets=[lake_dbt, *raw_sources],
+    assets=[lake_dbt, recon_dbt, landing_ingest, *raw_sources],
     asset_checks=ALL_CHECKS,
-    jobs=[lake_dbt_job, maintenance, lake_checks_job, raw_observe_job],
+    jobs=[
+        lake_dbt_job,
+        recon_dbt_job,
+        landing_ingest_job,
+        maintenance,
+        lake_checks_job,
+        raw_observe_job,
+    ],
     schedules=SCHEDULES,
-    sensors=[lake_automation_sensor],
+    sensors=[lake_automation_sensor, recon_automation_sensor, landing_sensor],
     resources={"dbt": dbt_resource(), "lake": LakeResource.from_settings()},
 )

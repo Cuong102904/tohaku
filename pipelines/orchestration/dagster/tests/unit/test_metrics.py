@@ -235,3 +235,73 @@ def test_no_table_matches_raw_observe():
     from tohaku_lake import metrics, raw_observe
 
     assert metrics.NO_TABLE == raw_observe.NO_TABLE
+
+
+def test_metrics_does_not_import_assets_dbt():
+    import sys
+
+    sys.modules.pop("tohaku_lake.assets_dbt", None)
+    import importlib
+
+    import tohaku_lake.metrics as metrics
+
+    importlib.reload(metrics)
+    assert "tohaku_lake.assets_dbt" not in sys.modules
+
+
+def test_metrics_render_landing_samples(instance):
+    from tohaku_lake import metrics
+
+    assert "landing_no_rejected_24h" in metrics.CHECK_NAMES
+    assert "ibis_file_fresh" in metrics.CHECK_NAMES
+
+    newest_ts = datetime(2026, 4, 30, 23, 0, tzinfo=UTC).timestamp()
+    _run_job(
+        instance,
+        "landing_ingest_job",
+        events=[
+            AssetMaterialization(
+                AssetKey(["raw", "landing_file"]),
+                metadata={
+                    "rejected_files_by_connector": {"ibis": 2, "reference": 0},
+                    "newest_loaded_timestamp_by_connector": {"ibis": newest_ts},
+                },
+            ),
+            AssetCheckEvaluation(
+                asset_key=AssetKey(["raw", "landing_file"]),
+                check_name="landing_no_rejected_24h",
+                passed=False,
+                severity=AssetCheckSeverity.WARN,
+            ),
+            AssetCheckEvaluation(
+                asset_key=AssetKey(["raw", "ibis_stl_line"]),
+                check_name="ibis_file_fresh",
+                passed=False,
+                severity=AssetCheckSeverity.ERROR,
+            ),
+        ],
+    )
+    samples = collect(instance, NOW)
+    assert _values(samples, "tohaku_lake_landing_rejected_files_total") == {
+        (("connector", "ibis"),): 2.0,
+        (("connector", "reference"),): 0.0,
+    }
+    assert _values(samples, "tohaku_lake_landing_newest_file_timestamp_seconds") == {
+        (("connector", "ibis"),): pytest.approx(newest_ts),
+    }
+    check_values = _values(samples, "tohaku_lake_check_failed")
+    assert (
+        check_values[
+            (("check", "landing_no_rejected_24h"), ("severity", "WARN"), ("table", "landing_file"))
+        ]
+        == 1.0
+    )
+    assert (
+        check_values[
+            (("check", "ibis_file_fresh"), ("severity", "ERROR"), ("table", "ibis_stl_line"))
+        ]
+        == 1.0
+    )
+    rendered = render(samples)
+    assert 'tohaku_lake_landing_rejected_files_total{connector="ibis"} 2' in rendered
+    assert 'tohaku_lake_landing_newest_file_timestamp_seconds{connector="ibis"}' in rendered

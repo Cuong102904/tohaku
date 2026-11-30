@@ -365,7 +365,7 @@ def test_ic11_checks(world: World):
     materialize_lake(world)
 
     results = run_checks(world)
-    assert len(results) == 2 * len(ALL_CHECKS)  # every check on both tables
+    assert len(results) == sum(len(list(c.check_specs)) for c in ALL_CHECKS)
     assert all(results.values()), results
 
     # core.stg_ is a view, so a duplicate is planted by standing a table of that name in for it.
@@ -941,3 +941,141 @@ def test_ic23_delete_file_turns_check_red(world: World):
     results = run_checks(world)
     assert results[("raw_has_no_delete_files", ATTEMPT)] is False
     assert results[("raw_has_no_delete_files", INTENT)] is True
+
+
+def test_landing_ingest_asset_materializes_three_files() -> None:
+    """Drop 1 STL + 2 reference CSVs into a temp landing dir, materialize landing_ingest with
+    LakeResource, and verify raw.landing_file has 3 loaded rows."""
+    import csv
+    import io
+
+    from tohaku_lake.assets_landing import landing_ingest
+
+    def make_stl(tx_id: str) -> bytes:
+        buf = io.StringIO()
+        writer = csv.writer(buf, quoting=csv.QUOTE_NONNUMERIC, lineterminator="\n")
+        writer.writerow(["RH", "2026-04-01", "ibis", "STL", "002"])
+        writer.writerow(["FH", "STL-20260401.01.002.CSV", "01", "2026-04-01"])
+        writer.writerow(["SH", "2026-04-01", "01"])
+        writer.writerow(
+            [
+                "CH",
+                "transaction_id",
+                "invoice_id",
+                "paypal_reference_id",
+                "paypal_reference_id_type",
+                "transaction_event_code",
+                "transaction_initiation_date",
+                "transaction_completion_date",
+                "transaction_debit_or_credit",
+                "gross_transaction_amount",
+                "gross_transaction_currency",
+                "fee_debit_or_credit",
+                "fee_amount",
+                "fee_currency",
+                "custom_field",
+                "consumer_id",
+                "payment_tracking_id",
+                "store_id",
+                "bank_reference_id",
+                "credit_transactional_fee",
+                "credit_promotional_fee",
+                "credit_term",
+            ]
+        )
+        writer.writerow(
+            [
+                "SB",
+                tx_id,
+                "",
+                "",
+                "",
+                "I0001",
+                "2026-03-29T03:00:00Z",
+                "2026-03-29T03:00:00Z",
+                "CR",
+                "10000",
+                "VND",
+                "DR",
+                "200",
+                "VND",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+            ]
+        )
+        writer.writerow(["SF", 10000, 0, 200])
+        writer.writerow(["SC", 1])
+        writer.writerow(["RF", 10000, 0, 200])
+        writer.writerow(["RC", 1])
+        writer.writerow(["FF", 1])
+        return buf.getvalue().encode("utf-8")
+
+    fixture = LakeFixture(new_run_id())
+    fixture.create_namespaces()
+    try:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            landing = Path(tmpdir)
+            for rel, payload, ts in [
+                (
+                    Path("ibis/STL-20260401.01.002.CSV"),
+                    make_stl("tx_dagster_int_1"),
+                    datetime(2026, 4, 1, 23, 0, tzinfo=UTC).timestamp(),
+                ),
+                (
+                    Path("reference/connector_cost/connector_cost_20260401.csv"),
+                    (
+                        b"connector,card_scheme,region_type,card_funding,expected_fee_pct,"
+                        b"expected_fixed_fee_minor,currency,settlement_delay_days,effective_from,"
+                        b"effective_to,data_origin\n"
+                        b"ibis,Visa,,,1.8500,0,VND,3,2026-01-01,,reference_pattern\n"
+                    ),
+                    datetime(2026, 4, 1, 23, 1, tzinfo=UTC).timestamp(),
+                ),
+                (
+                    Path("reference/business_calendar/business_calendar_20260401.csv"),
+                    (
+                        b"date,is_business_day,holiday_name,data_origin\n"
+                        b"2026-04-30,false,Reunification Day,simulated\n"
+                    ),
+                    datetime(2026, 4, 1, 23, 2, tzinfo=UTC).timestamp(),
+                ),
+            ]:
+                p = landing / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(payload)
+                os.utime(p, (ts, ts))
+
+            lake_res = LakeResource.from_settings(SETTINGS, schema_prefix=fixture.prefix)
+            lake_res = LakeResource(
+                trino_url=lake_res.trino_url,
+                kafka_bootstrap=lake_res.kafka_bootstrap,
+                topic_prefix=lake_res.topic_prefix,
+                sink_connector=lake_res.sink_connector,
+                schema_prefix=fixture.prefix,
+                landing_dir=str(landing),
+                lakekeeper_url=lake_res.lakekeeper_url,
+                warehouse=lake_res.warehouse,
+            )
+            with DagsterInstance.ephemeral() as instance:
+                result = materialize(
+                    [landing_ingest],
+                    resources={"lake": lake_res},
+                    instance=instance,
+                )
+                assert result.success
+
+            rows = trino.query(
+                f'SELECT file_name, status FROM iceberg.{fixture.raw_namespace}."landing_file" '
+                "ORDER BY delivered_at, file_name",
+                SETTINGS.trino_url,
+            )
+            assert len(rows) == 3
+            assert all(status == "loaded" for _, status in rows)
+    finally:
+        fixture.drop_namespaces()

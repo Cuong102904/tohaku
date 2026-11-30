@@ -45,15 +45,18 @@ Cổng mặc định là 13001 vì Grafana (profile `monitoring`) giữ 13000.
 
 ### Asset
 
-- Một asset `lake_dbt` (không partition, `@dbt_assets` từ manifest, `select="events core"`, `dbt build`, nên test dbt cũng chạy và làm run thất bại nếu đỏ). Khóa asset: `events/<bảng>` và `core/stg_<bảng>`; source `raw/<bảng>` hiện như asset ngoài, không materialize được.
+- Một asset `lake_dbt` (không partition, `@dbt_assets` từ manifest, `select="events core"`, `exclude="tag:recon"`, `dbt build`, nên test dbt cũng chạy và làm run thất bại nếu đỏ). Khóa asset: `events/<bảng>` và `core/stg_<bảng>`; source `raw/<bảng>` hiện như asset ngoài, không materialize được.
+- Multi-asset `landing_ingest` (pool `landing_ingest`, tag `tohaku/landing`): nạp các file mới/đổi ở thư mục landing (`ibis/`, `reference/*/`) bằng PyIceberg vào `raw.landing_file`, `raw.ibis_stl_line`, `raw.ref_connector_cost`, `raw.ref_business_calendar` (trùng khoá `source` dbt). Sensor `landing_sensor` (chu kỳ tối thiểu 60 giây) giữ cursor JSON cho các file đã xác nhận trong `raw.landing_file`; khi đĩa khớp cursor thì bỏ qua tick ngay không băm lại file hay gọi catalog.
+- Asset `recon_dbt` (`@dbt_assets`, `select="tag:recon"`, pool `dbt_recon`, tag `tohaku/recon-dbt`): tách riêng khỏi `lake_dbt` để lỗi hoặc bảng landing chưa có không chặn luồng CDC `events`. Kích hoạt bởi `recon_automation_sensor` (`AutomationCondition.eager()` bỏ qua thay đổi của `core.stg_payment_attempt`) khi `landing_ingest` nạp xong và bởi lịch hằng ngày `recon_dbt_daily` sau 06:00 giờ VN, truyền `--vars` gồm `schema_prefix` và `as_of` theo ngày VN (`Asia/Ho_Chi_Minh`).
 - Không có partition theo ngày: `events` nạp theo snapshot Iceberg của `raw` (watermark nằm trong `events`, xem `pipelines/transform/dbt/README.md`), nên mỗi run chỉ đọc phần `raw` mới commit và không cần cửa sổ ngày. Dựng lại toàn bộ là `dbt run --select events --full-refresh` (không có nút trong Dagster: hiếm khi cần, và là thao tác có chủ ý).
-- Resource `lake` (`LakeResource`): endpoint Trino/Kafka, prefix topic, tên connector sink, và `schema_prefix` (rỗng ở production; `test_<run_id>_` trong test). `lake.namespace("raw" | "events" | "core")` ghép tiền tố với tên lớp.
+- Resource `lake` (`LakeResource`): endpoint Trino/Kafka, prefix topic, tên connector sink, thư mục landing, Lakekeeper/warehouse và `schema_prefix` (rỗng ở production; `test_<run_id>_` trong test). `lake.namespace("raw" | "events" | "core")` ghép tiền tố với tên lớp.
 
 ### Lịch (giờ UTC)
 
 | Lịch | Cron | Job | Việc |
 |---|---|---|---|
 | `maintenance_schedule` | `0 3 * * *` | `maintenance` | một op: `optimize` partition **trước hôm nay** của `raw` (`kafka_ts < TIMESTAMP '<hôm nay> 00:00:00 UTC'`) và `events` (`source_ts < TIMESTAMP '<hôm nay> 00:00:00'`), rồi `expire_snapshots` và `remove_orphan_files` với ngưỡng 7 ngày. **Không bao giờ xoá dòng của `raw`.** |
+| `recon_dbt_daily` | `15 6 * * *` (`Asia/Ho_Chi_Minh`) | `recon_dbt_job` | chạy `dbt build --select tag:recon` hằng ngày sau cửa sổ giao file 06:00 VN để nhặt capture mới và chuyển các khoản quá hạn sang `missing_in_file`. |
 
 Các lịch mặc định **STOPPED**; bật trong UI, hoặc đặt `TOHAKU_DAGSTER_SCHEDULES=running`. Lý do: bảng `raw.<bảng>` chỉ có sau khi sink nhận event đầu tiên, và dbt build lỗi khi source chưa có. Job bảo trì bỏ qua bảng chưa tồn tại.
 
@@ -63,7 +66,7 @@ Các lịch mặc định **STOPPED**; bật trong UI, hoặc đặt `TOHAKU_DAG
 
 ### Asset check
 
-Bảy check, mỗi check gắn vào cả hai bảng (UI: 7 check, 14 kết quả), đều gắn vào `events/<bảng>` (bảng `raw_schema_matches_type_map` ở mục hợp đồng schema).
+Bảy check CDC (mỗi check gắn vào cả hai bảng `events/<bảng>`, bảng `raw_schema_matches_type_map` ở mục hợp đồng schema) và hai check cho luồng landing (`raw/landing_file`, `raw/ibis_stl_line`):
 
 Không có check trùng khoá trên `core.stg_<bảng>`: `cdc_dedup` giữ một dòng mỗi `(pk, source_lsn)` theo cách dựng, nên ở production check đó không bao giờ đỏ mà vẫn quét cả bảng. Tính duy nhất là chốt chặn của CI: test `unique` của dbt trên `stg_` chỉ bật khi `--vars` có `ci_guards: true` (IC-11), bắt được khi ai đó đổi định nghĩa `stg_`.
 
@@ -75,6 +78,8 @@ Không có check trùng khoá trên `core.stg_<bảng>`: `cdc_dedup` giữ một
 | `raw_has_no_delete_files` | `raw."<bảng>$files"` không có file `content <> 0`: `table_changes` không đọc được snapshot có delete file, và `raw` không bao giờ bị `DELETE` |
 | `duplicate_rate` | tỉ lệ dòng `events` mà `core.stg_` gộp lại ≤ 1%. **Chỉ cảnh báo** (`AssetCheckSeverity.WARN`): replay tạo bản trùng là bình thường, trùng đều đặn thì không |
 | `sink_lag` | (0) topic tồn tại khi bảng `raw` đã có (topic bị xoá thì đỏ, không coi là "không lag"); (1) lag của consumer group `connect-<connector>` (admin API, `read_committed`) ≤ 1.000 message mỗi partition; (2) chỉ khi group còn lag (> 0): offset mới nhất sink đã ghi ≥ end offset − 1 − 1.000 (so offset, không đếm, vì marker transaction để lại khoảng trống). "Offset đã ghi" là max của `raw._kafka.offset` và `events.kafka_offset` (chỉ dùng khi topic có 1 partition, vì `events` không có cột partition) |
+| `landing_no_rejected_24h` | không có dòng `status = 'rejected'` trong `raw.landing_file` trong 24 giờ qua (**Chỉ cảnh báo** `WARN`; kéo theo alert `LakeLandingFileRejected` từ metric `tohaku_lake_landing_rejected_files_total{connector}`) |
+| `ibis_file_fresh` | file settlement Ibis `loaded` mới nhất trong `raw.landing_file` cách `now` không quá 2 ngày làm việc theo ảnh chụp `raw.ref_business_calendar` mới nhất (`ERROR`; kéo theo alert `LakeLandingStale` từ `tohaku_lake_landing_newest_file_timestamp_seconds{connector="ibis"}`). **Lưu ý ở local:** check `ibis_file_fresh` và alert `LakeLandingStale` luôn đỏ vì dữ liệu giả lập dừng ở quá khứ. |
 
 Bảng chưa tồn tại thì check đạt kèm ghi chú.
 
