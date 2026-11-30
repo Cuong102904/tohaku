@@ -1,3 +1,4 @@
+-- depends_on: {{ ref('recon_run') }}
 -- depends_on: {{ ref('stg_payment_attempt') }}
 {{ config(
     materialized='table',
@@ -6,18 +7,43 @@
 ) }}
 
 {%- set reporting_date = require_as_of() -%}
-{%- set stub_run_id = var('stub_run_id', invocation_id) -%}
-{%- set stub_as_of_prev = var('stub_as_of_prev', none) -%}
-{%- set stub_ingested_at_prev = var('stub_ingested_at_prev', none) -%}
-{%- set stub_source_lsn_prev = var('stub_source_lsn_prev', none) -%}
+{%- set recon_run_rel = load_relation(ref('recon_run')) if execute else none -%}
 {%- set stg_attempt_rel = load_relation(ref('stg_payment_attempt')) if execute else none -%}
 
--- Task 10 stub of core.recon_run_input; replaced by the real watermark model in Task 11.
+{%- set ns = namespace(as_of_prev=none, ingested_at_prev=none, source_lsn_prev=none) -%}
+{%- if execute and recon_run_rel is not none -%}
+  {%- set prev_sql -%}
+    SELECT
+      CAST(as_of AS varchar),
+      CASE
+        WHEN ingested_at_max IS NULL THEN NULL
+        ELSE CAST(CAST(ingested_at_max AT TIME ZONE 'UTC' AS timestamp(6)) AS varchar) || ' UTC'
+      END,
+      source_lsn_max
+    FROM {{ recon_run_rel }}
+    ORDER BY computed_at DESC, as_of DESC
+    LIMIT 1
+  {%- endset -%}
+  {%- set prev_rows = run_query(prev_sql).rows -%}
+  {%- if prev_rows | length > 0 -%}
+    {%- set ns.as_of_prev = prev_rows[0][0] -%}
+    {%- set ns.ingested_at_prev = prev_rows[0][1] -%}
+    {%- set ns.source_lsn_prev = prev_rows[0][2] -%}
+  {%- endif -%}
+{%- endif -%}
+
+{%- if execute and ns.as_of_prev is not none and reporting_date < ns.as_of_prev -%}
+  {{- exceptions.raise_compiler_error(
+      "as_of (" ~ reporting_date ~ ") must not decrease below previous successful run as_of (" ~ ns.as_of_prev ~ "); use --full-refresh with a separate recon_schema to run an earlier date"
+  ) -}}
+{%- endif -%}
+
+-- Watermarks are captured once at run start; on-run-end copies this row into core.recon_run on success.
 SELECT
-  CAST('{{ stub_run_id }}' AS varchar) AS run_id,
+  CAST('{{ invocation_id }}' AS varchar) AS run_id,
   DATE '{{ reporting_date }}' AS as_of,
-  {% if stub_as_of_prev is not none and (stub_as_of_prev | string | trim) != '' -%}
-  DATE '{{ (stub_as_of_prev | string) | trim }}'
+  {% if ns.as_of_prev is not none -%}
+  DATE '{{ ns.as_of_prev }}'
   {%- else -%}
   CAST(NULL AS date)
   {%- endif %} AS as_of_prev,
@@ -27,13 +53,13 @@ SELECT
   {%- else -%}
   CAST(NULL AS bigint)
   {%- endif %} AS source_lsn_max,
-  {% if stub_ingested_at_prev is not none and (stub_ingested_at_prev | string | trim) != '' -%}
-  CAST('{{ (stub_ingested_at_prev | string) | trim }}' AS timestamp(6) with time zone)
+  {% if ns.ingested_at_prev is not none -%}
+  CAST('{{ ns.ingested_at_prev }}' AS timestamp(6) with time zone)
   {%- else -%}
   CAST(NULL AS timestamp(6) with time zone)
   {%- endif %} AS ingested_at_prev,
-  {% if stub_source_lsn_prev is not none and (stub_source_lsn_prev | string | trim) != '' -%}
-  CAST({{ stub_source_lsn_prev }} AS bigint)
+  {% if ns.source_lsn_prev is not none -%}
+  CAST({{ ns.source_lsn_prev }} AS bigint)
   {%- else -%}
   CAST(NULL AS bigint)
   {%- endif %} AS source_lsn_prev
