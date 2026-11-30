@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import gzip
+import io
 import json
 from collections.abc import Sequence
 from datetime import date, datetime, timezone
@@ -218,7 +219,10 @@ def write_settle_answers(
                 continue
             settled_location.setdefault(line.transaction_id, (fname, delivered_str))
 
-    with gzip.open(answers_dir / "settlement_expected.csv.gz", "wt", newline="", encoding="utf-8") as f:
+    with (
+        gzip.GzipFile(answers_dir / "settlement_expected.csv.gz", "wb", mtime=0) as gz,
+        io.TextIOWrapper(gz, encoding="utf-8", newline="") as f,
+    ):
         writer = csv.writer(f)
         writer.writerow(
             [

@@ -67,7 +67,7 @@ uv run --project simulator tohaku-sim settle                                    
 uv run --project simulator tohaku-sim settle --landing-dir .data/landing --truncate
 ```
 
-- Tham số: `--landing-dir` (mặc định `.data/landing`), `--answers-dir` (mặc định `.data/answers`), `--seed` (mặc định `42`; dùng luồng RNG `Domain.SETTLE` tách riêng khỏi `backfill`), `--dsn` (mặc định `$TOHAKU_OLTP_DSN`), `--truncate`.
+- Tham số: `--landing-dir` (mặc định `.data/landing`), `--answers-dir` (mặc định `.data/answers`), `--seed` (mặc định `42`; dùng luồng RNG `Domain.SETTLE` tách riêng khỏi `backfill`), `--dsn` (mặc định `$TOHAKU_OLTP_DSN`), `--truncate`, `--all-deliveries` (giữ mọi lần giao ở `ibis/dNNNN_<kind>/STL-...` thay vì ghi đè file trùng tên, dùng cho test toàn tuyến để kiểm tra cả file cắt cụt, gửi lại và bản sửa).
 - Nếu `landing/ibis/` đã có file mà không truyền `--truncate`, lệnh từ chối (exit `2`). Khi có `--truncate`, lệnh xóa `landing/ibis/`, `landing/reference/` và các đáp án của riêng `settle` (`recon_breaks.csv`, `file_events.csv`, `settlement_expected.csv.gz`), giữ nguyên đáp án của `backfill`.
 
 ### Bộ mã sự kiện Ibis (`EVENT_CODES`, nhãn giả lập)

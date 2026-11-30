@@ -69,6 +69,8 @@ def _parser() -> argparse.ArgumentParser:
     settle.add_argument("--seed", type=int, default=42)
     settle.add_argument("--truncate", action="store_true",
                         help="delete existing landing/ibis, landing/reference, and settle answers first")
+    settle.add_argument("--all-deliveries", action="store_true",
+                        help="keep every delivery under ibis/dNNNN_<kind>/ so colliding filenames are not overwritten")
     return parser
 
 
@@ -199,14 +201,16 @@ def _settle(args: argparse.Namespace) -> int:
     ref_paths = export_reference(args.landing_dir, ref_as_of)
 
     ibis_dir.mkdir(parents=True, exist_ok=True)
-    for spec in specs:
+    for seq, spec in enumerate(specs, start=1):
         data = render_stl(
             spec.settlement_date,
             spec.part,
             spec.lines,
             truncate_after=spec.truncate_after,
         )
-        write_atomic(ibis_dir / stl_file_name(spec.settlement_date, spec.part), data, spec.delivered_at)
+        fname = stl_file_name(spec.settlement_date, spec.part)
+        target = ibis_dir / f"d{seq:04d}_{spec.kind}" / fname if args.all_deliveries else ibis_dir / fname
+        write_atomic(target, data, spec.delivered_at)
 
     write_settle_answers(args.answers_dir, breaks, file_events, specs, planned)
     print(
