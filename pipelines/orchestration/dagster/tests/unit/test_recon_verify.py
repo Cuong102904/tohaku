@@ -53,8 +53,8 @@ def test_diff_sql_uses_both_directions() -> None:
         )
         main_ref = f'iceberg.test_x_core."{table}"'
         verify_ref = f'iceberg.test_x_core_verify."{table}"'
-        assert "EXCEPT" in main_minus_verify
-        assert "EXCEPT" in verify_minus_main
+        assert "EXCEPT ALL" in main_minus_verify
+        assert "EXCEPT ALL" in verify_minus_main
         assert main_minus_verify.index(main_ref) < main_minus_verify.index(verify_ref)
         assert verify_minus_main.index(verify_ref) < verify_minus_main.index(main_ref)
         for col in cols:
@@ -299,7 +299,7 @@ def test_metrics_emits_recon_verify_diff_and_check() -> None:
     from tohaku_lake.metrics import collect, render
 
     with DagsterInstance.ephemeral() as instance:
-        from dagster import Failure, job, op
+        from dagster import job, op
 
         @op
         def emit_check(context):
@@ -318,8 +318,6 @@ def test_metrics_emits_recon_verify_diff_and_check() -> None:
                     },
                 )
             )
-            if False:
-                raise Failure("unreachable")
 
         @job(name="recon_verify_job")
         def recon_verify_test_job():

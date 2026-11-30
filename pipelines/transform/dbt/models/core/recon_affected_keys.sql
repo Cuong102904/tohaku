@@ -22,7 +22,6 @@
 {%- set min_cal_date = ctx.get('min_changed_cal_date') -%}
 
 {% if not execute or not ctx.get('ready') or as_of_prev is none or flags.FULL_REFRESH %}
--- First run or full refresh: every key in recon_capture_event and settled settlement_line.
 SELECT
   c.connector,
   c.connector_transaction_id AS external_ref
@@ -36,9 +35,7 @@ WHERE sl.event_type = 'settled'
   AND sl.external_ref IS NOT NULL
 {% else %}
 {%- set ing_max_filter = "AND lf.ingested_at <= CAST('" ~ ing_max ~ "' AS timestamp(6) with time zone)" if ing_max is not none else "" -%}
--- Incremental run: union of the 5 affected-key sources from spec §5.5.
 WITH affected_batches AS (
-  -- Sources (1) and (4): batches with newly ingested files or files newly visible as as_of advances.
   SELECT DISTINCT
     lf.connector,
     regexp_extract(lf.file_name, '^STL-(\d{8})\.(\d{2})\.002\.CSV$', 1) AS batch_id
@@ -83,7 +80,6 @@ WHERE lf.kind = 'settlement'
 
 {% if lsn_max is not none and stg_attempt_rel is not none %}
 UNION
--- Source (2): internal capture events with source_lsn > watermark.
 SELECT DISTINCT
   a.connector,
   a.connector_transaction_id AS external_ref
@@ -100,7 +96,6 @@ WHERE a.connector = 'ibis'
 
 {% if recon_internal_rel is not none %}
 UNION
--- Source (3): pending captures whose due_date < as_of.
 SELECT
   t.connector,
   t.connector_transaction_id AS external_ref
@@ -111,7 +106,6 @@ WHERE t.status = 'pending'
 
 {% if min_cost_date is not none or min_cal_date is not none %}
 UNION
--- Source (5): keys affected when connector_cost or business_calendar snapshot changed.
 SELECT
   c.connector,
   c.connector_transaction_id AS external_ref

@@ -151,6 +151,8 @@ def _dbt(
     ]
     if merged_vars:
         cmd.extend(["--vars", json.dumps(merged_vars)])
+    if "+settlement_line" in args and "--exclude" not in args:
+        cmd.extend(["--exclude", "payment_attempt", "stg_payment_attempt"])
     result = subprocess.run(cmd, capture_output=True, text=True, cwd=DBT_PROJECT)
     output = f"{result.stdout}\n{result.stderr}"
     if check:
@@ -751,7 +753,7 @@ def test_cr_dr_sign(lake_env) -> None:
     ]
 
 
-def test_fee_macro_matches_simulator(lake_env, tmp_path: Path) -> None:
+def test_fee_macro_matches_simulator(lake_env) -> None:
     lake, _catalog, _root, target_dir = lake_env
     # Create a tiny throwaway dbt model in a scratch copy or compile/run via dbt show / macro?
     # Better: use dbt compile on a scratch project or dbt show --inline with the project's macro!

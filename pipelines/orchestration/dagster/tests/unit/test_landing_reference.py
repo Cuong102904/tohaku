@@ -106,3 +106,10 @@ def test_reference_row_column_count_mismatch_rejected() -> None:
     with pytest.raises(RejectedFile) as exc_info:
         parse_reference("business_calendar", raw)
     assert exc_info.value.reason == "bad_structure"
+
+
+def test_reference_unclosed_trailing_quote_rejected() -> None:
+    raw = b'date,is_business_day,holiday_name,data_origin\n2026-05-01,false,"Labor Day,simulated\n'
+    with pytest.raises(RejectedFile) as exc_info:
+        parse_reference("business_calendar", raw)
+    assert exc_info.value.reason == "bad_structure"

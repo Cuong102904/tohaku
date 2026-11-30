@@ -1,13 +1,9 @@
+-- depends_on: {{ ref('recon_run_input') }}
 {{ config(tags=['recon']) }}
 
 {%- set reporting_date = require_as_of() -%}
+{%- set ctx = fromjson(recon_load_run_context()) -%}
 
--- Staging model for Ibis STL settlement lines following the common settlement contract:
--- 1. Consider only loaded Ibis settlement files delivered <= end of as_of (VN time).
--- 2. For each (connector, batch_id, part), select the latest file by delivered_at.
--- 3. Drop any part > 1 older than current part = 1, and any part > K where part = K has payout.
--- 4. Physically deduplicate raw lines by (file_hash, line_no).
--- 5. Exclude malformed SB rows (field_count <> 21, unknown event/direction, non-uint amounts).
 WITH visible_files AS (
   SELECT
     connector,
@@ -22,6 +18,9 @@ WITH visible_files AS (
     AND kind = 'settlement'
     AND status = 'loaded'
     AND CAST(delivered_at AT TIME ZONE 'Asia/Ho_Chi_Minh' AS date) <= DATE '{{ reporting_date }}'
+    {% if ctx.get('ready') and ctx.get('ingested_at_max') is not none %}
+    AND ingested_at <= CAST('{{ ctx.ingested_at_max }}' AS timestamp(6) with time zone)
+    {% endif %}
     AND regexp_like(file_name, '^STL-[0-9]{8}\.[0-9]{2}\.002\.CSV$')
 ),
 

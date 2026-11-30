@@ -189,18 +189,15 @@ def _assign_day_roles(
     corr_candidates = [d for d in all_dates if len(by_date[d]) >= _DEFAULT_CORRECTION_LINES]
     if not corr_candidates:
         corr_candidates = all_dates
-    # Deterministic middle-window bias or rng choice across qualifying days.
     corr_date = corr_candidates[int(rng.integers(0, len(corr_candidates)))]
     used.add(corr_date)
 
-    # Truncated day: distinct from correction when >= 2 dates exist.
     trunc_candidates = [d for d in all_dates if d not in used]
     trunc_date: date | None = None
     if trunc_candidates:
         trunc_date = trunc_candidates[int(rng.integers(0, len(trunc_candidates)))]
         used.add(trunc_date)
 
-    # Late days: up to 2 distinct days.
     late_candidates = [d for d in all_dates if d not in used]
     late_dates: set[date] = set()
     if late_candidates:
@@ -209,7 +206,6 @@ def _assign_day_roles(
         late_dates = {late_candidates[int(i)] for i in chosen_late}
         used.update(late_dates)
 
-    # Multi-part days: up to 4 remaining days with >= 2 captures.
     multi_candidates = [d for d in all_dates if d not in used and len(by_date[d]) >= 2]
     multi_part_dates: set[date] = set()
     if multi_candidates:
@@ -319,7 +315,6 @@ def build_files(
             target_d = later_dates[int(rng.integers(0, len(later_dates)))]
             dup_across_pairs.append((i, target_d))
 
-    # 2. Remaining capture-targeting break types.
     for bt in ("missing_in_file", "amount_diff", "fee_diff", "duplicate_in_file"):
         need = break_counts[bt]
         if need <= 0:
@@ -336,7 +331,6 @@ def build_files(
             assigned[i] = bt
             broken_ids.add(planned[i].capture.connector_transaction_id)
 
-    # Precompute amount_diff / fee_diff altered values and duplicate_across_files additions.
     altered_values: dict[int, tuple[int, int]] = {}
     for i, bt in assigned.items():
         p = planned[i]
@@ -349,7 +343,6 @@ def build_files(
     for orig_idx, target_d in dup_across_pairs:
         dup_across_by_target_date.setdefault(target_d, []).append(orig_idx)
 
-    # 3. missing_internal synthetic lines placed on normal non-correction, non-truncated days.
     oltp_ids = {p.capture.connector_transaction_id for p in planned}
     synthetic_ids_used: set[str] = set()
     missing_internal_dates = [
@@ -380,7 +373,6 @@ def build_files(
             )
         )
 
-    # Track metadata per line to emit accurate Breaks after part splitting.
     # Each entry in day_items: (line, break_info_or_none)
     # break_info: (break_type, expected_gross, file_gross, expected_fee, file_fee)
     BreakInfo = tuple[str, int | None, int, int | None, int]
@@ -388,7 +380,6 @@ def build_files(
     file_events: list[FileEvent] = []
     specs: list[FileSpec] = []
 
-    # Pre-plan malformed lines across normal days (excluding correction/trunc/late).
     malformed_candidate_dates = [
         d for d in all_dates if d not in {corr_date, trunc_date, *late_dates}
     ]
@@ -478,13 +469,17 @@ def build_files(
             if day_items[mid][1] is not None and day_items[mid][1][0] == "duplicate_in_file":
                 if mid + 1 < len(day_items):
                     mid += 1
+                    part_items_list = [day_items[:mid], day_items[mid:]]
                 elif mid > 1:
                     mid -= 1
-            part_items_list = [day_items[:mid], day_items[mid:]]
+                    part_items_list = [day_items[:mid], day_items[mid:]]
+                else:
+                    part_items_list = [day_items]
+            else:
+                part_items_list = [day_items[:mid], day_items[mid:]]
         else:
             part_items_list = [day_items]
 
-        # Build valid lines per part and emit Break records with exact part file_name.
         part_lines_list: list[list[StlLine]] = []
         total_net = 0
         has_payment_lines = False
@@ -511,7 +506,6 @@ def build_files(
                     )
             part_lines_list.append(p_lines)
 
-        # Insert malformed lines into part 1 before payout.
         bad_lines = malformed_by_date.get(sdate, [])
         if bad_lines:
             part_lines_list[0].extend(bad_lines)
@@ -538,7 +532,6 @@ def build_files(
             )
             part_lines_list[-1].append(payout_line)
 
-        # Emit FileSpecs according to the day's role.
         if sdate == trunc_date:
             part_lines = part_lines_list[0]
             trunc_after = int(rng.integers(1, len(part_lines))) if len(part_lines) > 1 else 0
@@ -596,7 +589,6 @@ def build_files(
                 )
             continue
 
-        # Normal day (possibly also the correction day).
         orig_day_specs: list[FileSpec] = []
         for part_no, p_lines in enumerate(part_lines_list, start=1):
             delivered = day_base_delivered + timedelta(minutes=5 * (part_no - 1))
@@ -653,7 +645,6 @@ def build_files(
                     )
                 )
 
-    # Emit 2 resend FileSpecs from clean normal files.
     if not normal_specs_for_resend:
         normal_specs_for_resend = [s for s in specs if s.kind == "normal" and s.settlement_date != corr_date]
     if not normal_specs_for_resend:

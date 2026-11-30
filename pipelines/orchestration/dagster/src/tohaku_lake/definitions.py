@@ -2,10 +2,10 @@
 
 The dbt ``events`` and ``core`` models (one asset, requested by the automation sensor when raw
 has new data), the observable sources ``raw/<table>``, the asset checks (each on both source
-tables), 4 jobs (``lake_dbt_job`` for manual runs, ``maintenance``, ``lake_checks_job``,
-``raw_observe_job``), 3 schedules and 1 automation sensor. Schedules and sensor start STOPPED unless
-``TOHAKU_DAGSTER_SCHEDULES=running``: turn them on once the production ``raw`` tables exist (a
-dbt run on a missing source fails).
+tables), 7 jobs (``lake_dbt_job``, ``recon_dbt_job``, ``recon_verify_job``,
+``landing_ingest_job``, ``maintenance``, ``lake_checks_job``, ``raw_observe_job``), 5 schedules,
+and 3 sensors. Schedules and sensors start STOPPED unless ``TOHAKU_DAGSTER_SCHEDULES=running``:
+turn them on once the production ``raw`` tables exist (a dbt run on a missing source fails).
 """
 
 from dagster import (

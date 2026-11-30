@@ -1,3 +1,4 @@
+-- depends_on: {{ ref('recon_run_input') }}
 {{ config(
     materialized='table',
     on_table_exists='replace',
@@ -5,6 +6,7 @@
 ) }}
 
 {%- set reporting_date = require_as_of() -%}
+{%- set ctx = fromjson(recon_load_run_context()) -%}
 
 WITH cost_hashes AS (
   SELECT DISTINCT file_hash
@@ -21,6 +23,9 @@ latest_snapshot AS (
   WHERE lf.kind = 'reference'
     AND lf.status = 'loaded'
     AND CAST(lf.delivered_at AT TIME ZONE 'Asia/Ho_Chi_Minh' AS date) <= DATE '{{ reporting_date }}'
+    {% if ctx.get('ready') and ctx.get('ingested_at_max') is not none %}
+    AND lf.ingested_at <= CAST('{{ ctx.ingested_at_max }}' AS timestamp(6) with time zone)
+    {% endif %}
   ORDER BY lf.delivered_at DESC, lf.ingested_at DESC, lf.file_hash DESC
   LIMIT 1
 ),

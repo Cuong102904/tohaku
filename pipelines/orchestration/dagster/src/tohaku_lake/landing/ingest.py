@@ -219,16 +219,19 @@ def ingest_file(
     """Ingest one landing file into ``raw.*`` idempotently (append-only, data rows before audit row)."""
     ingested_at = store.require_aware_utc(now, "now")
     connector, kind, ref_kind = _classify_path(root, path)
-    st = path.stat()
+
+    data: bytes | None
+    size_bytes = 0
     resolved_delivered_at = (
         store.require_aware_utc(delivered_at, "delivered_at")
         if delivered_at is not None
-        else _delivered_at_from_stat(st)
+        else ingested_at
     )
-    size_bytes = st.st_size
-
-    data: bytes | None
     try:
+        st = path.stat()
+        if delivered_at is None:
+            resolved_delivered_at = _delivered_at_from_stat(st)
+        size_bytes = st.st_size
         data = path.read_bytes()
         file_hash = hashlib.sha256(data).hexdigest()
         size_bytes = len(data)
@@ -334,7 +337,6 @@ def ingest_file(
             reason=reject_reason,
         )
 
-    # Write data rows first, then the landing_file audit record last (append-only crash recovery).
     if data_rows:
         store.append_rows(catalog, namespace, target_table, data_rows)
 

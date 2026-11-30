@@ -104,7 +104,7 @@ def _should_keep_verify_schema(config: ReconVerifyConfig | None = None) -> bool:
 
 
 def diff_table_sql(main_core_ns: str, verify_core_ns: str, table: str) -> tuple[str, str]:
-    """Return ``(main EXCEPT verify, verify EXCEPT main)`` count queries for one recon table."""
+    """Return ``(main EXCEPT ALL verify, verify EXCEPT ALL main)`` count queries for one recon table."""
     main_ns = identifier(main_core_ns)
     verify_ns = identifier(verify_core_ns)
     tbl = identifier(table)
@@ -116,12 +116,12 @@ def diff_table_sql(main_core_ns: str, verify_core_ns: str, table: str) -> tuple[
     verify_ref = f'iceberg.{verify_ns}."{tbl}"'
     main_minus_verify = (
         "SELECT count(*) FROM ("
-        f"SELECT {col_list} FROM {main_ref} EXCEPT SELECT {col_list} FROM {verify_ref}"
+        f"SELECT {col_list} FROM {main_ref} EXCEPT ALL SELECT {col_list} FROM {verify_ref}"
         ")"
     )
     verify_minus_main = (
         "SELECT count(*) FROM ("
-        f"SELECT {col_list} FROM {verify_ref} EXCEPT SELECT {col_list} FROM {main_ref}"
+        f"SELECT {col_list} FROM {verify_ref} EXCEPT ALL SELECT {col_list} FROM {main_ref}"
         ")"
     )
     return main_minus_verify, verify_minus_main
@@ -131,7 +131,7 @@ def diff_recon_tables(
     trino_url: str | None, main_core_ns: str, verify_core_ns: str
 ) -> list[TableDiff]:
     """Compare ``recon_capture_event``, ``recon_internal``, and ``recon_file_line`` in both
-    directions using Trino ``EXCEPT``."""
+    directions using Trino ``EXCEPT ALL``."""
     diffs: list[TableDiff] = []
     for table in COMPARE_COLUMNS:
         main_sql, verify_sql = diff_table_sql(main_core_ns, verify_core_ns, table)
