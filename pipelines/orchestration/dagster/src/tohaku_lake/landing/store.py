@@ -135,6 +135,7 @@ def rest_catalog(
     wh = warehouse or settings.warehouse
 
     s3_props: dict[str, str] = {
+        "py-io-impl": "pyiceberg.io.pyarrow.PyArrowFileIO",
         "s3.endpoint": settings.s3_endpoint,
         "s3.region": settings.s3_region,
         "s3.path-style-access": "true",
