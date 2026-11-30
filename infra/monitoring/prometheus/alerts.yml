@@ -264,3 +264,10 @@ groups:
         annotations:
           summary: 'Chưa nhận thêm file settlement Ibis hợp lệ quá 5 ngày (có thể trễ > 2 ngày làm việc)'
           runbook: 'Kiểm tra thư mục landing/ibis, sensor landing_sensor và check ibis_file_fresh trong Dagster; ở local alert này luôn đỏ vì dữ liệu giả lập dừng ở quá khứ'
+
+      - alert: LakeReconIncrementalDrift
+        expr: tohaku_lake_recon_verify_diff_rows_total > 0
+        labels: {severity: critical}
+        annotations:
+          summary: 'Bảng {{ $labels.table }} có {{ $value }} dòng sai khác giữa recon incremental và full-refresh'
+          runbook: 'Kiểm tra kết quả check recon_incremental_matches_full_refresh trong Dagster (job recon_verify_job); đối chiếu tập khoá bị ảnh hưởng (recon_affected_keys) và chạy full-refresh nếu cần'

@@ -21,6 +21,7 @@ from dagster import (
 
 from . import kafka_admin, schema_contract, trino
 from .landing.store import require_aware_utc
+from .recon_verify import recon_incremental_matches_full_refresh
 from .resources import LakeResource
 from .sources import DEFAULT_DBT_PROJECT_DIR, SOURCE_TABLES, qualified
 
@@ -558,4 +559,5 @@ ALL_CHECKS = [
     raw_schema_matches_type_map,
     landing_no_rejected_24h,
     ibis_file_fresh,
+    recon_incremental_matches_full_refresh,
 ]
