@@ -1,0 +1,14 @@
+version: 2
+
+sources:
+  - name: raw
+    schema: "{{ var('schema_prefix', '') }}raw"
+    tables:
+      - name: landing_file
+        description: "Nhật ký file đã nạp từ landing (chỉ ghi thêm; trạng thái loaded, rejected, duplicate)."
+      - name: ibis_stl_line
+        description: "Các dòng SB nguyên văn từ file settlement STL của Ibis."
+      - name: ref_connector_cost
+        description: "Ảnh chụp thô của bảng biểu phí connector_cost nạp từ landing."
+      - name: ref_business_calendar
+        description: "Ảnh chụp thô của lịch ngày làm việc business_calendar nạp từ landing."

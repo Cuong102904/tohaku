@@ -40,3 +40,95 @@ models:
         data_tests: [not_null]
       - name: source_lsn
         data_tests: [not_null]
+
+  - name: stg_ibis_settlement_line
+    description: "Dòng settlement Ibis đã lọc theo as_of, chọn phần hiện hành mới nhất của batch, khử trùng vật lý và bỏ dòng hỏng."
+    columns:
+      - name: file_name
+        data_tests: [not_null]
+      - name: line_no
+        data_tests: [not_null]
+
+  - name: settlement_line
+    description: "Bảng settlement chung (hợp đồng cho mọi connector): một dòng cho mỗi dòng SB hợp lệ của batch hiện hành tính tới hết ngày as_of giờ VN."
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "file_name || '|' || cast(line_no as varchar)"
+          config:
+            enabled: "{{ var('ci_guards', false) | as_bool }}"
+    columns:
+      - name: connector
+        data_tests: [not_null]
+      - name: settlement_date
+        data_tests: [not_null]
+      - name: batch_id
+        data_tests: [not_null]
+      - name: part
+        data_tests: [not_null]
+      - name: event_type
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["settled", "payout"]
+      - name: external_ref
+        data_tests:
+          - not_null:
+              config:
+                where: "event_type = 'settled'"
+      - name: gross_minor
+        data_tests: [not_null]
+      - name: currency
+        data_tests: [not_null]
+      - name: fee_total_minor
+        data_tests: [not_null]
+      - name: net_minor
+        data_tests: [not_null]
+      - name: file_name
+        data_tests: [not_null]
+      - name: line_no
+        data_tests: [not_null]
+      - name: delivered_at
+        data_tests: [not_null]
+
+  - name: connector_cost
+    description: "Biểu phí acquirer (SCD2) từ ảnh chụp mới nhất giao tới hết ngày as_of giờ VN."
+    data_tests:
+      - scd2_no_overlap
+      - ibis_card_network_has_cost:
+          config:
+            enabled: "{{ var('ci_guards', false) | as_bool }}"
+    columns:
+      - name: connector
+        data_tests: [not_null]
+      - name: card_scheme
+        data_tests: [not_null]
+      - name: expected_fee_pct
+        data_tests: [not_null]
+      - name: expected_fixed_fee_minor
+        data_tests: [not_null]
+      - name: currency
+        data_tests: [not_null]
+      - name: settlement_delay_days
+        data_tests: [not_null]
+      - name: effective_from
+        data_tests: [not_null]
+      - name: data_origin
+        data_tests: [not_null]
+      - name: delivered_at
+        data_tests: [not_null]
+
+  - name: business_calendar
+    description: "Lịch ngày làm việc VN từ ảnh chụp mới nhất giao tới hết ngày as_of giờ VN."
+    columns:
+      - name: date
+        data_tests:
+          - not_null
+          - unique
+      - name: is_business_day
+        data_tests: [not_null]
+      - name: data_origin
+        data_tests: [not_null]
+      - name: delivered_at
+        data_tests: [not_null]
