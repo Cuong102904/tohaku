@@ -306,10 +306,31 @@ def test_bad_row_kept_verbatim() -> None:
     assert parsed_csv.sb_rows[2].fields[0] == "tx_ok"
 
 
-@pytest.mark.parametrize("payload", [b"", b"\xef\xbb\xbf"])
+@pytest.mark.parametrize("payload", [b"", b"\xef\xbb\xbf", b"\n", b"\r\n", b"\n\n"])
 def test_empty_file_rejected(payload: bytes) -> None:
     with pytest.raises(RejectedFile) as exc_info:
         parse_ibis("STL-20260401.01.002.CSV", payload)
+    assert exc_info.value.reason == "bad_structure"
+
+
+@pytest.mark.parametrize("section", ["header", "body", "footer", "footer_replace"])
+def test_embedded_blank_line_rejected(section: str) -> None:
+    base = _make_stl(
+        [_valid_sb_line()],
+        sf=(10000, 0, 200),
+        rf=(10000, 0, 200),
+        sc=1,
+        rc=1,
+        ff=1,
+    ).decode("utf-8")
+    lines = base.splitlines(keepends=True)
+    if section == "footer_replace":
+        lines[6] = "\n"
+    else:
+        insert_at = {"header": 2, "body": 4, "footer": 7}[section]
+        lines.insert(insert_at, "\n")
+    with pytest.raises(RejectedFile) as exc_info:
+        parse_ibis("STL-20260401.01.002.CSV", "".join(lines).encode("utf-8"))
     assert exc_info.value.reason == "bad_structure"
 
 

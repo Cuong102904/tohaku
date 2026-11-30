@@ -94,8 +94,8 @@ def _parse_csv_line(raw_line: str) -> list[str]:
     if raw_line.count('"') % 2 != 0:
         raise csv.Error("unbalanced quotes")
     rows = list(csv.reader([raw_line], strict=True))
-    if len(rows) != 1:
-        raise csv.Error("expected a single CSV record")
+    if len(rows) != 1 or not rows[0]:
+        raise csv.Error("expected a non-empty CSV record")
     return rows[0]
 
 
