@@ -17,6 +17,7 @@ class Domain(IntEnum):
     WORLD = 1
     ARRIVALS = 2
     ORDER = 3
+    SETTLE = 4
 
 
 def rng_for(seed: int, domain: Domain, *index: int) -> np.random.Generator:

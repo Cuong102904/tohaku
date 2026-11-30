@@ -246,3 +246,105 @@ def test_count_prints_event_counts(pg_dsn, tmp_path, capsys):
     assert main(["count", "--answers-dir", str(tmp_path), "--from", "2025-10-13", "--to", "2025-10-14"]) == 0
     counts = json.loads(capsys.readouterr().out)
     assert counts["public.payment_intent"]["c"] == count_rows(psycopg.connect(pg_dsn))["payment_intent"]
+
+
+def _tree_digests(root):
+    import hashlib
+
+    return {
+        str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in sorted(root.rglob("*"))
+        if p.is_file()
+    }
+
+
+def test_settle_twice_same_bytes(pg_dsn, tmp_path):
+    answers = tmp_path / "answers"
+    landing = tmp_path / "landing"
+    assert _backfill(pg_dsn, answers, "--from", "2026-03-16", "--to", "2026-03-30", "--truncate") == 0
+    run_info_before = (answers / "run_info.csv").read_bytes()
+
+    assert main(["settle", "--dsn", pg_dsn, "--landing-dir", str(landing), "--answers-dir", str(answers)]) == 0
+    first_landing = _tree_digests(landing)
+    first_mtimes = {
+        str(p.relative_to(landing)): p.stat().st_mtime
+        for p in sorted(landing.rglob("*"))
+        if p.is_file()
+    }
+    first_settle_answers = {
+        name: (answers / name).read_bytes()
+        for name in ("recon_breaks.csv", "file_events.csv", "settlement_expected.csv.gz")
+    }
+    assert first_landing
+    assert any(k.startswith("ibis/STL-") for k in first_landing)
+    assert any(k.startswith("reference/connector_cost/") for k in first_landing)
+    assert any(k.startswith("reference/business_calendar/") for k in first_landing)
+
+    assert main(["settle", "--dsn", pg_dsn, "--landing-dir", str(landing), "--answers-dir", str(answers),
+                 "--truncate"]) == 0
+    assert _tree_digests(landing) == first_landing
+    assert {
+        str(p.relative_to(landing)): p.stat().st_mtime
+        for p in sorted(landing.rglob("*"))
+        if p.is_file()
+    } == first_mtimes
+    assert (answers / "run_info.csv").read_bytes() == run_info_before
+    for name, before_bytes in first_settle_answers.items():
+        assert (answers / name).read_bytes() == before_bytes
+
+
+def test_settle_refuses_without_truncate(pg_dsn, tmp_path, capsys):
+    answers = tmp_path / "answers"
+    landing = tmp_path / "landing"
+    assert _backfill(pg_dsn, answers, "--from", "2025-10-13", "--to", "2025-10-15", "--truncate") == 0
+    assert main(["settle", "--dsn", pg_dsn, "--landing-dir", str(landing), "--answers-dir", str(answers)]) == 0
+    capsys.readouterr()
+    before = _tree_digests(landing)
+
+    assert main(["settle", "--dsn", pg_dsn, "--landing-dir", str(landing), "--answers-dir", str(answers)]) == 2
+    assert "--truncate" in capsys.readouterr().err
+    assert _tree_digests(landing) == before
+
+
+def test_settled_footers_match_bodies(pg_dsn, tmp_path):
+    import csv
+
+    from tohaku_sim.rng import Domain, rng_for
+    from tohaku_sim.settle.faults import build_files
+    from tohaku_sim.settle.plan import plan_settlement, read_ibis_captures
+    from tohaku_sim.writers.ibis_stl import render_stl, stl_file_name
+
+    answers = tmp_path / "answers"
+    landing = tmp_path / "landing"
+    assert _backfill(pg_dsn, answers, "--from", "2026-03-16", "--to", "2026-03-30", "--truncate") == 0
+    assert main(["settle", "--dsn", pg_dsn, "--landing-dir", str(landing), "--answers-dir", str(answers)]) == 0
+
+    with psycopg.connect(pg_dsn) as conn:
+        planned = plan_settlement(read_ibis_captures(conn))
+    specs, _, _ = build_files(planned, rng_for(SEED, Domain.SETTLE))
+
+    # Re-render every `normal` FileSpec and verify its footer totals and counts match its body.
+    normal_specs = [s for s in specs if s.kind == "normal"]
+    assert normal_specs
+    for spec in normal_specs:
+        rendered = render_stl(spec.settlement_date, spec.part, spec.lines, truncate_after=spec.truncate_after)
+        rows = list(csv.reader(rendered.decode("utf-8").splitlines()))
+        sb_rows = [r for r in rows if r[0] == "SB"]
+        cr_total = sum(int(r[9]) for r in sb_rows if len(r) == 22 and r[8] == "CR" and r[9].isdigit() and r[12].isdigit())
+        dr_total = sum(int(r[9]) for r in sb_rows if len(r) == 22 and r[8] == "DR" and r[9].isdigit() and r[12].isdigit())
+        fee_total = sum(int(r[12]) for r in sb_rows if len(r) == 22 and r[9].isdigit() and r[12].isdigit())
+        by_type = {r[0]: r for r in rows if r[0] in {"SF", "SC", "RF", "RC", "FF"}}
+        assert by_type["SF"] == ["SF", str(cr_total), str(dr_total), str(fee_total)]
+        assert by_type["RF"] == ["RF", str(cr_total), str(dr_total), str(fee_total)]
+        assert by_type["SC"] == ["SC", str(len(sb_rows))]
+        assert by_type["RC"] == ["RC", str(len(sb_rows))]
+        assert by_type["FF"] == ["FF", str(len(sb_rows))]
+
+    # Every file written on landing/ibis must also have matching footers (truncated was replaced by full_after_truncated).
+    latest_by_name = {stl_file_name(s.settlement_date, s.part): s for s in specs}
+    for path in sorted((landing / "ibis").glob("STL-*.CSV")):
+        spec = latest_by_name[path.name]
+        assert path.read_bytes() == render_stl(
+            spec.settlement_date, spec.part, spec.lines, truncate_after=spec.truncate_after
+        )
+

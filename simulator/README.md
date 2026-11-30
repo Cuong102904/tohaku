@@ -58,6 +58,36 @@ uv run --project simulator tohaku-sim count --from 2025-11-01 --to 2025-11-08   
 - Nếu DB đã có dữ liệu tới `--to` thì in `nothing to resume` và thoát 0.
 - `count` in JSON `{"public.<bảng>": {"c": n, "u": n}}` cho các ngày `[--from, --to)`: số event CDC `c`/`u` kỳ vọng.
 
+## Xuất settlement và bảng tham chiếu (`settle`)
+
+Chạy sau `backfill` để sinh file settlement Ibis (`STL`) và ảnh chụp bảng tham chiếu vào thư mục landing:
+
+```bash
+uv run --project simulator tohaku-sim settle                                     # dùng $TOHAKU_OLTP_DSN, ghi vào .data/landing/
+uv run --project simulator tohaku-sim settle --landing-dir .data/landing --truncate
+```
+
+- Tham số: `--landing-dir` (mặc định `.data/landing`), `--answers-dir` (mặc định `.data/answers`), `--seed` (mặc định `42`; dùng luồng RNG `Domain.SETTLE` tách riêng khỏi `backfill`), `--dsn` (mặc định `$TOHAKU_OLTP_DSN`), `--truncate`.
+- Nếu `landing/ibis/` đã có file mà không truyền `--truncate`, lệnh từ chối (exit `2`). Khi có `--truncate`, lệnh xóa `landing/ibis/`, `landing/reference/` và các đáp án của riêng `settle` (`recon_breaks.csv`, `file_events.csv`, `settlement_expected.csv.gz`), giữ nguyên đáp án của `backfill`.
+
+### Bộ mã sự kiện Ibis (`EVENT_CODES`, nhãn giả lập)
+
+Theo `docs/03` §3.2 (`OQ-03-04`), danh sách T-code thật của PayPal chưa kiểm chứng nên Ibis dùng bộ mã tự đặt (nhãn **giả lập**):
+
+| Sự kiện | Mã `transaction_event_code` | Chiều mặc định |
+|---|---|---|
+| `payment` | `I0001` | `CR` |
+| `payout` | `I0400` | `DR` |
+
+### Hợp đồng landing và đáp án của `settle`
+
+| Đường dẫn | Nội dung |
+|---|---|
+| `landing/ibis/STL-<yyyymmdd>.<NN>.002.CSV` | File settlement Ibis theo ngày quyết toán (`NN` = `01`, `02`); ghi nguyên tử qua file `.tmp`, `mtime` = thời điểm giao UTC (`delivered_at`, mặc định 06:00 giờ VN ngày quyết toán; file trễ/sửa có `mtime` sau). Số tiền minor unit không dấu; phí làm tròn half-up theo `connector_cost`. |
+| `landing/reference/connector_cost/connector_cost_<yyyymmdd>.csv` | Ảnh chụp đầy đủ các dòng SCD2 của Ibis (`connector, card_scheme, region_type, card_funding, expected_fee_pct, expected_fixed_fee_minor, currency, settlement_delay_days, effective_from, effective_to, data_origin`). |
+| `landing/reference/business_calendar/business_calendar_<yyyymmdd>.csv` | Lịch ngày làm việc VN phủ `2025-10-01` → `2026-12-31` (`date, is_business_day, holiday_name, data_origin`). |
+| `answers/recon_breaks.csv`, `answers/file_events.csv`, `answers/settlement_expected.csv.gz` | Đáp án đối soát và sự kiện file cho bộ test kiểm tra; nền tảng dữ liệu không đọc thư mục này. |
+
 ## Test
 
 ```bash

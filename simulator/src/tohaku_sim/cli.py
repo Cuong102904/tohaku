@@ -1,9 +1,10 @@
-"""Command line: `tohaku-sim backfill`, `check`, `trace` and `count`."""
+"""Command line: `tohaku-sim backfill`, `settle`, `check`, `trace` and `count`."""
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import shutil
 import sys
 import time
 from datetime import date
@@ -17,10 +18,16 @@ from tohaku_sim.checks.summary import build_summary
 from tohaku_sim.clock import vn_datetime
 from tohaku_sim.config import DEFAULT_CONFIG_PATH, load_config
 from tohaku_sim.engine import build_world, run_backfill
+from tohaku_sim.rng import Domain, rng_for
+from tohaku_sim.settle.faults import build_files
+from tohaku_sim.settle.plan import plan_settlement, read_ibis_captures, vn_date
 from tohaku_sim.trace import db_final_states, find_order, format_trace, read_run_info, resimulate
 from tohaku_sim.writers.answers import (
     EventCounter, OrdersIndex, count_events, read_run_identity, write_answers, write_run_identity,
+    write_settle_answers,
 )
+from tohaku_sim.writers.ibis_stl import render_stl, stl_file_name
+from tohaku_sim.writers.landing import export_reference, write_atomic
 from tohaku_sim.writers.postgres import PostgresSink, count_rows, resume_point, truncate
 
 
@@ -55,12 +62,20 @@ def _parser() -> argparse.ArgumentParser:
     count.add_argument("--answers-dir", type=Path, default=Path(".data/answers"))
     count.add_argument("--from", dest="day_from", type=date.fromisoformat, required=True)
     count.add_argument("--to", dest="day_to", type=date.fromisoformat, required=True)
+
+    settle = sub.add_parser("settle", help="Generate Ibis STL files, reference CSVs, and settlement answers")
+    common(settle)
+    settle.add_argument("--landing-dir", type=Path, default=Path(".data/landing"))
+    settle.add_argument("--seed", type=int, default=42)
+    settle.add_argument("--truncate", action="store_true",
+                        help="delete existing landing/ibis, landing/reference, and settle answers first")
     return parser
 
 
 # Answer files of a previous run; removed so an interrupted run never leaves them beside a partial index.
 # run_identity.json stays: a resume after a crash needs it.
 _STALE_ANSWER_FILES = ("run_info.csv", "expected_stats.json", "demo_orders.csv", "summary.md", "event_counts.csv")
+_SETTLE_ANSWER_FILES = ("recon_breaks.csv", "file_events.csv", "settlement_expected.csv.gz")
 
 
 def _backfill(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
@@ -158,6 +173,49 @@ def _trace(args: argparse.Namespace) -> int:
     return 1 if "MISMATCH" in report else 0
 
 
+def _settle(args: argparse.Namespace) -> int:
+    ibis_dir = args.landing_dir / "ibis"
+    if not args.truncate and ibis_dir.exists() and any(p.is_file() for p in ibis_dir.rglob("*")):
+        print(f"{ibis_dir} is not empty; rerun with --truncate to regenerate", file=sys.stderr)
+        return 2
+
+    with psycopg.connect(args.dsn) as conn:
+        captures = read_ibis_captures(conn)
+
+    planned = plan_settlement(captures)
+    specs, breaks, file_events = build_files(planned, rng_for(args.seed, Domain.SETTLE))
+
+    if args.truncate:
+        shutil.rmtree(ibis_dir, ignore_errors=True)
+        shutil.rmtree(args.landing_dir / "reference", ignore_errors=True)
+        for name in _SETTLE_ANSWER_FILES:
+            (args.answers_dir / name).unlink(missing_ok=True)
+
+    ref_as_of = (
+        min(vn_date(c.captured_at_utc) for c in captures)
+        if captures
+        else load_config(args.config).window_start
+    )
+    ref_paths = export_reference(args.landing_dir, ref_as_of)
+
+    ibis_dir.mkdir(parents=True, exist_ok=True)
+    for spec in specs:
+        data = render_stl(
+            spec.settlement_date,
+            spec.part,
+            spec.lines,
+            truncate_after=spec.truncate_after,
+        )
+        write_atomic(ibis_dir / stl_file_name(spec.settlement_date, spec.part), data, spec.delivered_at)
+
+    write_settle_answers(args.answers_dir, breaks, file_events, specs, planned)
+    print(
+        f"settle ibis: {len(captures)} captures, {len(specs)} deliveries, "
+        f"{len(breaks)} breaks, {len(ref_paths)} reference files"
+    )
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
@@ -169,6 +227,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("no database: pass --dsn or set TOHAKU_OLTP_DSN")
     if args.command == "backfill":
         return _backfill(args, parser)
+    if args.command == "settle":
+        return _settle(args)
     return _check(args)
 
 
