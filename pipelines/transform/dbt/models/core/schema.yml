@@ -57,6 +57,9 @@ models:
             column_name: "file_name || '|' || cast(line_no as varchar)"
           config:
             enabled: "{{ var('ci_guards', false) | as_bool }}"
+      - batch_net_equals_payout:
+          config:
+            severity: warn
     columns:
       - name: connector
         data_tests: [not_null]
@@ -131,4 +134,101 @@ models:
       - name: data_origin
         data_tests: [not_null]
       - name: delivered_at
+        data_tests: [not_null]
+
+  - name: recon_run_input
+    description: "Tham số và watermark đầu run của một lần chạy đối soát (bản stub ở Task 10, thay bởi Task 11)."
+    columns:
+      - name: run_id
+        data_tests: [not_null]
+      - name: as_of
+        data_tests: [not_null]
+
+  - name: recon_capture_event
+    description: "Một dòng cho mỗi attempt Ibis đã từng charged (phiên bản charged đầu tiên theo source_lsn), kèm hạn quyết toán và phí kỳ vọng."
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "connector || '|' || connector_transaction_id"
+          config:
+            enabled: "{{ var('ci_guards', false) | as_bool }}"
+    columns:
+      - name: connector
+        data_tests: [not_null]
+      - name: connector_transaction_id
+        data_tests: [not_null]
+      - name: attempt_id
+        data_tests: [not_null]
+      - name: merchant_id
+        data_tests: [not_null]
+      - name: event_date_vn
+        data_tests: [not_null]
+      - name: due_date
+        data_tests: [not_null]
+      - name: gross_minor
+        data_tests: [not_null]
+      - name: expected_fee_minor
+        data_tests: [not_null]
+
+  - name: recon_internal
+    description: "Kết quả đối soát theo từng sự kiện capture Ibis tính tới hết ngày as_of giờ VN."
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "connector || '|' || connector_transaction_id"
+          config:
+            enabled: "{{ var('ci_guards', false) | as_bool }}"
+    columns:
+      - name: connector
+        data_tests: [not_null]
+      - name: connector_transaction_id
+        data_tests: [not_null]
+      - name: event_date_vn
+        data_tests: [not_null]
+      - name: due_date
+        data_tests: [not_null]
+      - name: gross_minor
+        data_tests: [not_null]
+      - name: expected_fee_minor
+        data_tests: [not_null]
+      - name: status
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["matched", "matched_with_diff", "pending", "missing_in_file"]
+      - name: diff_type
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["amount", "fee", "both"]
+              config:
+                where: "diff_type is not null"
+      - name: as_of
+        data_tests: [not_null]
+
+  - name: recon_file_line
+    description: "Kết quả đối soát theo từng dòng settled trong settlement_line tính tới hết ngày as_of giờ VN."
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "file_name || '|' || cast(line_no as varchar)"
+          config:
+            enabled: "{{ var('ci_guards', false) | as_bool }}"
+    columns:
+      - name: file_name
+        data_tests: [not_null]
+      - name: line_no
+        data_tests: [not_null]
+      - name: settlement_date
+        data_tests: [not_null]
+      - name: external_ref
+        data_tests: [not_null]
+      - name: status
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["matched", "missing_internal", "duplicate"]
+      - name: as_of
         data_tests: [not_null]

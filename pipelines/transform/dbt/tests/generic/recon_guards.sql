@@ -62,3 +62,16 @@ WHERE a.connector = 'ibis'
     )
   )
 {% endtest %}
+
+{% test batch_net_equals_payout(model) %}
+SELECT
+  connector,
+  batch_id,
+  currency,
+  SUM(CASE WHEN event_type = 'settled' THEN net_minor ELSE 0 END) AS settled_net_minor,
+  -SUM(CASE WHEN event_type = 'payout' THEN net_minor ELSE 0 END) AS payout_minor
+FROM {{ model }}
+GROUP BY connector, batch_id, currency
+HAVING SUM(CASE WHEN event_type = 'payout' THEN 1 ELSE 0 END) > 0
+   AND SUM(net_minor) <> 0
+{% endtest %}
