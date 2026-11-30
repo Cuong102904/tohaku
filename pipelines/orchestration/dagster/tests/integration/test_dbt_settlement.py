@@ -1,0 +1,918 @@
+"""Integration tests for dbt settlement_line, reference tables, and fee_minor macro (Task 9)."""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+import json
+import os
+import subprocess
+import sys
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from support.lake import LakeFixture
+from support.runid import new_run_id
+
+from tohaku_lake import trino
+from tohaku_lake.landing.ibis import SB_FIELDS
+from tohaku_lake.landing.ingest import ingest_file
+from tohaku_lake.landing.store import append_rows, ensure_tables, rest_catalog
+from tohaku_lake.settings import Settings
+from tohaku_lake.sources import qualified
+
+pytestmark = pytest.mark.lake
+
+SETTINGS = Settings.from_env()
+REPO = Path(__file__).resolve().parents[5]
+DBT_PROJECT = REPO / "pipelines" / "transform" / "dbt"
+DBT_PROFILES = REPO / "pipelines" / "orchestration" / "dagster" / "dbt_profiles"
+
+# Fixed table of cases matching simulator/tests/unit/test_connector_cost.py::test_fee_minor_rounds_half_up
+FEE_CASES: tuple[tuple[int, str, int, int], ...] = (
+    (1, "2.5000", 0, 0),
+    (20, "2.5000", 0, 1),
+    (60, "2.5000", 0, 2),
+    (1000, "2.0000", 25, 45),
+    (0, "2.0000", 25, 25),
+    (150000, "1.8500", 500, 3275),
+    (50, "0.9999", 0, 0),
+    (50, "1.0001", 0, 1),
+    (1999999999, "2.6000", 1500, 52001500),
+)
+
+
+def _sb_line(
+    tx_id: str,
+    *,
+    event_code: str = "I0001",
+    direction: str = "CR",
+    gross: str = "10000",
+    currency: str = "VND",
+    fee: str = "200",
+    completed_at: str = "2026-04-01T01:00:00Z",
+) -> str:
+    buf = io.StringIO()
+    writer = csv.writer(buf, quoting=csv.QUOTE_NONNUMERIC, lineterminator="")
+    writer.writerow(
+        [
+            "SB",
+            tx_id,
+            "",
+            "",
+            "",
+            event_code,
+            "2026-04-01T00:00:00Z",
+            completed_at,
+            direction,
+            gross,
+            currency,
+            "DR",
+            fee,
+            currency,
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+        ]
+    )
+    return buf.getvalue()
+
+
+def _make_stl(
+    *,
+    batch_id: str,
+    part: int,
+    sb_raw_lines: list[str],
+    sf: tuple[int, int, int],
+    sc: int | None = None,
+    truncate_lines: int | None = None,
+) -> bytes:
+    file_name = f"STL-{batch_id}.{part:02d}.002.CSV"
+    batch_date = f"{batch_id[:4]}-{batch_id[4:6]}-{batch_id[6:8]}"
+    part_str = f"{part:02d}"
+    count = len(sb_raw_lines) if sc is None else sc
+
+    buf = io.StringIO()
+    writer = csv.writer(buf, quoting=csv.QUOTE_NONNUMERIC, lineterminator="\n")
+    writer.writerow(["RH", batch_date, "ibis", "STL", "002"])
+    writer.writerow(["FH", file_name, part_str, batch_date])
+    writer.writerow(["SH", batch_date, part_str])
+    writer.writerow(["CH", *SB_FIELDS])
+    emitted = sb_raw_lines if truncate_lines is None else sb_raw_lines[:truncate_lines]
+    for raw in emitted:
+        buf.write(raw + "\n")
+    writer.writerow(["SF", *sf])
+    writer.writerow(["SC", count])
+    writer.writerow(["RF", *sf])
+    writer.writerow(["RC", count])
+    writer.writerow(["FF", count])
+    return buf.getvalue().encode("utf-8")
+
+
+def _write_file(path: Path, data: bytes, delivered_at: datetime) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    ts = delivered_at.astimezone(UTC).timestamp()
+    os.utime(path, (ts, ts))
+    return path
+
+
+def _dbt(
+    lake: LakeFixture,
+    target_dir: Path,
+    *args: str,
+    variables: dict | None = None,
+    include_schema_prefix: bool = True,
+    check: bool = True,
+) -> str:
+    merged_vars: dict = dict(variables or {})
+    if include_schema_prefix:
+        merged_vars.setdefault("schema_prefix", lake.prefix)
+    cmd = [
+        str(Path(sys.executable).parent / "dbt"),
+        *args,
+        "--project-dir",
+        str(DBT_PROJECT),
+        "--profiles-dir",
+        str(DBT_PROFILES),
+        "--no-partial-parse",
+        "--target-path",
+        str(target_dir),
+        "--log-path",
+        str(target_dir / "logs"),
+    ]
+    if merged_vars:
+        cmd.extend(["--vars", json.dumps(merged_vars)])
+    result = subprocess.run(cmd, capture_output=True, text=True, cwd=DBT_PROJECT)
+    output = f"{result.stdout}\n{result.stderr}"
+    if check:
+        assert result.returncode == 0, f"dbt {args} failed:\n{output}"
+    return output
+
+
+@pytest.fixture
+def lake_env(tmp_path: Path) -> Iterator[tuple[LakeFixture, object, Path, Path]]:
+    fixture = LakeFixture(new_run_id())
+    fixture.create_namespaces()
+    catalog = rest_catalog(settings=SETTINGS)
+    ensure_tables(catalog, fixture.raw_namespace)
+    landing_root = tmp_path / "landing"
+    target_dir = tmp_path / "dbt_target"
+    try:
+        yield fixture, catalog, landing_root, target_dir
+    finally:
+        fixture.drop_namespaces()
+
+
+def _seed_reference_snapshots(
+    catalog: object, raw_ns: str, landing_root: Path, delivered_at: datetime
+) -> None:
+    cost_path = _write_file(
+        landing_root / "reference" / "connector_cost" / "connector_cost_20260401.csv",
+        (
+            b"connector,card_scheme,region_type,card_funding,expected_fee_pct,"
+            b"expected_fixed_fee_minor,currency,settlement_delay_days,effective_from,"
+            b"effective_to,data_origin\n"
+            b"ibis,Visa,,,2.1000,1000,VND,3,2025-10-01,2026-04-01,reference_pattern\n"
+            b"ibis,Visa,,,2.2500,1000,VND,3,2026-04-01,,reference_pattern\n"
+            b"ibis,Mastercard,,,2.3500,1000,VND,3,2026-04-01,,reference_pattern\n"
+            b"ibis,JCB,,,2.6000,1500,VND,3,2026-04-01,,simulated\n"
+            b"ibis,Napas,,,1.6500,500,VND,3,2026-04-01,,simulated\n"
+        ),
+        delivered_at,
+    )
+    cal_path = _write_file(
+        landing_root / "reference" / "business_calendar" / "business_calendar_20260401.csv",
+        (
+            b"date,is_business_day,holiday_name,data_origin\n"
+            b"2026-04-01,true,,simulated\n"
+            b"2026-04-30,false,Reunification Day,simulated\n"
+        ),
+        delivered_at,
+    )
+    ingest_file(catalog, raw_ns, landing_root, cost_path, delivered_at + timedelta(minutes=1))
+    ingest_file(catalog, raw_ns, landing_root, cal_path, delivered_at + timedelta(minutes=1))
+
+
+def test_correction_replaces_whole_batch(lake_env) -> None:
+    lake, catalog, root, target_dir = lake_env
+    t_orig = datetime(2026, 4, 1, 23, 0, tzinfo=UTC)  # 2026-04-02 06:00 VN
+    t_corr = datetime(2026, 4, 2, 5, 0, tzinfo=UTC)  # 2026-04-02 12:00 VN
+
+    orig = _make_stl(
+        batch_id="20260402",
+        part=1,
+        sb_raw_lines=[
+            _sb_line("tx_orig_only", gross="10000", fee="200"),
+            _sb_line("tx_shared", gross="20000", fee="400", completed_at="2026-04-01T01:00:00Z"),
+            _sb_line("payout_orig", event_code="I0400", direction="DR", gross="29400", fee="0"),
+        ],
+        sf=(30000, 29400, 600),
+    )
+    corr = _make_stl(
+        batch_id="20260402",
+        part=1,
+        sb_raw_lines=[
+            _sb_line("tx_shared", gross="20000", fee="400", completed_at="2026-04-01T02:00:00Z"),
+            _sb_line("tx_corr_new", gross="50000", fee="1000"),
+            _sb_line("payout_corr", event_code="I0400", direction="DR", gross="68600", fee="0"),
+        ],
+        sf=(70000, 68600, 1400),
+    )
+
+    p1 = _write_file(root / "ibis" / "orig" / "STL-20260402.01.002.CSV", orig, t_orig)
+    ingest_file(catalog, lake.raw_namespace, root, p1, t_orig + timedelta(minutes=1))
+    p2 = _write_file(root / "ibis" / "corr" / "STL-20260402.01.002.CSV", corr, t_corr)
+    ingest_file(catalog, lake.raw_namespace, root, p2, t_corr + timedelta(minutes=1))
+
+    _dbt(
+        lake,
+        target_dir,
+        "build",
+        "--select",
+        "+settlement_line",
+        "connector_cost",
+        "business_calendar",
+        variables={"as_of": "2026-05-15"},
+    )
+
+    rows = trino.query(
+        f"SELECT external_ref, gross_minor, fee_total_minor, net_minor, delivered_at "
+        f"FROM {qualified('core', 'settlement_line', lake.prefix)} ORDER BY line_no",
+        SETTINGS.trino_url,
+    )
+    assert [r[0] for r in rows] == ["tx_shared", "tx_corr_new", "payout_corr"]
+    assert all(r[4].astimezone(UTC) == t_corr for r in rows)
+
+
+def test_single_part_correction_drops_old_second_part(lake_env) -> None:
+    lake, catalog, root, target_dir = lake_env
+    t_p1 = datetime(2026, 4, 2, 23, 0, tzinfo=UTC)
+    t_p2 = datetime(2026, 4, 2, 23, 5, tzinfo=UTC)
+    t_corr = datetime(2026, 4, 3, 4, 0, tzinfo=UTC)
+
+    orig_p1 = _make_stl(
+        batch_id="20260403",
+        part=1,
+        sb_raw_lines=[_sb_line("tx_p1_old", gross="10000", fee="200")],
+        sf=(10000, 0, 200),
+    )
+    orig_p2 = _make_stl(
+        batch_id="20260403",
+        part=2,
+        sb_raw_lines=[
+            _sb_line("tx_p2_old", gross="20000", fee="400"),
+            _sb_line("payout_old", event_code="I0400", direction="DR", gross="29400", fee="0"),
+        ],
+        sf=(20000, 29400, 400),
+    )
+    corr_p1 = _make_stl(
+        batch_id="20260403",
+        part=1,
+        sb_raw_lines=[
+            _sb_line("tx_corr_only", gross="15000", fee="300"),
+            _sb_line("payout_corr", event_code="I0400", direction="DR", gross="14700", fee="0"),
+        ],
+        sf=(15000, 14700, 300),
+    )
+
+    for sub, name, data, dt in (
+        ("v1", "STL-20260403.01.002.CSV", orig_p1, t_p1),
+        ("v1", "STL-20260403.02.002.CSV", orig_p2, t_p2),
+        ("v2", "STL-20260403.01.002.CSV", corr_p1, t_corr),
+    ):
+        path = _write_file(root / "ibis" / sub / name, data, dt)
+        ingest_file(catalog, lake.raw_namespace, root, path, dt + timedelta(minutes=1))
+
+    _dbt(
+        lake,
+        target_dir,
+        "build",
+        "--select",
+        "+settlement_line",
+        "connector_cost",
+        "business_calendar",
+        variables={"as_of": "2026-05-15"},
+    )
+
+    rows = trino.query(
+        f"SELECT part, external_ref FROM {qualified('core', 'settlement_line', lake.prefix)} ORDER BY part, line_no",
+        SETTINGS.trino_url,
+    )
+    assert rows == [(1, "tx_corr_only"), (1, "payout_corr")]
+
+
+def test_correction_with_earlier_mtime_still_wins_by_delivered_at(lake_env) -> None:
+    lake, catalog, root, target_dir = lake_env
+    t_early = datetime(2026, 4, 3, 23, 0, tzinfo=UTC)
+    t_late = datetime(2026, 4, 4, 3, 0, tzinfo=UTC)
+
+    early_file = _make_stl(
+        batch_id="20260404",
+        part=1,
+        sb_raw_lines=[
+            _sb_line("tx_early", gross="10000", fee="200"),
+            _sb_line("payout_early", event_code="I0400", direction="DR", gross="9800", fee="0"),
+        ],
+        sf=(10000, 9800, 200),
+    )
+    late_file = _make_stl(
+        batch_id="20260404",
+        part=1,
+        sb_raw_lines=[
+            _sb_line("tx_late_wins", gross="30000", fee="600"),
+            _sb_line("payout_late", event_code="I0400", direction="DR", gross="29400", fee="0"),
+        ],
+        sf=(30000, 29400, 600),
+    )
+
+    # Reverse ingestion order: ingest newer delivered_at FIRST, older delivered_at SECOND.
+    p_late = _write_file(root / "ibis" / "late" / "STL-20260404.01.002.CSV", late_file, t_late)
+    ingest_file(catalog, lake.raw_namespace, root, p_late, datetime(2026, 4, 5, 0, 0, tzinfo=UTC))
+
+    p_early = _write_file(root / "ibis" / "early" / "STL-20260404.01.002.CSV", early_file, t_early)
+    ingest_file(catalog, lake.raw_namespace, root, p_early, datetime(2026, 4, 5, 1, 0, tzinfo=UTC))
+
+    _dbt(
+        lake,
+        target_dir,
+        "build",
+        "--select",
+        "+settlement_line",
+        "connector_cost",
+        "business_calendar",
+        variables={"as_of": "2026-05-15"},
+    )
+
+    refs = [
+        r[0]
+        for r in trino.query(
+            f"SELECT external_ref FROM {qualified('core', 'settlement_line', lake.prefix)} ORDER BY line_no",
+            SETTINGS.trino_url,
+        )
+    ]
+    assert refs == ["tx_late_wins", "payout_late"]
+
+
+def test_file_delivered_after_as_of_is_invisible(lake_env) -> None:
+    lake, catalog, root, target_dir = lake_env
+    # 2026-04-10 23:59:59 VN == 2026-04-10 16:59:59 UTC (visible at as_of=2026-04-10)
+    # 2026-04-11 00:00:00 VN == 2026-04-10 17:00:00 UTC (invisible at as_of=2026-04-10, visible at 2026-04-11)
+    t_before_cutoff = datetime(2026, 4, 10, 16, 59, 59, tzinfo=UTC)
+    t_after_cutoff = datetime(2026, 4, 10, 17, 0, 0, tzinfo=UTC)
+
+    f1 = _make_stl(
+        batch_id="20260410",
+        part=1,
+        sb_raw_lines=[
+            _sb_line("tx_apr10", gross="10000", fee="200"),
+            _sb_line("payout_apr10", event_code="I0400", direction="DR", gross="9800", fee="0"),
+        ],
+        sf=(10000, 9800, 200),
+    )
+    f2_corr = _make_stl(
+        batch_id="20260410",
+        part=1,
+        sb_raw_lines=[
+            _sb_line("tx_apr10_corr", gross="20000", fee="400"),
+            _sb_line(
+                "payout_apr10_corr", event_code="I0400", direction="DR", gross="19600", fee="0"
+            ),
+        ],
+        sf=(20000, 19600, 400),
+    )
+
+    p1 = _write_file(root / "ibis" / "b1" / "STL-20260410.01.002.CSV", f1, t_before_cutoff)
+    p2 = _write_file(root / "ibis" / "b2" / "STL-20260410.01.002.CSV", f2_corr, t_after_cutoff)
+    ingest_file(catalog, lake.raw_namespace, root, p1, datetime(2026, 4, 12, 0, 0, tzinfo=UTC))
+    ingest_file(catalog, lake.raw_namespace, root, p2, datetime(2026, 4, 12, 0, 1, tzinfo=UTC))
+
+    _dbt(
+        lake,
+        target_dir,
+        "build",
+        "--select",
+        "+settlement_line",
+        "connector_cost",
+        "business_calendar",
+        variables={"as_of": "2026-04-10"},
+    )
+    refs_apr10 = [
+        r[0]
+        for r in trino.query(
+            f"SELECT external_ref FROM {qualified('core', 'settlement_line', lake.prefix)} ORDER BY line_no",
+            SETTINGS.trino_url,
+        )
+    ]
+    assert refs_apr10 == ["tx_apr10", "payout_apr10"]
+
+    _dbt(
+        lake,
+        target_dir,
+        "build",
+        "--select",
+        "+settlement_line",
+        "connector_cost",
+        "business_calendar",
+        variables={"as_of": "2026-04-11"},
+    )
+    refs_apr11 = [
+        r[0]
+        for r in trino.query(
+            f"SELECT external_ref FROM {qualified('core', 'settlement_line', lake.prefix)} ORDER BY line_no",
+            SETTINGS.trino_url,
+        )
+    ]
+    assert refs_apr11 == ["tx_apr10_corr", "payout_apr10_corr"]
+
+
+def test_rejected_file_never_current(lake_env) -> None:
+    lake, catalog, root, target_dir = lake_env
+    t_good = datetime(2026, 4, 5, 23, 0, tzinfo=UTC)
+    t_bad = datetime(2026, 4, 6, 5, 0, tzinfo=UTC)
+
+    good = _make_stl(
+        batch_id="20260406",
+        part=1,
+        sb_raw_lines=[
+            _sb_line("tx_good_kept", gross="10000", fee="200"),
+            _sb_line("payout_good", event_code="I0400", direction="DR", gross="9800", fee="0"),
+        ],
+        sf=(10000, 9800, 200),
+    )
+    truncated = _make_stl(
+        batch_id="20260406",
+        part=1,
+        sb_raw_lines=[
+            _sb_line("tx_truncated_1", gross="10000", fee="200"),
+            _sb_line("tx_truncated_2", gross="20000", fee="400"),
+        ],
+        sf=(30000, 0, 600),
+        truncate_lines=1,
+    )
+
+    p_good = _write_file(root / "ibis" / "good" / "STL-20260406.01.002.CSV", good, t_good)
+    p_bad = _write_file(root / "ibis" / "bad" / "STL-20260406.01.002.CSV", truncated, t_bad)
+    assert ingest_file(catalog, lake.raw_namespace, root, p_good, t_good).status == "loaded"
+    assert ingest_file(catalog, lake.raw_namespace, root, p_bad, t_bad).status == "rejected"
+
+    # Also simulate an unmatched rejected file whose lines might somehow exist in raw.ibis_stl_line
+    # without status='loaded' in raw.landing_file.
+    rejected_hash = hashlib.sha256(truncated).hexdigest()
+    append_rows(
+        catalog,
+        lake.raw_namespace,
+        "ibis_stl_line",
+        [
+            {
+                "file_hash": rejected_hash,
+                "file_name": "STL-20260406.01.002.CSV",
+                "line_no": 5,
+                "raw_line": "SB,tx_rejected_phantom",
+                "field_count": 21,
+                "fields": [
+                    "tx_rejected_phantom",
+                    "",
+                    "",
+                    "",
+                    "I0001",
+                    "2026-04-06T00:00:00Z",
+                    "2026-04-06T00:00:00Z",
+                    "CR",
+                    "99999",
+                    "VND",
+                    "DR",
+                    "100",
+                    "VND",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                ],
+                "ingested_at": t_bad,
+            }
+        ],
+    )
+
+    _dbt(
+        lake,
+        target_dir,
+        "build",
+        "--select",
+        "+settlement_line",
+        "connector_cost",
+        "business_calendar",
+        variables={"as_of": "2026-05-15"},
+    )
+
+    refs = [
+        r[0]
+        for r in trino.query(
+            f"SELECT external_ref FROM {qualified('core', 'settlement_line', lake.prefix)} ORDER BY line_no",
+            SETTINGS.trino_url,
+        )
+    ]
+    assert refs == ["tx_good_kept", "payout_good"]
+
+
+def test_parts_of_same_day_both_current(lake_env) -> None:
+    lake, catalog, root, target_dir = lake_env
+    t_p1 = datetime(2026, 4, 6, 23, 0, tzinfo=UTC)
+    t_p2 = datetime(2026, 4, 6, 23, 5, tzinfo=UTC)
+
+    p1_bytes = _make_stl(
+        batch_id="20260407",
+        part=1,
+        sb_raw_lines=[_sb_line("tx_part1", gross="10000", fee="200")],
+        sf=(10000, 0, 200),
+    )
+    p2_bytes = _make_stl(
+        batch_id="20260407",
+        part=2,
+        sb_raw_lines=[
+            _sb_line("tx_part2", gross="20000", fee="400"),
+            _sb_line("payout_part2", event_code="I0400", direction="DR", gross="29400", fee="0"),
+        ],
+        sf=(20000, 29400, 400),
+    )
+
+    p1 = _write_file(root / "ibis" / "STL-20260407.01.002.CSV", p1_bytes, t_p1)
+    p2 = _write_file(root / "ibis" / "STL-20260407.02.002.CSV", p2_bytes, t_p2)
+    ingest_file(catalog, lake.raw_namespace, root, p1, t_p1 + timedelta(minutes=1))
+    ingest_file(catalog, lake.raw_namespace, root, p2, t_p2 + timedelta(minutes=1))
+
+    _dbt(
+        lake,
+        target_dir,
+        "build",
+        "--select",
+        "+settlement_line",
+        "connector_cost",
+        "business_calendar",
+        variables={"as_of": "2026-05-15"},
+    )
+
+    rows = trino.query(
+        f"SELECT part, external_ref FROM {qualified('core', 'settlement_line', lake.prefix)} ORDER BY part, line_no",
+        SETTINGS.trino_url,
+    )
+    assert rows == [(1, "tx_part1"), (2, "tx_part2"), (2, "payout_part2")]
+
+
+def test_physical_duplicates_collapsed(lake_env) -> None:
+    lake, catalog, root, target_dir = lake_env
+    t_deliv = datetime(2026, 4, 7, 23, 0, tzinfo=UTC)
+
+    stl_bytes = _make_stl(
+        batch_id="20260408",
+        part=1,
+        sb_raw_lines=[
+            _sb_line("tx_dup_1", gross="10000", fee="200"),
+            _sb_line("payout_dup", event_code="I0400", direction="DR", gross="9800", fee="0"),
+        ],
+        sf=(10000, 9800, 200),
+    )
+    path = _write_file(root / "ibis" / "STL-20260408.01.002.CSV", stl_bytes, t_deliv)
+    file_hash = hashlib.sha256(stl_bytes).hexdigest()
+
+    # Simulate a crash after writing ibis_stl_line before landing_file was written, followed by retry.
+    append_rows(
+        catalog,
+        lake.raw_namespace,
+        "ibis_stl_line",
+        [
+            {
+                "file_hash": file_hash,
+                "file_name": "STL-20260408.01.002.CSV",
+                "line_no": 5,
+                "raw_line": "SB,tx_dup_1",
+                "field_count": 21,
+                "fields": [
+                    "tx_dup_1",
+                    "",
+                    "",
+                    "",
+                    "I0001",
+                    "2026-04-08T00:00:00Z",
+                    "2026-04-08T00:00:00Z",
+                    "CR",
+                    "10000",
+                    "VND",
+                    "DR",
+                    "200",
+                    "VND",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                ],
+                "ingested_at": t_deliv,
+            }
+        ],
+    )
+    ingest_file(catalog, lake.raw_namespace, root, path, t_deliv + timedelta(minutes=5))
+
+    raw_line_count = trino.query(
+        f"SELECT count(*) FROM {qualified('raw', 'ibis_stl_line', lake.prefix)} WHERE line_no = 5",
+        SETTINGS.trino_url,
+    )[0][0]
+    assert raw_line_count == 2
+
+    _dbt(
+        lake,
+        target_dir,
+        "build",
+        "--select",
+        "+settlement_line",
+        "connector_cost",
+        "business_calendar",
+        variables={"as_of": "2026-05-15"},
+    )
+    _dbt(
+        lake,
+        target_dir,
+        "test",
+        "--select",
+        "settlement_line",
+        variables={"as_of": "2026-05-15", "ci_guards": True},
+    )
+
+    rows = trino.query(
+        f"SELECT external_ref, line_no FROM {qualified('core', 'settlement_line', lake.prefix)} ORDER BY line_no",
+        SETTINGS.trino_url,
+    )
+    assert rows == [("tx_dup_1", 5), ("payout_dup", 6)]
+
+
+def test_bad_rows_excluded(lake_env) -> None:
+    lake, catalog, root, target_dir = lake_env
+    t_deliv = datetime(2026, 4, 8, 23, 0, tzinfo=UTC)
+
+    bad_short = '"SB","bad_short","only_two_fields"'
+    bad_non_int = _sb_line("bad_non_int", gross="12.50", fee="100")
+    bad_neg = _sb_line("bad_neg", gross="-500", fee="100")
+    bad_dir = _sb_line("bad_dir", direction="XX", gross="500", fee="10")
+    good_tx = _sb_line("tx_valid", gross="10000", fee="200")
+    good_payout = _sb_line(
+        "payout_valid", event_code="I0400", direction="DR", gross="9800", fee="0"
+    )
+
+    stl_bytes = _make_stl(
+        batch_id="20260409",
+        part=1,
+        sb_raw_lines=[bad_short, bad_non_int, bad_neg, bad_dir, good_tx, good_payout],
+        sf=(10000, 9800, 200),
+        sc=6,
+    )
+    path = _write_file(root / "ibis" / "STL-20260409.01.002.CSV", stl_bytes, t_deliv)
+    res = ingest_file(catalog, lake.raw_namespace, root, path, t_deliv + timedelta(minutes=1))
+    assert res.status == "loaded"
+    assert res.bad_rows == 4
+
+    _dbt(
+        lake,
+        target_dir,
+        "build",
+        "--select",
+        "+settlement_line",
+        "connector_cost",
+        "business_calendar",
+        variables={"as_of": "2026-05-15"},
+    )
+
+    rows = trino.query(
+        f"SELECT external_ref, gross_minor, fee_total_minor, net_minor "
+        f"FROM {qualified('core', 'settlement_line', lake.prefix)} ORDER BY line_no",
+        SETTINGS.trino_url,
+    )
+    assert rows == [("tx_valid", 10000, 200, 9800), ("payout_valid", -9800, 0, -9800)]
+
+
+def test_cr_dr_sign(lake_env) -> None:
+    lake, catalog, root, target_dir = lake_env
+    t_deliv = datetime(2026, 4, 11, 23, 0, tzinfo=UTC)
+
+    stl_bytes = _make_stl(
+        batch_id="20260412",
+        part=1,
+        sb_raw_lines=[
+            _sb_line("tx_cr", event_code="I0001", direction="CR", gross="150000", fee="2700"),
+            _sb_line("tx_dr", event_code="I0400", direction="DR", gross="147300", fee="0"),
+        ],
+        sf=(150000, 147300, 2700),
+    )
+    path = _write_file(root / "ibis" / "STL-20260412.01.002.CSV", stl_bytes, t_deliv)
+    ingest_file(catalog, lake.raw_namespace, root, path, t_deliv + timedelta(minutes=1))
+
+    _dbt(
+        lake,
+        target_dir,
+        "build",
+        "--select",
+        "+settlement_line",
+        "connector_cost",
+        "business_calendar",
+        variables={"as_of": "2026-05-15"},
+    )
+
+    rows = trino.query(
+        f"SELECT event_type, external_ref, gross_minor, fee_total_minor, net_minor, settlement_date, batch_id "
+        f"FROM {qualified('core', 'settlement_line', lake.prefix)} ORDER BY line_no",
+        SETTINGS.trino_url,
+    )
+    assert rows == [
+        ("settled", "tx_cr", 150000, 2700, 147300, datetime(2026, 4, 12).date(), "20260412"),
+        ("payout", "tx_dr", -147300, 0, -147300, datetime(2026, 4, 12).date(), "20260412"),
+    ]
+
+
+def test_fee_macro_matches_simulator(lake_env, tmp_path: Path) -> None:
+    lake, _catalog, _root, target_dir = lake_env
+    # Create a tiny throwaway dbt model in a scratch copy or compile/run via dbt show / macro?
+    # Better: use dbt compile on a scratch project or dbt show --inline with the project's macro!
+    selects = " UNION ALL ".join(
+        f"SELECT {idx} AS idx, {{{{ fee_minor('CAST({gross} AS bigint)', \"DECIMAL '{pct}'\", 'CAST({fixed} AS bigint)') }}}} AS fee"
+        for idx, (gross, pct, fixed, _expected) in enumerate(FEE_CASES)
+    )
+    output = _dbt(
+        lake,
+        target_dir,
+        "show",
+        "--inline",
+        selects,
+        "--output",
+        "json",
+        "--limit",
+        str(len(FEE_CASES)),
+    )
+    # Extract JSON payload emitted by dbt show
+    start = output.find("{")
+    end = output.rfind("}")
+    assert start != -1 and end != -1, output
+    payload = json.loads(output[start : end + 1])
+    by_idx = {int(row["idx"]): int(row["fee"]) for row in payload["show"]}
+    for idx, (_gross, _pct, _fixed, expected) in enumerate(FEE_CASES):
+        assert by_idx[idx] == expected, f"case {idx}: got {by_idx[idx]} != expected {expected}"
+
+
+def test_as_of_required_and_reference_tables_and_ci_guards(lake_env) -> None:
+    lake, catalog, root, target_dir = lake_env
+    t_snap1 = datetime(2026, 4, 1, 23, 0, tzinfo=UTC)  # 2026-04-02 VN
+    t_snap2 = datetime(2026, 4, 20, 23, 0, tzinfo=UTC)  # 2026-04-21 VN
+
+    _seed_reference_snapshots(catalog, lake.raw_namespace, root, t_snap1)
+    # Newer snapshot after 2026-04-10 that must be invisible when as_of = 2026-04-10
+    cost_v2 = _write_file(
+        root / "reference" / "connector_cost" / "connector_cost_20260421.csv",
+        (
+            b"connector,card_scheme,region_type,card_funding,expected_fee_pct,"
+            b"expected_fixed_fee_minor,currency,settlement_delay_days,effective_from,"
+            b"effective_to,data_origin\n"
+            b"ibis,Visa,,,2.9900,1000,VND,3,2026-04-01,,reference_pattern\n"
+        ),
+        t_snap2,
+    )
+    cal_v2 = _write_file(
+        root / "reference" / "business_calendar" / "business_calendar_20260421.csv",
+        (b"date,is_business_day,holiday_name,data_origin\n2026-04-21,true,,simulated\n"),
+        t_snap2,
+    )
+    ingest_file(catalog, lake.raw_namespace, root, cost_v2, t_snap2 + timedelta(minutes=1))
+    ingest_file(catalog, lake.raw_namespace, root, cal_v2, t_snap2 + timedelta(minutes=1))
+
+    # 1. dbt parse without as_of succeeds
+    _dbt(lake, target_dir, "parse", include_schema_prefix=False)
+
+    # 2. dbt build --select tag:recon without as_of (or blank/bad as_of) MUST fail
+    for bad_vars in ({}, {"as_of": ""}, {"as_of": "not-a-date"}, {"as_of": "2026/05/15"}):
+        err_out = _dbt(
+            lake,
+            target_dir,
+            "build",
+            "--select",
+            "tag:recon",
+            variables=bad_vars,
+            check=False,
+        )
+        assert "as_of" in err_out, err_out
+
+    # 3. Build as of 2026-04-10: sees snapshot 1 only, checks types
+    _dbt(
+        lake,
+        target_dir,
+        "build",
+        "--select",
+        "tag:recon",
+        variables={"as_of": "2026-04-10"},
+    )
+
+    cost_tbl = qualified("core", "connector_cost", lake.prefix)
+    cal_tbl = qualified("core", "business_calendar", lake.prefix)
+
+    cost_types = trino.query(
+        f"SELECT typeof(expected_fee_pct), typeof(expected_fixed_fee_minor), "
+        f"typeof(settlement_delay_days), typeof(effective_from), typeof(effective_to) "
+        f"FROM {cost_tbl} LIMIT 1",
+        SETTINGS.trino_url,
+    )[0]
+    assert cost_types == ("decimal(9,4)", "bigint", "integer", "date", "date")
+    assert trino.query(f"SELECT count(*) FROM {cost_tbl}", SETTINGS.trino_url)[0][0] == 5
+
+    cal_types = trino.query(
+        f'SELECT typeof("date"), typeof(is_business_day) FROM {cal_tbl} LIMIT 1',
+        SETTINGS.trino_url,
+    )[0]
+    assert cal_types == ("date", "boolean")
+    assert trino.query(f"SELECT count(*) FROM {cal_tbl}", SETTINGS.trino_url)[0][0] == 2
+
+    # 4. Build as of 2026-04-25: sees snapshot 2
+    _dbt(
+        lake,
+        target_dir,
+        "build",
+        "--select",
+        "tag:recon",
+        variables={"as_of": "2026-04-25"},
+    )
+    assert trino.query(f"SELECT count(*) FROM {cost_tbl}", SETTINGS.trino_url)[0][0] == 1
+    assert (
+        str(trino.query(f"SELECT expected_fee_pct FROM {cost_tbl}", SETTINGS.trino_url)[0][0])
+        == "2.9900"
+    )
+
+    # 5. SCD2 overlap test catches overlapping rows in connector_cost
+    trino.execute(
+        f"INSERT INTO {cost_tbl} VALUES "
+        "('ibis', 'Visa', NULL, NULL, DECIMAL '2.1000', 1000, 'VND', 3, DATE '2026-03-15', DATE '2026-04-10', 'simulated', TIMESTAMP '2026-04-21 00:00:00 UTC')",
+        SETTINGS.trino_url,
+    )
+    overlap_out = _dbt(
+        lake,
+        target_dir,
+        "test",
+        "--select",
+        "connector_cost",
+        variables={"as_of": "2026-04-25"},
+        check=False,
+    )
+    assert "scd2_no_overlap" in overlap_out and "FAIL 1" in overlap_out, overlap_out
+
+    # Restore clean connector_cost and verify ci_guards card_network check against core.stg_payment_attempt
+    _dbt(
+        lake,
+        target_dir,
+        "run",
+        "--select",
+        "connector_cost",
+        variables={"as_of": "2026-04-10"},
+    )
+    stg_tbl = qualified("core", "stg_payment_attempt", lake.prefix)
+    trino.execute(
+        f"CREATE TABLE {stg_tbl} (attempt_id varchar, connector varchar, status varchar, card_network varchar, currency varchar)",
+        SETTINGS.trino_url,
+    )
+    trino.execute(
+        f"INSERT INTO {stg_tbl} VALUES ('att_1', 'ibis', 'charged', 'Visa', 'VND'), ('att_2', 'kestrel', 'charged', 'Amex', 'USD')",
+        SETTINGS.trino_url,
+    )
+    _dbt(
+        lake,
+        target_dir,
+        "test",
+        "--select",
+        "connector_cost",
+        variables={"as_of": "2026-04-10", "ci_guards": True},
+    )
+
+    trino.execute(
+        f"INSERT INTO {stg_tbl} VALUES ('att_3', 'ibis', 'charged', 'Amex', 'VND')",
+        SETTINGS.trino_url,
+    )
+    missing_cost_out = _dbt(
+        lake,
+        target_dir,
+        "test",
+        "--select",
+        "connector_cost",
+        variables={"as_of": "2026-04-10", "ci_guards": True},
+        check=False,
+    )
+    assert "ibis_card_network_has_cost" in missing_cost_out and "FAIL 1" in missing_cost_out, (
+        missing_cost_out
+    )

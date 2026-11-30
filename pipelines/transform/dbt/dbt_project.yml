@@ -14,6 +14,8 @@ clean-targets: ["target", "dbt_packages"]
 vars:
   # Optional override, unset by default (production):
   #   schema_prefix: prefix of every namespace and of the raw source; tests use test_<run_id>_.
+  # Required for tag:recon models, no default (must be passed explicitly as YYYY-MM-DD):
+  #   as_of: VN reporting date (Asia/Ho_Chi_Minh); enforced by require_as_of().
 
 models:
   tohaku_lake:
@@ -34,3 +36,17 @@ models:
       # The first step of core is a view: nothing is stored twice. Whether it should become a
       # table is a measurement (spike S3, spec section 8), not a guess.
       +materialized: view
+      stg_ibis_settlement_line:
+        +tags: ['recon']
+      settlement_line:
+        +materialized: table
+        +on_table_exists: replace
+        +tags: ['recon']
+      connector_cost:
+        +materialized: table
+        +on_table_exists: replace
+        +tags: ['recon']
+      business_calendar:
+        +materialized: table
+        +on_table_exists: replace
+        +tags: ['recon']
