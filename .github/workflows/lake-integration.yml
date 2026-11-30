@@ -28,14 +28,45 @@ jobs:
   integration:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    services:
+      postgres:
+        image: postgres:17.11@sha256:748a18a54d3842d43bc156f0840d78029b8d349e0feca98c12b9c4ce3404a6b3
+        env:
+          POSTGRES_USER: tohaku
+          POSTGRES_PASSWORD: tohaku
+          POSTGRES_DB: sim_test
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U tohaku -d sim_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v6
         with:
           version: "0.11.22"
           enable-cache: true
-          cache-dependency-glob: pipelines/orchestration/dagster/uv.lock
+          cache-dependency-glob: |
+            pipelines/orchestration/dagster/uv.lock
+            simulator/uv.lock
       - run: uv sync --locked --project pipelines/orchestration/dagster
+      - run: uv sync --locked --project simulator
+
+      - name: Prepare OLTP test database (Hyperswitch migrations)
+        env:
+          PGPASSWORD: tohaku
+        run: |
+          command -v psql >/dev/null || (sudo apt-get update && sudo apt-get install -y postgresql-client)
+          simulator/scripts/fetch_hyperswitch_migrations.sh
+          for dir in $(ls -d simulator/.data/vendor/hyperswitch/migrations/*/ | sort); do
+            if [ -f "${dir}metadata.toml" ]; then
+              psql -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 55432 -U tohaku -d sim_test -f "${dir}up.sql" > /dev/null
+            else
+              psql -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 55432 -U tohaku -d sim_test -1 -f "${dir}up.sql" > /dev/null
+            fi
+          done
 
       - name: Throw-away secrets and data directories
         run: |
@@ -68,12 +99,20 @@ jobs:
 
       - name: Integration tests
         working-directory: pipelines/orchestration/dagster
+        env:
+          TOHAKU_TEST_OLTP_DSN: postgresql://tohaku:tohaku@127.0.0.1:55432/sim_test
         run: >
           uv run --no-sync pytest -q
           tests/integration/test_sink.py
           tests/integration/test_fixture_registry.py
           tests/integration/test_dbt_events.py
           tests/integration/test_dagster_lake.py
+          tests/integration/test_landing_lake.py
+          tests/integration/test_dbt_settlement.py
+          tests/integration/test_dbt_recon.py
+          tests/integration/test_dbt_recon_history.py
+          tests/integration/test_recon_verify_lake.py
+          tests/integration/test_recon_ibis_e2e.py
 
       - name: Container logs
         if: failure()

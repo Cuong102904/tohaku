@@ -165,3 +165,45 @@ def test_settle_cli_truncate_and_refuse(monkeypatch: pytest.MonkeyPatch, tmp_pat
     assert not stale_ref.exists()
     assert (answers / "run_info.csv").read_text(encoding="utf-8") == "seed,config_hash\n42,abc\n"
 
+
+def test_settle_cli_all_deliveries_keeps_colliding_files(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import contextlib
+
+    from tohaku_sim import cli
+    from tohaku_sim.settle.plan import Capture
+
+    captures = [
+        Capture(
+            attempt_id=f"att_{i:03d}",
+            connector_transaction_id=f"IBIS{i:013d}",
+            merchant_id="m_01",
+            amount_minor=100_000 + i * 1_000,
+            currency="VND",
+            card_network="Visa",
+            captured_at_utc=datetime(2026, 3, 16 + (i % 10), 4, 0, tzinfo=timezone.utc).replace(tzinfo=None),
+        )
+        for i in range(60)
+    ]
+
+    @contextlib.contextmanager
+    def _fake_connect(dsn: str):
+        yield object()
+
+    monkeypatch.setenv("TOHAKU_OLTP_DSN", "postgresql://fake/db")
+    monkeypatch.setattr(cli.psycopg, "connect", _fake_connect)
+    monkeypatch.setattr(cli, "read_ibis_captures", lambda conn: captures)
+
+    landing = tmp_path / "landing"
+    answers = tmp_path / "answers"
+    assert cli.main(
+        ["settle", "--landing-dir", str(landing), "--answers-dir", str(answers), "--all-deliveries"]
+    ) == 0
+
+    delivered_files = sorted((landing / "ibis").rglob("STL-*.CSV"))
+    kinds = {p.parent.name.split("_", 1)[1] for p in delivered_files}
+    assert {"normal", "truncated", "full_after_truncated", "resend", "correction"} <= kinds
+    names = [p.name for p in delivered_files]
+    assert len(names) > len(set(names))
+

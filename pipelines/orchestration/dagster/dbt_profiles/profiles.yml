@@ -13,7 +13,7 @@ tohaku:
       port: "{{ env_var('TOHAKU_TRINO_PORT', '18080') | as_number }}"
       database: iceberg
       schema: events
-      threads: 2
+      threads: "{{ env_var('TOHAKU_DBT_THREADS', '1') | as_number }}"
       http_scheme: http
       # Trino kills a dbt statement after 30 minutes (spec 2026-11-12 section 4.2).
       session_properties:
