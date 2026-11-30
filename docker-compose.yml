@@ -288,17 +288,22 @@ services:
       TOHAKU_LAKEKEEPER_URL: http://lakekeeper:8181
       TOHAKU_SINK_CONNECTOR: ${TOHAKU_SINK_CONNECTOR:-tohaku-iceberg-cdc}
       TOHAKU_DAGSTER_SCHEDULES: ${TOHAKU_DAGSTER_SCHEDULES:-stopped}
+      TOHAKU_LANDING_DIR: /opt/tohaku/landing
+      TOHAKU_WAREHOUSE: ${TOHAKU_WAREHOUSE:-tohaku}
+      TOHAKU_S3_ENDPOINT: http://rustfs:9000
       DBT_LOG_PATH: /opt/dagster/home/dbt-logs
     volumes: &dagster-volumes
       # LOCAL ONLY: the checkout over the dbt project baked into the image, so a model edit needs
       # no rebuild (assets_dbt re-parses a stale manifest). Production runs the image as built,
       # without this mount, so the deployed models are the ones of the release.
       - ./pipelines/transform/dbt:/opt/tohaku/dbt
+      - ./.data/landing:/opt/tohaku/landing:ro
       - dagster-home:/opt/dagster/home
       - ./pipelines/orchestration/dagster/dagster.yaml:/opt/dagster/home/dagster.yaml:ro
       - ./infra/services/dagster/workspace.yaml:/opt/dagster/workspace.yaml:ro
       - ./infra/services/dagster/entrypoint.sh:/opt/tohaku/entrypoint.sh:ro
       - ${TOHAKU_DAGSTER_DB_PASSWORD_FILE:-./.secrets/dagster-db-password}:/run/secrets/dagster-db-password:ro
+      - ${TOHAKU_S3_SECRET_FILE:-./.secrets/iceberg-sink.properties}:/run/secrets/s3-credentials:ro
     # Run workers (dbt build, Iceberg maintenance) are child processes of the code server.
     mem_limit: 2g
   dagster-webserver:
