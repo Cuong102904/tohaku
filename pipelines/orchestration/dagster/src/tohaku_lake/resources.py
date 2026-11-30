@@ -14,6 +14,9 @@ class LakeResource(ConfigurableResource):
     topic_prefix: str
     sink_connector: str
     schema_prefix: str = ""
+    landing_dir: str = ".data/landing"
+    lakekeeper_url: str = "http://127.0.0.1:18181"
+    warehouse: str = "tohaku"
 
     @classmethod
     def from_settings(cls, settings: Settings | None = None, schema_prefix: str = ""):
@@ -24,6 +27,9 @@ class LakeResource(ConfigurableResource):
             topic_prefix=settings.topic_prefix,
             sink_connector=settings.sink_connector,
             schema_prefix=schema_prefix,
+            landing_dir=settings.landing_dir,
+            lakekeeper_url=settings.lakekeeper_url,
+            warehouse=settings.warehouse,
         )
 
     def namespace(self, layer: str) -> str:
