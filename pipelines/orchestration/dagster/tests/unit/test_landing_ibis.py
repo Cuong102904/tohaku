@@ -194,14 +194,17 @@ def test_missing_ff_rejected() -> None:
 
 
 def test_trailing_record_after_ff_rejected() -> None:
-    data = _make_stl(
-        [_valid_sb_line()],
-        sf=(10000, 0, 200),
-        rf=(10000, 0, 200),
-        sc=1,
-        rc=1,
-        ff=1,
-    ) + b'"SB","extra"\n'
+    data = (
+        _make_stl(
+            [_valid_sb_line()],
+            sf=(10000, 0, 200),
+            rf=(10000, 0, 200),
+            sc=1,
+            rc=1,
+            ff=1,
+        )
+        + b'"SB","extra"\n'
+    )
     with pytest.raises(RejectedFile) as exc_info:
         parse_ibis("STL-20260401.01.002.CSV", data)
     assert exc_info.value.reason == "bad_structure"
