@@ -19,3 +19,49 @@ payment_attempt:
   toast:
     payment_method: fail
     preprocessing_step_id: fail
+merchant_account:
+  primary_key: [merchant_id]
+  ignored_columns: []
+  toast: {}
+business_profile:
+  primary_key: [profile_id]
+  ignored_columns: []
+  toast: {}
+merchant_connector_account:
+  primary_key: [merchant_connector_id]
+  ignored_columns: []
+  toast: {}
+gateway_status_map:
+  primary_key: [connector, flow, sub_flow, code, message]
+  ignored_columns: []
+  toast: {}
+captures:
+  primary_key: [capture_id]
+  ignored_columns: []
+  toast: {}
+refund:
+  primary_key: [merchant_id, refund_id]
+  ignored_columns: []
+  toast:
+    refund_error_code: fail
+dispute:
+  primary_key: [dispute_id]
+  ignored_columns: []
+  toast: {}
+customers:
+  primary_key: [customer_id, merchant_id]
+  ignored_columns: []
+  toast: {}
+address:
+  primary_key: [address_id]
+  ignored_columns: []
+  toast: {}
+blocklist:
+  # Postgres table has no PRIMARY KEY; Debezium message.key.columns provides the logical key.
+  primary_key: [merchant_id, fingerprint_id, profile_id]
+  ignored_columns: []
+  toast: {}
+fraud_check:
+  primary_key: [frm_id]
+  ignored_columns: []
+  toast: {}

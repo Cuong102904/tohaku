@@ -15,7 +15,10 @@ from tohaku_sim.behavior.seasonality import day_factor, growth_factor, industry_
 from tohaku_sim.clock import hour_index
 from tohaku_sim.config import SimConfig
 from tohaku_sim.rng import Domain, rng_for
-from tohaku_sim.world.merchants import Merchant, onboarding_ramp
+from tohaku_sim.world.merchants import Merchant, SandboxAccount, onboarding_ramp
+
+_ARRIVAL_TEST_STREAM = 1
+_ARRIVAL_SANDBOX_STREAM = 2
 
 
 @dataclass(frozen=True)
@@ -24,6 +27,8 @@ class Arrival:
     k: int                 # position inside the hour; part of the order's rng key
     created_at: datetime   # Vietnam time, timezone-aware
     merchant: Merchant
+    sandbox_connector: str | None = None
+    sandbox_mca_id: str | None = None
 
 
 def merchant_lambdas(
@@ -70,3 +75,67 @@ def sample_hour(
         for k, (i, o) in enumerate(zip(picks, offsets, strict=True))
     ]
     return arrivals, expected
+
+
+def sample_test_hour(
+    cfg: SimConfig,
+    test_merchants: list[Merchant],
+    hour_factors: list[float],
+    seed: int,
+    hour_start: datetime,
+) -> list[Arrival]:
+    if not test_merchants or cfg.test_merchant_daily_orders <= 0:
+        return []
+    lam = (cfg.test_merchant_daily_orders / 24.0) * hour_factors[hour_start.hour]
+    if lam <= 0:
+        return []
+    hidx = hour_index(cfg.window_start, hour_start)
+    rng = rng_for(seed, Domain.ARRIVALS, _ARRIVAL_TEST_STREAM, hidx)
+    total = lam * len(test_merchants)
+    n = int(rng.poisson(total))
+    picks = rng.integers(0, len(test_merchants), size=n)
+    offsets = np.sort(rng.uniform(0.0, 3600.0, size=n))
+    return [
+        Arrival(
+            hidx,
+            k,
+            hour_start + timedelta(seconds=round(float(o), 6)),
+            test_merchants[int(i)],
+        )
+        for k, (i, o) in enumerate(zip(picks, offsets, strict=True))
+    ]
+
+
+def sample_sandbox_hour(
+    cfg: SimConfig,
+    sandbox_accounts: list[SandboxAccount],
+    hour_factors: list[float],
+    seed: int,
+    hour_start: datetime,
+) -> list[Arrival]:
+    if not sandbox_accounts:
+        return []
+    hidx = hour_index(cfg.window_start, hour_start)
+    rng = rng_for(seed, Domain.ARRIVALS, _ARRIVAL_SANDBOX_STREAM, hidx)
+    hf = hour_factors[hour_start.hour]
+    out: list[Arrival] = []
+    for account in sandbox_accounts:
+        lam = (account.daily_attempts / 24.0) * hf
+        n = int(rng.poisson(lam)) if lam > 0 else 0
+        for _ in range(n):
+            offset = round(float(rng.uniform(0.0, 3600.0)), 6)
+            out.append(
+                Arrival(
+                    hidx,
+                    len(out),
+                    hour_start + timedelta(seconds=offset),
+                    account.merchant,
+                    sandbox_connector=account.connector,
+                    sandbox_mca_id=account.merchant_connector_id,
+                )
+            )
+    out.sort(key=lambda a: a.created_at)
+    return [
+        Arrival(a.hour_index, idx, a.created_at, a.merchant, a.sandbox_connector, a.sandbox_mca_id)
+        for idx, a in enumerate(out)
+    ]

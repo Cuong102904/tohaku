@@ -1,0 +1,197 @@
+{
+  "type": "record",
+  "name": "Value",
+  "namespace": "tohaku.oltp.t1e7f2bf1b1f0478.public.refund",
+  "fields": [
+    {
+      "name": "internal_reference_id",
+      "type": "string"
+    },
+    {
+      "name": "refund_id",
+      "type": "string"
+    },
+    {
+      "name": "payment_id",
+      "type": "string"
+    },
+    {
+      "name": "merchant_id",
+      "type": "string"
+    },
+    {
+      "name": "connector_transaction_id",
+      "type": "string"
+    },
+    {
+      "name": "connector",
+      "type": "string"
+    },
+    {
+      "name": "connector_refund_id",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "external_reference_id",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "refund_type",
+      "type": {
+        "type": "string",
+        "connect.version": 1,
+        "connect.parameters": {
+          "allowed": "instant_refund,regular_refund,retry_refund"
+        },
+        "connect.name": "io.debezium.data.Enum"
+      }
+    },
+    {
+      "name": "total_amount",
+      "type": "long"
+    },
+    {
+      "name": "currency",
+      "type": {
+        "type": "string",
+        "connect.version": 1,
+        "connect.parameters": {
+          "allowed": "AED,ALL,AMD,ARS,AUD,AWG,AZN,BBD,BDT,BHD,BMD,BND,BOB,BRL,BSD,BWP,BZD,CAD,CHF,CNY,COP,CRC,CUP,CZK,DKK,DOP,DZD,EGP,ETB,EUR,FJD,GBP,GHS,GIP,GMD,GTQ,GYD,HKD,HNL,HRK,HTG,HUF,IDR,ILS,INR,JMD,JOD,JPY,KES,KGS,KHR,KRW,KWD,KYD,KZT,LAK,LBP,LKR,LRD,LSL,MAD,MDL,MKD,MMK,MNT,MOP,MUR,MVR,MWK,MXN,MYR,NAD,NGN,NIO,NOK,NPR,NZD,OMR,PEN,PGK,PHP,PKR,PLN,QAR,RUB,SAR,SCR,SEK,SGD,SLL,SOS,SSP,SVC,SZL,THB,TTD,TWD,TZS,USD,UYU,UZS,YER,ZAR,ANG,RON,TRY,VND,BIF,CLP,DJF,GNF,KMF,MGA,PYG,RWF,UGX,VUV,XAF,XOF,XPF,AOA,BAM,BGN,BYN,CVE,FKP,GEL,IQD,LYD,MRU,MZN,PAB,RSD,SBD,SHP,SLE,SRD,STN,TND,TOP,UAH,VES,WST,XCD,ZMW,AFN,BTN,CDF,ERN,IRR,ISK,KPW,SDG,SYP,TJS,TMT,ZWL,CLF"
+        },
+        "connect.name": "io.debezium.data.Enum"
+      }
+    },
+    {
+      "name": "refund_amount",
+      "type": "long"
+    },
+    {
+      "name": "refund_status",
+      "type": {
+        "type": "string",
+        "connect.version": 1,
+        "connect.parameters": {
+          "allowed": "failure,manual_review,pending,success,transaction_failure"
+        },
+        "connect.name": "io.debezium.data.Enum"
+      }
+    },
+    {
+      "name": "sent_to_gateway",
+      "type": {
+        "type": "boolean",
+        "connect.default": false
+      },
+      "default": false
+    },
+    {
+      "name": "refund_arn",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "created_at",
+      "type": {
+        "type": "long",
+        "connect.version": 1,
+        "connect.name": "io.debezium.time.MicroTimestamp"
+      }
+    },
+    {
+      "name": "modified_at",
+      "type": {
+        "type": "long",
+        "connect.version": 1,
+        "connect.name": "io.debezium.time.MicroTimestamp"
+      }
+    },
+    {
+      "name": "attempt_id",
+      "type": "string"
+    },
+    {
+      "name": "refund_reason",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "refund_error_code",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "profile_id",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "updated_by",
+      "type": {
+        "type": "string",
+        "connect.default": "postgres_only"
+      },
+      "default": "postgres_only"
+    },
+    {
+      "name": "merchant_connector_id",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "organization_id",
+      "type": {
+        "type": "string",
+        "connect.default": "default_org"
+      },
+      "default": "default_org"
+    },
+    {
+      "name": "unified_code",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "issuer_error_code",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "processor_merchant_id",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    }
+  ],
+  "connect.name": "tohaku.oltp.t1e7f2bf1b1f0478.public.refund.Value"
+}

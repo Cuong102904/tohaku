@@ -20,6 +20,22 @@ DEFAULT_DBT_PROJECT_DIR = Path(
 )
 LAYERS = ("raw", "events", "core")
 
+# Config/lookup events tables are unpartitioned to avoid small files per rare update.
+UNPARTITIONED_EVENTS_TABLES: frozenset[str] = frozenset(
+    {
+        "merchant_account",
+        "business_profile",
+        "merchant_connector_account",
+        "gateway_status_map",
+        "blocklist",
+    }
+)
+
+# Postgres public.blocklist has no PK constraint; profile_id is a nullable message key column.
+NULLABLE_KEY_COLUMNS: dict[str, frozenset[str]] = {
+    "blocklist": frozenset({"profile_id"}),
+}
+
 _IDENTIFIER = re.compile(r"[a-z][a-z0-9_]*")
 _PREFIX = re.compile(r"([a-z][a-z0-9_]*)?")
 

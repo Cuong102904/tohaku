@@ -2,7 +2,6 @@
 every other list of tables agrees with it."""
 
 import json
-import re
 from pathlib import Path
 
 import pytest
@@ -21,8 +20,19 @@ DEBEZIUM_CONNECTOR = (
 
 def test_source_tables_come_from_the_type_maps():
     assert SOURCE_TABLES == {
-        "payment_attempt": ("attempt_id", "merchant_id"),
         "payment_intent": ("payment_id", "merchant_id"),
+        "payment_attempt": ("attempt_id", "merchant_id"),
+        "merchant_account": ("merchant_id",),
+        "business_profile": ("profile_id",),
+        "merchant_connector_account": ("merchant_connector_id",),
+        "gateway_status_map": ("connector", "flow", "sub_flow", "code", "message"),
+        "captures": ("capture_id",),
+        "refund": ("merchant_id", "refund_id"),
+        "dispute": ("dispute_id",),
+        "customers": ("customer_id", "merchant_id"),
+        "address": ("address_id",),
+        "blocklist": ("merchant_id", "fingerprint_id", "profile_id"),
+        "fraud_check": ("frm_id",),
     }
 
 
@@ -47,10 +57,13 @@ def test_sink_template_routes_exactly_the_source_tables():
 
 
 def test_debezium_captures_every_source_table():
-    include = re.search(r'"table.include.list":\s*r"([^"]+)"', DEBEZIUM_CONNECTOR.read_text())
-    assert include, "table.include.list not found in the Debezium connector"
-    captured = {entry.replace("\\.", ".") for entry in include.group(1).split(",")}
+    policy_path = (
+        REPO / "pipelines" / "ingestion" / "debezium" / "connectors" / "column-policy.yaml"
+    )
+    policy = yaml.safe_load(policy_path.read_text())
+    captured = set(policy["tables"])
     assert {f"public.{table}" for table in SOURCE_TABLES} <= captured
+    assert "table.include.list" in DEBEZIUM_CONNECTOR.read_text()
 
 
 def test_type_map_without_primary_key_is_rejected(tmp_path):

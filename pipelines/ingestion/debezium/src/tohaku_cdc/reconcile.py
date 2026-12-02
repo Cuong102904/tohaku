@@ -14,7 +14,7 @@ from confluent_kafka import Consumer, KafkaException, TopicPartition
 
 from .avro import AvroDecoder
 from .events import consumer_config, decode_event
-from .policy import ColumnPolicy, normalize_pg_type
+from .policy import ColumnPolicy, effective_keys, normalize_pg_type
 from .settings import CdcError, Event, Settings
 
 SAMPLE_LIMIT = 20
@@ -54,7 +54,7 @@ class TopicState:
 
     def __init__(self, policy: ColumnPolicy, table: str) -> None:
         self.columns = included_columns(policy, table)
-        self.key_columns = policy.keys[table]
+        self.key_columns = effective_keys(policy, table)
         self.rows: dict[tuple, bytes] = {}
         self.ops: Counter = Counter()
         self.duplicate_ops: Counter = Counter()
@@ -83,6 +83,12 @@ class TopicState:
             self.rows[key] = row_digest([event.after[c] for c in self.columns])
 
 
+def _sample_sort_key(row_key) -> tuple:
+    # Blocklist keys contain nullable profile_id; avoid comparing str against None during sorting.
+    parts = row_key if isinstance(row_key, tuple) else (row_key,)
+    return tuple((0, "") if v is None else (1, str(v)) for v in parts)
+
+
 def compare(kafka: dict, pg: dict) -> dict:
     missing = [k for k in pg if k not in kafka]
     extra = [k for k in kafka if k not in pg]
@@ -92,7 +98,7 @@ def compare(kafka: dict, pg: dict) -> dict:
         "extra": len(extra),
         "mismatched": len(mismatched),
         "samples": {
-            name: [repr(k) for k in sorted(keys)[:SAMPLE_LIMIT]]
+            name: [repr(k) for k in sorted(keys, key=_sample_sort_key)[:SAMPLE_LIMIT]]
             for name, keys in (("missing", missing), ("extra", extra), ("mismatched", mismatched))
         },
     }
@@ -164,7 +170,7 @@ def _read_topic(
 def _read_table(conn, policy: ColumnPolicy, table: str) -> dict:
     columns = included_columns(policy, table)
     types = {c.name: c.pg_type for c in policy.tables[table]}
-    keys = policy.keys[table]
+    keys = effective_keys(policy, table)
     schema, name = table.split(".")
     select = ", ".join(f'"{c}"' for c in columns)
     rows = {}

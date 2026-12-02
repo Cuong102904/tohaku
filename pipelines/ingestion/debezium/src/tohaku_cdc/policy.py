@@ -1,7 +1,7 @@
 """Explicit reviewed column policy and read-only schema comparison."""
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
@@ -22,6 +22,7 @@ class ColumnRule:
 class ColumnPolicy:
     tables: dict[str, tuple[ColumnRule, ...]]
     keys: dict[str, tuple[str, ...]]
+    message_keys: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 def normalize_pg_type(value: str) -> str:
@@ -52,13 +53,20 @@ def load_policy(path: Path) -> ColumnPolicy:
         data = yaml.safe_load(path.read_text())
         tables = {t: tuple(ColumnRule(**c) for c in cols) for t, cols in data["tables"].items()}
         keys = {t: tuple(cols) for t, cols in data["keys"].items()}
-        if set(tables) != set(keys):
+        raw_message_keys = data.get("message_keys") or {}
+        if not isinstance(raw_message_keys, dict):
+            raise ValueError()
+        message_keys = {t: tuple(cols) for t, cols in raw_message_keys.items()}
+        if set(tables) != set(keys) or not (set(message_keys) <= set(tables)):
             raise ValueError()
         for table, columns in tables.items():
             names = {c.name for c in columns}
-            if not columns or len(names) != len(columns) or not keys[table]:
+            msg_cols = message_keys.get(table, ())
+            if table in message_keys and not msg_cols:
                 raise ValueError()
-            if not set(keys[table]) <= names:
+            if not columns or len(names) != len(columns) or (not keys[table] and not msg_cols):
+                raise ValueError()
+            if not (set(keys[table]) <= names) or not (set(msg_cols) <= names):
                 raise ValueError()
             for c in columns:
                 if (
@@ -69,14 +77,15 @@ def load_policy(path: Path) -> ColumnPolicy:
                     or not c.name
                 ):
                     raise ValueError()
-                if c.name in keys[table] and not c.include:
+                if (c.name in keys[table] or c.name in msg_cols) and not c.include:
                     raise ValueError()
                 if (
-                    normalize_pg_type(c.pg_type) in {"bytea", "json", "jsonb", "json[]", "jsonb[]"}
+                    normalize_pg_type(c.pg_type)
+                    in {"bytea", "json", "jsonb", "json[]", "jsonb[]", "text[]"}
                     and c.include
                 ):
                     raise ValueError()
-        return ColumnPolicy(tables, keys)
+        return ColumnPolicy(tables, keys, message_keys)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, yaml.YAMLError):
         raise CdcError("CONFIG", "Invalid column policy") from None
 
@@ -112,4 +121,18 @@ def column_include_list(policy: ColumnPolicy) -> str:
         for table, cols in policy.tables.items()
         for c in cols
         if c.include
+    )
+
+
+def effective_keys(policy: ColumnPolicy, table: str) -> tuple[str, ...]:
+    """Return Kafka message key columns, falling back to message_keys for keyless tables."""
+    return policy.message_keys.get(table) or policy.keys[table]
+
+
+def message_key_columns_param(policy: ColumnPolicy) -> str:
+    """Format Debezium message.key.columns property value sorted by table name."""
+    return ";".join(
+        f"{table}:{','.join(policy.message_keys[table])}"
+        for table in sorted(policy.message_keys)
+        if policy.message_keys[table]
     )

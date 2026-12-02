@@ -1,0 +1,185 @@
+{
+  "type": "record",
+  "name": "Value",
+  "namespace": "tohaku.oltp.t1e7f2bf1b1f0478.public.dispute",
+  "fields": [
+    {
+      "name": "dispute_id",
+      "type": "string"
+    },
+    {
+      "name": "amount",
+      "type": "string"
+    },
+    {
+      "name": "currency",
+      "type": "string"
+    },
+    {
+      "name": "dispute_stage",
+      "type": {
+        "type": "string",
+        "connect.version": 1,
+        "connect.parameters": {
+          "allowed": "pre_dispute,dispute,pre_arbitration,arbitration,dispute_reversal"
+        },
+        "connect.name": "io.debezium.data.Enum"
+      }
+    },
+    {
+      "name": "dispute_status",
+      "type": {
+        "type": "string",
+        "connect.version": 1,
+        "connect.parameters": {
+          "allowed": "dispute_opened,dispute_expired,dispute_accepted,dispute_cancelled,dispute_challenged,dispute_won,dispute_lost"
+        },
+        "connect.name": "io.debezium.data.Enum"
+      }
+    },
+    {
+      "name": "payment_id",
+      "type": "string"
+    },
+    {
+      "name": "attempt_id",
+      "type": "string"
+    },
+    {
+      "name": "merchant_id",
+      "type": "string"
+    },
+    {
+      "name": "connector_status",
+      "type": "string"
+    },
+    {
+      "name": "connector_dispute_id",
+      "type": "string"
+    },
+    {
+      "name": "connector_reason_code",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "challenge_required_by",
+      "type": [
+        "null",
+        {
+          "type": "long",
+          "connect.version": 1,
+          "connect.name": "io.debezium.time.MicroTimestamp"
+        }
+      ],
+      "default": null
+    },
+    {
+      "name": "connector_created_at",
+      "type": [
+        "null",
+        {
+          "type": "long",
+          "connect.version": 1,
+          "connect.name": "io.debezium.time.MicroTimestamp"
+        }
+      ],
+      "default": null
+    },
+    {
+      "name": "connector_updated_at",
+      "type": [
+        "null",
+        {
+          "type": "long",
+          "connect.version": 1,
+          "connect.name": "io.debezium.time.MicroTimestamp"
+        }
+      ],
+      "default": null
+    },
+    {
+      "name": "created_at",
+      "type": {
+        "type": "long",
+        "connect.version": 1,
+        "connect.default": 0,
+        "connect.name": "io.debezium.time.MicroTimestamp"
+      },
+      "default": 0
+    },
+    {
+      "name": "modified_at",
+      "type": {
+        "type": "long",
+        "connect.version": 1,
+        "connect.default": 0,
+        "connect.name": "io.debezium.time.MicroTimestamp"
+      },
+      "default": 0
+    },
+    {
+      "name": "connector",
+      "type": "string"
+    },
+    {
+      "name": "profile_id",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "merchant_connector_id",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "dispute_amount",
+      "type": {
+        "type": "long",
+        "connect.default": 0
+      },
+      "default": 0
+    },
+    {
+      "name": "organization_id",
+      "type": {
+        "type": "string",
+        "connect.default": "default_org"
+      },
+      "default": "default_org"
+    },
+    {
+      "name": "dispute_currency",
+      "type": [
+        "null",
+        {
+          "type": "string",
+          "connect.version": 1,
+          "connect.parameters": {
+            "allowed": "AED,ALL,AMD,ARS,AUD,AWG,AZN,BBD,BDT,BHD,BMD,BND,BOB,BRL,BSD,BWP,BZD,CAD,CHF,CNY,COP,CRC,CUP,CZK,DKK,DOP,DZD,EGP,ETB,EUR,FJD,GBP,GHS,GIP,GMD,GTQ,GYD,HKD,HNL,HRK,HTG,HUF,IDR,ILS,INR,JMD,JOD,JPY,KES,KGS,KHR,KRW,KWD,KYD,KZT,LAK,LBP,LKR,LRD,LSL,MAD,MDL,MKD,MMK,MNT,MOP,MUR,MVR,MWK,MXN,MYR,NAD,NGN,NIO,NOK,NPR,NZD,OMR,PEN,PGK,PHP,PKR,PLN,QAR,RUB,SAR,SCR,SEK,SGD,SLL,SOS,SSP,SVC,SZL,THB,TTD,TWD,TZS,USD,UYU,UZS,YER,ZAR,ANG,RON,TRY,VND,BIF,CLP,DJF,GNF,KMF,MGA,PYG,RWF,UGX,VUV,XAF,XOF,XPF,AOA,BAM,BGN,BYN,CVE,FKP,GEL,IQD,LYD,MRU,MZN,PAB,RSD,SBD,SHP,SLE,SRD,STN,TND,TOP,UAH,VES,WST,XCD,ZMW,AFN,BTN,CDF,ERN,IRR,ISK,KPW,SDG,SYP,TJS,TMT,ZWL,CLF"
+          },
+          "connect.name": "io.debezium.data.Enum"
+        }
+      ],
+      "default": null
+    },
+    {
+      "name": "processor_merchant_id",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    }
+  ],
+  "connect.name": "tohaku.oltp.t1e7f2bf1b1f0478.public.dispute.Value"
+}

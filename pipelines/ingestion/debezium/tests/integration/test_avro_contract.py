@@ -9,23 +9,23 @@ from tohaku_cdc.settings import CdcError
 pytestmark = pytest.mark.source
 
 
-def raw_by_topic(cdc):
+def raw_by_topic(cdc, policy):
     out = {}
     for topic, key, value in read_raw_messages(
-        cdc.settings.kafka_bootstrap, output_topics(cdc.settings.topic_prefix)
+        cdc.settings.kafka_bootstrap, output_topics(cdc.settings.topic_prefix, policy)
     ):
         out.setdefault(topic, []).append((key, value))
     return out
 
 
-def test_snapshot_and_stream_are_avro(streaming):
+def test_snapshot_and_stream_are_avro(streaming, policy):
     cdc = streaming
     p, m = cdc.run_id + "_p", cdc.run_id + "_m"
     cdc.insert_pair(p, m)
     cdc.update_attempt(p, m, status="authorized")
     cdc.events_until(lambda es: any(e.key.get("attempt_id") == p and e.op == "u" for e in es))
     prefix = cdc.settings.topic_prefix
-    raw = raw_by_topic(cdc)
+    raw = raw_by_topic(cdc, policy)
     for topic in (
         prefix + ".public.payment_intent",
         prefix + ".public.payment_attempt",
@@ -59,13 +59,13 @@ def test_snapshot_and_stream_are_avro(streaming):
     assert {"BEGIN", "END"} <= statuses
 
 
-def test_malformed_messages_have_public_errors(streaming):
+def test_malformed_messages_have_public_errors(streaming, policy):
     cdc = streaming
     p, m = cdc.run_id + "_p", cdc.run_id + "_m"
     cdc.insert_pair(p, m)
     cdc.events_until(lambda es: any(e.key.get("attempt_id") == p for e in es))
     topic = cdc.settings.topic_prefix + ".public.payment_attempt"
-    valid_id = next(wire_schema_id(v) for _, v in raw_by_topic(cdc)[topic] if v)
+    valid_id = next(wire_schema_id(v) for _, v in raw_by_topic(cdc, policy)[topic] if v)
     canary = b"SYNTHETIC_CANARY_" + cdc.run_id.encode()
     cases = {
         "no magic byte": b"\x01\x00\x00\x00\x01" + canary,

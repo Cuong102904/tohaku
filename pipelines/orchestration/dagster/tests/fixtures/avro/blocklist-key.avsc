@@ -1,0 +1,24 @@
+{
+  "type": "record",
+  "name": "Key",
+  "namespace": "tohaku.oltp.t1e7f2bf1b1f0478.public.blocklist",
+  "fields": [
+    {
+      "name": "merchant_id",
+      "type": "string"
+    },
+    {
+      "name": "fingerprint_id",
+      "type": "string"
+    },
+    {
+      "name": "profile_id",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    }
+  ],
+  "connect.name": "tohaku.oltp.t1e7f2bf1b1f0478.public.blocklist.Key"
+}

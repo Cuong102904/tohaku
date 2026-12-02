@@ -234,7 +234,8 @@ services:
       - ./infra/services/trino/catalog/iceberg.properties:/etc/trino/catalog/iceberg.properties:ro
       - ${TOHAKU_TRINO_SECRET_FILE:-./.secrets/trino-iceberg.properties}:/run/secrets/trino-iceberg.properties:ro
     ports: ["127.0.0.1:${TOHAKU_TRINO_PORT:-18080}:8080"]
-    mem_limit: 2g
+    # 1536M heap + 256M code cache + 512M metaspace + Parquet/ZSTD native buffers.
+    mem_limit: 3g
     healthcheck:
       # The image has no grep: match the JSON with a shell pattern.
       test: ["CMD-SHELL", "case $$(curl -fsS http://127.0.0.1:8080/v1/info) in *'\"starting\":false'*) exit 0;; *) exit 1;; esac"]

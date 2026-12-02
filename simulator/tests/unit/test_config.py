@@ -56,3 +56,22 @@ def test_rejects_napas_as_international():
     raw["cards"]["international_networks"] = {"visa": 0.5, "napas": 0.5}
     with pytest.raises(ValidationError, match="always domestic"):
         SimConfig.model_validate(raw)
+
+
+def test_default_config_includes_test_entities_and_post_capture_rates(cfg):
+    assert len(cfg.test_merchants) == 2
+    assert all(m.is_test and "ibis" not in m.connectors for m in cfg.test_merchants)
+    assert len(cfg.sandbox_accounts) == 3
+    assert cfg.initial_blocklist_count == 300
+    assert cfg.refunds.base_rate == pytest.approx(0.03)
+    assert cfg.disputes.rate == pytest.approx(0.003)
+    assert 0 < cfg.anomalies.double_charge_rate < 0.01
+    assert 0 < cfg.anomalies.integrity_failure_rate < 0.01
+    assert 0 < cfg.anomalies.heron_rollback_rate < 0.01
+
+
+def test_rejects_test_merchant_with_ibis():
+    raw = _raw()
+    raw["test_merchants"][0]["connectors"] = {"kestrel": 0.5, "ibis": 0.5}
+    with pytest.raises(ValidationError, match="ibis"):
+        SimConfig.model_validate(raw)

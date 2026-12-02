@@ -1,4 +1,4 @@
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import numpy as np
 import psycopg
@@ -9,7 +9,18 @@ from tohaku_sim.behavior.arrivals import Arrival
 from tohaku_sim.behavior.lifecycle import simulate_order
 from tohaku_sim.clock import vn_datetime
 from tohaku_sim.engine import run_backfill
-from tohaku_sim.writers.postgres import PostgresSink, build_statement, count_rows
+from tohaku_sim.ledger.events import Event
+from tohaku_sim.writers.postgres import (
+    ENUM_CASTS,
+    JSON_COLUMNS,
+    PostgresSink,
+    TABLES,
+    _adapt,
+    build_statement,
+    count_rows,
+    world_initialized,
+    write_world_init,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -62,12 +73,71 @@ def test_sink_commits_only_on_flush(pg, pg_dsn, cfg):
     for event in sim.events:                       # one day is well above the old 5000-statement batch
         sink.write(event)
     with psycopg.connect(pg_dsn) as other:
-        assert count_rows(other) == {"payment_intent": 0, "payment_attempt": 0}
+        assert count_rows(other) == {t: 0 for t in TABLES}
     assert sink.statements == {}
     sink.flush()
     inserts = sum(1 for e in sim.events if e.op == "insert" and e.table == "payment_attempt")
     assert sink.statements["public.payment_attempt.insert"] == inserts
     assert sum(sink.statements.values()) == len(sim.events)
+
+
+def test_tables_enum_casts_and_json_columns_match_postgres_catalog(pg):
+    expected_tables = (
+        "payment_intent",
+        "payment_attempt",
+        "merchant_account",
+        "business_profile",
+        "merchant_connector_account",
+        "gateway_status_map",
+        "captures",
+        "refund",
+        "dispute",
+        "customers",
+        "address",
+        "blocklist",
+        "fraud_check",
+    )
+    assert set(TABLES) == set(expected_tables)
+
+    rows = pg.execute(
+        """SELECT table_name, column_name, data_type, udt_name
+        FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = ANY(%s)""",
+        [list(expected_tables)],
+    ).fetchall()
+    pg_enums = {(t, c): udt for t, c, dtype, udt in rows if dtype == "USER-DEFINED"}
+    pg_jsons = {(t, c) for t, c, dtype, _ in rows if dtype in ("json", "jsonb")}
+    assert ENUM_CASTS == pg_enums
+    assert ("fraud_check", "last_step") not in ENUM_CASTS
+    assert pg_jsons <= JSON_COLUMNS
+
+    # _adapt must keep Python lists intact unless the column is JSON/JSONB.
+    assert _adapt("payment_attempt", "metadata", [1, 2]) == [1, 2]
+    wrapped = _adapt("merchant_account", "primary_business_details", [{"country": "VN"}])
+    assert wrapped.obj == [{"country": "VN"}]
+
+
+def test_world_init_atomic_and_independent_of_blocklist(pg):
+    assert not world_initialized(pg)
+    at = datetime(2025, 9, 30, 16, 59, 59, tzinfo=timezone.utc)
+    ev = Event(
+        at,
+        "insert",
+        "merchant_account",
+        {"merchant_id": "m_init"},
+        {
+            "primary_business_details": [{"country": "VN", "business": "retail"}],
+            "created_at": at,
+            "modified_at": at,
+            "organization_id": "default_org",
+            "publishable_key": "pk_m_init",
+        },
+    )
+    write_world_init(pg, [ev])
+    assert world_initialized(pg)
+    # Re-running with identical key is idempotent (ON CONFLICT DO NOTHING).
+    write_world_init(pg, [ev])
+    assert count_rows(pg)["merchant_account"] == 1
 
 
 class _Collect:

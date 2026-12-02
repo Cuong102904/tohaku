@@ -39,7 +39,9 @@ def prepare(cdc, policy):
     cdc.insert_pair(key["attempt_id"], key["merchant_id"])
     cdc.update_attempt(key["attempt_id"], key["merchant_id"], amount=1000, status="authorized")
     cdc.events_until(lambda es: any(e.key == key and e.op == "u" for e in es))
-    ids = scan_schema_ids(cdc.settings.kafka_bootstrap, output_topics(cdc.settings.topic_prefix))
+    ids = scan_schema_ids(
+        cdc.settings.kafka_bootstrap, output_topics(cdc.settings.topic_prefix, policy)
+    )
     assert ids, "No Avro schema id found in the run's topics"
     with registry.make_client(cdc.settings) as client:
         max_id, versions = registry.registry_stats(client)

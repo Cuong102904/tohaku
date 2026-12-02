@@ -1,6 +1,94 @@
 from dataclasses import replace
 
-from tohaku_cdc.policy import column_include_list, validate_schema
+import pytest
+import yaml
+
+from tohaku_cdc.policy import (
+    column_include_list,
+    effective_keys,
+    load_policy,
+    message_key_columns_param,
+    validate_schema,
+)
+from tohaku_cdc.settings import CdcError
+
+
+def test_policy_covers_all_13_oltp_tables_and_487_columns(policy):
+    expected_counts = {
+        "public.address": (20, 7),
+        "public.blocklist": (8, 6),
+        "public.business_profile": (68, 42),
+        "public.captures": (19, 15),
+        "public.customers": (21, 9),
+        "public.dispute": (27, 23),
+        "public.fraud_check": (20, 15),
+        "public.gateway_status_map": (20, 17),
+        "public.merchant_account": (37, 19),
+        "public.merchant_connector_account": (29, 15),
+        "public.payment_attempt": (97, 69),
+        "public.payment_intent": (82, 57),
+        "public.refund": (39, 27),
+    }
+    oltp = {t: cols for t, cols in policy.tables.items() if t != "cdc.heartbeat"}
+    assert set(oltp) == set(expected_counts)
+    assert sum(len(cols) for cols in oltp.values()) == 487
+    for table, (total, included) in expected_counts.items():
+        cols = oltp[table]
+        assert len(cols) == total
+        assert sum(c.include for c in cols) == included
+
+
+def test_blocklist_message_keys_and_effective_keys(policy):
+    assert policy.keys["public.blocklist"] == ()
+    assert policy.message_keys["public.blocklist"] == (
+        "merchant_id",
+        "fingerprint_id",
+        "profile_id",
+    )
+    assert effective_keys(policy, "public.blocklist") == (
+        "merchant_id",
+        "fingerprint_id",
+        "profile_id",
+    )
+    assert effective_keys(policy, "public.refund") == ("merchant_id", "refund_id")
+    assert (
+        message_key_columns_param(policy)
+        == "public.blocklist:merchant_id,fingerprint_id,profile_id"
+    )
+
+
+def test_forbids_text_array_include_and_keyless_without_message_keys(tmp_path):
+    base = {
+        "tables": {
+            "public.demo": [
+                {
+                    "name": "id",
+                    "pg_type": "VARCHAR(64)",
+                    "nullable": False,
+                    "include": True,
+                    "reason": "key",
+                },
+                {
+                    "name": "domains",
+                    "pg_type": "TEXT[]",
+                    "nullable": True,
+                    "include": True,
+                    "reason": "bad",
+                },
+            ]
+        },
+        "keys": {"public.demo": ["id"]},
+    }
+    p = tmp_path / "policy.yaml"
+    p.write_text(yaml.safe_dump(base))
+    with pytest.raises(CdcError):
+        load_policy(p)
+
+    base["tables"]["public.demo"][1]["include"] = False
+    base["keys"]["public.demo"] = []
+    p.write_text(yaml.safe_dump(base))
+    with pytest.raises(CdcError):
+        load_policy(p)
 
 
 def test_manifest(policy):

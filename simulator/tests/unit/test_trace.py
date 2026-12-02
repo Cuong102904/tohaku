@@ -40,7 +40,7 @@ def test_resimulated_orders_equal_the_backfill(cfg, run):
     for pid in sample:
         found, hidx, k, _ = find_order(answers, pid)
         assert found == pid
-        _, plan, notes = resimulate(cfg, world, SEED, hidx, k)
+        _, plan, notes = resimulate(cfg, world, SEED, hidx, k, run_from=DAY)
         assert plan == plans[pid]
         assert notes
 
@@ -59,7 +59,7 @@ def test_format_marks_events_after_the_run_window(cfg, run):
     answers, plans, _ = run
     world = build_world(cfg, SEED)
     _, hidx, k, path = find_order(answers, next(iter(plans)))
-    _, plan, notes = resimulate(cfg, world, SEED, hidx, k)
+    _, plan, notes = resimulate(cfg, world, SEED, hidx, k, run_from=DAY)
     inside = format_trace(plan, path, notes, NEXT, None)
     assert "why:" in inside and "not written" not in inside
     cut = format_trace(plan, path, notes, DAY, None)          # window ends before the order: nothing written
@@ -71,7 +71,7 @@ def test_format_reports_db_match(cfg, run):
     answers, plans, _ = run
     world = build_world(cfg, SEED)
     _, hidx, k, path = find_order(answers, next(iter(plans)))
-    _, plan, notes = resimulate(cfg, world, SEED, hidx, k)
+    _, plan, notes = resimulate(cfg, world, SEED, hidx, k, run_from=DAY)
     states = expected_final_states(plan, NEXT)
     assert "MATCH:" in format_trace(plan, path, notes, NEXT, states)
     wrong = {**states, plan.payment_id: "failed" if states[plan.payment_id] != "failed" else "succeeded"}

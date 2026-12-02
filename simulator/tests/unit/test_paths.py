@@ -21,8 +21,8 @@ def plans(cfg, merchants, card_world):
     ]
 
 
-def test_there_are_thirteen_paths():
-    assert len(PATHS) == len(set(PATHS)) == 13
+def test_there_are_sixteen_paths():
+    assert len(PATHS) == len(set(PATHS)) == 16
 
 
 def test_every_plan_gets_a_known_path(plans):

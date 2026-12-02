@@ -44,9 +44,10 @@ class FakeConn:
         self.sql, self.slots = [], slots
 
     def execute(self, query, params=None):
-        self.sql.append(query)
-        rows = [{"slot_name": s} for s in self.slots] if "pg_replication_slots" in query else []
-        if "pg_drop_replication_slot" in query:
+        q = query.as_string() if hasattr(query, "as_string") else query
+        self.sql.append(q)
+        rows = [{"slot_name": s} for s in self.slots] if "pg_replication_slots" in q else []
+        if "pg_drop_replication_slot" in q:
             self.slots = []
         return type(
             "R", (), {"fetchall": lambda _: rows, "fetchone": lambda _: rows[0] if rows else None}
@@ -73,25 +74,22 @@ class FakeApi:
         self.calls.append(("delete", name))
 
 
-def test_reset_runs_steps_in_order(capsys):
+def test_reset_runs_steps_in_order(capsys, policy):
     conn, api, deleted = FakeConn(["tohaku_payments_cdc"]), FakeApi(), []
     steps = reset_source(
-        S, None, api, "oltp_test", connect=lambda *a, **k: conn, delete_topics=deleted.extend
+        S, policy, api, "oltp_test", connect=lambda *a, **k: conn, delete_topics=deleted.extend
     )
     assert [c[0] for c in api.calls] == ["stop", "offsets", "delete"]
-    assert deleted == [
-        "tohaku.oltp.public.payment_intent",
-        "tohaku.oltp.public.payment_attempt",
-        "tohaku.oltp.cdc.heartbeat",
-        "tohaku.oltp.transaction",
-        "__debezium-heartbeat.tohaku.oltp",
-    ]
-    joined = "\n".join(conn.sql)
+    assert len(deleted) == 16
+    assert "tohaku.oltp.public.blocklist" in deleted
+    assert "__debezium-heartbeat.tohaku.oltp" in deleted
+    joined = "\n".join(str(q) for q in conn.sql)
     assert (
         joined.index("pg_drop_replication_slot")
         < joined.index("DROP PUBLICATION")
         < joined.index("TRUNCATE")
     )
+    assert '"public"."blocklist"' in joined and '"public"."refund"' in joined
     assert steps[-1].startswith("truncate")
 
 

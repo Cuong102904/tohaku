@@ -359,7 +359,7 @@ def run_benchmark(settings: Settings, config: BenchmarkConfig, output: Path, pol
             admin = AdminClient({"bootstrap.servers": settings.kafka_bootstrap})
             new = [
                 NewTopic(t, 1, 1, config={"cleanup.policy": "delete", "retention.ms": "604800000"})
-                for t in output_topics(settings.topic_prefix)
+                for t in output_topics(settings.topic_prefix, policy)
             ]
             for future in admin.create_topics(new, request_timeout=15).values():
                 future.result(20)

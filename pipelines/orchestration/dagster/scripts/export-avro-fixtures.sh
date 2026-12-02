@@ -19,15 +19,29 @@ mkdir -p "$out"
 
 # subject -> fixture file name
 declare -A files=(
-  ["$prefix.public.payment_intent.Value"]="payment_intent.Value.avsc"
-  ["$prefix.public.payment_attempt.Value"]="payment_attempt.Value.avsc"
-  ["$prefix.public.payment_intent-value"]="payment_intent-value.avsc"
-  ["$prefix.public.payment_attempt-value"]="payment_attempt-value.avsc"
-  ["$prefix.public.payment_intent-key"]="payment_intent-key.avsc"
-  ["$prefix.public.payment_attempt-key"]="payment_attempt-key.avsc"
   ["io.debezium.connector.postgresql.Source"]="Source.avsc"
   ["event.block"]="event.block.avsc"
 )
+tables=(
+  payment_intent
+  payment_attempt
+  merchant_account
+  business_profile
+  merchant_connector_account
+  gateway_status_map
+  captures
+  refund
+  dispute
+  customers
+  address
+  blocklist
+  fraud_check
+)
+for table in "${tables[@]}"; do
+  files["$prefix.public.$table.Value"]="$table.Value.avsc"
+  files["$prefix.public.$table-value"]="$table-value.avsc"
+  files["$prefix.public.$table-key"]="$table-key.avsc"
+done
 
 for subject in "${!files[@]}"; do
   curl -fsS "$registry/apis/ccompat/v7/subjects/$subject/versions/latest" |

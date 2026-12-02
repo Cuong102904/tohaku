@@ -20,6 +20,7 @@ from dagster import (
 )
 
 from tohaku_lake.metrics import Sample, backup_samples, collect, render
+from tohaku_lake.sources import SOURCE_TABLES
 
 NOW = datetime(2026, 11, 12, 12, 0, tzinfo=UTC)
 
@@ -91,14 +92,11 @@ def test_dbt_last_success_from_materialization(instance):
     _run_job(
         instance,
         "__ASSET_JOB",
-        events=[
-            AssetMaterialization(AssetKey(["events", "payment_intent"])),
-            AssetMaterialization(AssetKey(["events", "payment_attempt"])),
-        ],
+        events=[AssetMaterialization(AssetKey(["events", t])) for t in SOURCE_TABLES],
     )
     newest = [
         instance.fetch_materializations(AssetKey(["events", t]), limit=1).records[0].timestamp
-        for t in ("payment_intent", "payment_attempt")
+        for t in SOURCE_TABLES
     ]
     samples = collect(instance, NOW)
     assert _values(samples, "tohaku_lake_job_last_success_timestamp_seconds")[
@@ -124,10 +122,7 @@ def _dbt_success(instance):
     _run_job(
         instance,
         "__ASSET_JOB",
-        events=[
-            AssetMaterialization(AssetKey(["events", t]))
-            for t in ("payment_intent", "payment_attempt")
-        ],
+        events=[AssetMaterialization(AssetKey(["events", t])) for t in SOURCE_TABLES],
     )
 
 

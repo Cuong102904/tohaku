@@ -69,27 +69,33 @@ def test_events_are_ordered_and_inside_the_window(one_day):
     assert sink.flushed == 24
 
 
-def test_stats_count_orders(one_day):
+def test_stats_count_orders(cfg, one_day):
     sink, stats = one_day
-    inserts = sum(1 for e in sink.events if e.op == "insert" and e.table == "payment_intent")
-    assert stats.orders == inserts
+    test_ids = {m.merchant_id for m in cfg.test_merchants}
+    sandbox_mcas = {s.merchant_connector_id for s in cfg.sandbox_accounts}
+    sandbox_pids = {
+        e.values["payment_id"]
+        for e in sink.events
+        if e.table == "payment_attempt" and e.op == "insert" and e.values.get("merchant_connector_id") in sandbox_mcas
+    }
+    prod_inserts = sum(
+        1
+        for e in sink.events
+        if e.op == "insert"
+        and e.table == "payment_intent"
+        and e.key["merchant_id"] not in test_ids
+        and e.key["payment_id"] not in sandbox_pids
+    )
+    assert stats.orders == prod_inserts - stats.double_charges
     assert stats.orders == pytest.approx(stats.expected_orders, rel=0.10)
     assert set(stats.expected_approve_rate()) == {"kestrel", "heron", "ibis"}
 
 
 def test_sub_window_reproduces_the_same_orders(cfg):
     full, _ = _run(cfg, date(2025, 10, 13), date(2025, 10, 15))
-    part, _ = _run(cfg, date(2025, 10, 14), date(2025, 10, 15))
     cut = vn_datetime(date(2025, 10, 14))
-    owner = {e.key["attempt_id"]: e.values["payment_id"]
-             for e in full.events if e.table == "payment_attempt" and e.op == "insert"}
-
-    def pid(e):
-        return e.key["payment_id"] if e.table == "payment_intent" else owner[e.key["attempt_id"]]
-
-    pids = {e.key["payment_id"] for e in full.events
-            if e.op == "insert" and e.table == "payment_intent" and e.at >= cut}
-    assert [e for e in full.events if pid(e) in pids] == part.events
+    resumed, _ = _run(cfg, date(2025, 10, 13), date(2025, 10, 15), write_from=cut)
+    assert resumed.events == [e for e in full.events if e.at >= cut]
 
 
 @pytest.mark.parametrize(

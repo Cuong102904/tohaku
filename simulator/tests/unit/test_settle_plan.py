@@ -1,6 +1,7 @@
 from datetime import date, datetime, timedelta, timezone
 
 import numpy as np
+import pytest
 
 from tests.conftest import SEED
 from tohaku_sim.behavior.arrivals import Arrival
@@ -84,6 +85,10 @@ def test_no_attempt_update_after_charged(cfg, merchants, card_world):
             if event.table == "payment_attempt":
                 by_attempt.setdefault(event.key["attempt_id"], []).append(event)
         for attempt_id, events in by_attempt.items():
+            # Settlement only plans for ibis; heron intentionally exercises post-charge rollback
+            # (tested in test_post_capture.py).
+            if events[0].values["connector"] != "ibis":
+                continue
             statuses = [e.values["status"] for e in events]
             if "charged" in statuses:
                 charged_attempts += 1
@@ -139,9 +144,11 @@ def test_read_ibis_captures_executes_expected_query():
     rows = read_ibis_captures(FakeConn())
     assert len(captured) == 1
     sql_text = captured[0][0]
-    assert "connector = 'ibis'" in sql_text
-    assert "status = 'charged'" in sql_text
-    assert "ORDER BY modified_at, attempt_id" in sql_text
+    assert "p.connector = 'ibis'" in sql_text
+    assert "p.status = 'charged'" in sql_text
+    assert "LEFT JOIN merchant_connector_account mca" in sql_text
+    assert "COALESCE(mca.test_mode, false) = false" in sql_text
+    assert "ORDER BY p.modified_at, p.attempt_id" in sql_text
     assert rows == [
         Capture(
             attempt_id="pay_1_1",
@@ -153,3 +160,15 @@ def test_read_ibis_captures_executes_expected_query():
             captured_at_utc=datetime(2025, 10, 14, 13, 0),
         )
     ]
+
+
+def test_assert_no_test_merchant_ibis(cfg):
+    from tohaku_sim.settle.plan import assert_no_test_merchant_ibis
+
+    assert_no_test_merchant_ibis(cfg)
+    bad_test = cfg.test_merchants[0].model_copy(
+        update={"connectors": {**cfg.test_merchants[0].connectors, "ibis": 0.1}}
+    )
+    bad_cfg = cfg.model_copy(update={"test_merchants": [bad_test]})
+    with pytest.raises(ValueError, match="ibis"):
+        assert_no_test_merchant_ibis(bad_cfg)

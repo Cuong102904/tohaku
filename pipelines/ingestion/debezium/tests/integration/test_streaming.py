@@ -122,3 +122,121 @@ def test_idle_source_heartbeat(streaming):
         for e in events
         if not e.tombstone
     )
+
+
+def test_blocklist_delete_carries_before_keys_with_null_and_non_null_profile(streaming):
+    cdc = streaming
+    rows = []
+    for suffix, profile_id in (("nullp", None), ("nonnullp", f"{cdc.run_id}_pro")):
+        row = cdc.base_row("public.blocklist", suffix)
+        row["profile_id"] = profile_id
+        key = cdc.insert_row("public.blocklist", row)
+        rows.append((suffix, profile_id, key))
+
+    cdc.events_until(
+        lambda es: sum(
+            1
+            for e in es
+            if e.topic.endswith(".blocklist")
+            and e.op == "c"
+            and e.key.get("merchant_id", "").startswith(cdc.run_id)
+        )
+        == 2
+    )
+    for _, _, key in rows:
+        cdc.delete_row("public.blocklist", key)
+
+    events = cdc.events_until(
+        lambda es: sum(
+            1
+            for e in es
+            if e.topic.endswith(".blocklist")
+            and e.tombstone
+            and e.key.get("merchant_id", "").startswith(cdc.run_id)
+        )
+        == 2
+    )
+    for _, profile_id, key in rows:
+        matching = [e for e in events if e.topic.endswith(".blocklist") and e.key == key]
+        assert [e.op for e in matching] == ["c", "d", None]
+        assert matching[1].before["merchant_id"] == key["merchant_id"]
+        assert matching[1].before["fingerprint_id"] == key["fingerprint_id"]
+        assert matching[1].before["profile_id"] == profile_id
+        assert matching[2].tombstone and matching[2].key == key
+
+
+def test_fraud_check_insert_streams_to_kafka(streaming):
+    cdc = streaming
+    row = cdc.base_row("public.fraud_check", "frm")
+    key = cdc.insert_row("public.fraud_check", row)
+    events = cdc.events_until(
+        lambda es: any(
+            e.topic.endswith(".fraud_check") and not e.tombstone and e.key == key for e in es
+        )
+    )
+    ev = next(
+        e for e in events if e.topic.endswith(".fraud_check") and not e.tombstone and e.key == key
+    )
+    assert ev.op == "c"
+    assert ev.after["frm_id"] == key["frm_id"]
+    assert ev.after["last_step"] == "pre_frm"
+    assert ev.after["frm_status"] == "legit"
+
+
+def test_upgrade_2_to_13_tables_with_preexisting_data_resnapshot_reconciles(
+    cdc, source_db, policy, tmp_path
+):
+    from tohaku_cdc.bootstrap import bootstrap_source
+    from tohaku_cdc.connector import register
+    from tohaku_cdc.policy import ColumnPolicy
+    from tohaku_cdc.reconcile import run_reconcile
+    from tohaku_cdc.status import wait_ready
+
+    settings = cdc.settings
+    subset_tables = {
+        t: policy.tables[t]
+        for t in ("public.payment_intent", "public.payment_attempt", "cdc.heartbeat")
+    }
+    policy_2 = ColumnPolicy(subset_tables, {t: policy.keys[t] for t in subset_tables})
+    with source_db.cursor() as cursor:
+        cursor.execute(f'DROP PUBLICATION IF EXISTS "{settings.publication_name}"')
+    source_db.commit()
+    assert bootstrap_source(settings, policy_2).ok
+    register(settings, policy_2, cdc.api)
+    wait_ready(settings, cdc.api)
+
+    p, m = cdc.run_id + "_up", cdc.run_id + "_um"
+    cdc.insert_pair(p, m)
+    cdc.events_until(lambda es: any(e.key.get("attempt_id") == p for e in es))
+
+    # Seed pre-existing rows into all 11 new tables while the 2-table publication is active.
+    new_tables = [
+        t
+        for t in policy.tables
+        if t not in {"public.payment_intent", "public.payment_attempt", "cdc.heartbeat"}
+    ]
+    for idx, table in enumerate(new_tables):
+        row = cdc.base_row(table, f"up{idx}")
+        if table == "public.blocklist":
+            row["profile_id"] = None
+        cdc.insert_row(table, row)
+
+    # Upgrade publication, then run clean re-snapshot (connector delete + offset reset + re-register).
+    assert bootstrap_source(settings, policy).ok
+    cdc.api.stop_connector(settings.connector_name)
+    cdc.api.reset_offsets(settings.connector_name)
+    cdc.api.delete_connector(settings.connector_name)
+    register(settings, policy, cdc.api)
+    wait_ready(settings, cdc.api)
+
+    result = run_reconcile(settings, policy, {}, tmp_path)
+    assert result["passed"], result["fail_reasons"]
+    for table in policy.tables:
+        if table == "cdc.heartbeat":
+            continue
+        metrics = result["tables"][table]
+        assert (metrics["missing"], metrics["extra"], metrics["mismatched"]) == (0, 0, 0), (
+            table,
+            metrics,
+        )
+        assert metrics["pg_rows"] >= 1, table

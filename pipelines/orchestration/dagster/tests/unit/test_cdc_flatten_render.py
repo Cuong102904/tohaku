@@ -68,14 +68,21 @@ def _raise(message: str):
     raise ValueError(message)
 
 
-def _render(table: str, incremental: bool, warehouse: _Warehouse | None = None) -> str:
+def _render(
+    table: str,
+    incremental: bool,
+    warehouse: _Warehouse | None = None,
+    *,
+    raw_exists: bool = True,
+) -> str:
     warehouse = warehouse or _Warehouse(table, watermark=100, known_snapshots={100, END_ID})
+    raw_rel = Relation(table)
     environment = jinja2.Environment(extensions=["jinja2.ext.do"])
     source = "".join((DBT / "macros" / name).read_text() for name in MACROS)
     template = environment.from_string(
         source + "{{ events_load(raw, type_map) }}",
         globals={
-            "raw": Relation(table),
+            "raw": raw_rel,
             "type_map": _type_map(table),
             "this": f"iceberg.events.{table}",
             "execute": True,
@@ -84,6 +91,9 @@ def _render(table: str, incremental: bool, warehouse: _Warehouse | None = None) 
             "fromjson": json.loads,
             "modules": SimpleNamespace(re=re),
             "exceptions": SimpleNamespace(raise_compiler_error=_raise),
+            "adapter": SimpleNamespace(
+                get_relation=lambda database, schema, identifier: raw_rel if raw_exists else None
+            ),
         },
     )
     return template.render()
@@ -304,3 +314,14 @@ def test_flatten_guards_only_declared_toast_columns():
     assert "fail('payment_attempt.payment_method: unavailable TOAST value')" in sql
     assert "fail('payment_attempt.preprocessing_step_id: unavailable TOAST value')" in sql
     assert sql.count("__debezium_unavailable_value") == 2
+
+
+def test_missing_raw_table_renders_empty_events_contract():
+    warehouse = _Warehouse("fraud_check", watermark=None, known_snapshots=set())
+    sql = _render("fraud_check", incremental=False, warehouse=warehouse, raw_exists=False)
+    assert warehouse.queries == []
+    assert sql.strip().endswith("WHERE false")
+    for column in _type_map("fraud_check"):
+        assert f'CAST(NULL AS {column["target_type"]}) AS "{column["name"]}"' in sql
+    assert "CAST(NULL AS bigint) AS raw_snapshot_id" in sql
+    assert "CAST(NULL AS timestamp(6)) AS source_ts" in sql

@@ -157,7 +157,10 @@ class ReconTranslator(LakeTranslator):
         if dbt_resource_props["resource_type"] == "source":
             return None
         return AutomationCondition.eager().ignore(
-            AssetSelection.assets(AssetKey(["core", "stg_payment_attempt"]))
+            AssetSelection.assets(
+                AssetKey(["core", "stg_payment_attempt"]),
+                AssetKey(["core", "stg_merchant_connector_account"]),
+            )
         )
 
 

@@ -16,11 +16,12 @@ from typing import Literal
 import fastavro
 
 from tohaku_lake.registry import fetch_latest, register_schema
+from tohaku_lake.sources import SOURCE_TABLES
 
 from .runid import require_run_id
 
 AVRO_DIR = Path(__file__).resolve().parents[1] / "fixtures" / "avro"
-TABLES = ("payment_intent", "payment_attempt")
+TABLES = tuple(SOURCE_TABLES)
 _SOURCE_TYPE = "io.debezium.connector.postgresql.Source"
 _BLOCK_TYPE = "event.block"
 _OPS = ("r", "c", "u", "d")

@@ -18,7 +18,7 @@ ensure_topic() {
   if [[ $policy == delete ]]; then [[ $actual == *"retention.ms=604800000 "* ]] || { echo "Topic retention mismatch: $topic" >&2; exit 1; }; fi
 }
 for topic in tohaku-connect-configs tohaku-connect-offsets tohaku-connect-status; do ensure_topic "$topic" compact; done
-for topic in tohaku.oltp.public.payment_intent tohaku.oltp.public.payment_attempt tohaku.oltp.cdc.heartbeat tohaku.oltp.transaction __debezium-heartbeat.tohaku.oltp; do ensure_topic "$topic" delete; done
+for topic in tohaku.oltp.public.payment_intent tohaku.oltp.public.payment_attempt tohaku.oltp.public.merchant_account tohaku.oltp.public.business_profile tohaku.oltp.public.merchant_connector_account tohaku.oltp.public.gateway_status_map tohaku.oltp.public.captures tohaku.oltp.public.refund tohaku.oltp.public.dispute tohaku.oltp.public.customers tohaku.oltp.public.address tohaku.oltp.public.blocklist tohaku.oltp.public.fraud_check tohaku.oltp.cdc.heartbeat tohaku.oltp.transaction __debezium-heartbeat.tohaku.oltp; do ensure_topic "$topic" delete; done
 # Control topic of the Iceberg sink (lake slice). Kept off the line above: that line must list
 # exactly the Debezium output topics (checked by the debezium unit tests).
 ensure_topic tohaku-iceberg-control delete

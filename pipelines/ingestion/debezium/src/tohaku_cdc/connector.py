@@ -1,9 +1,10 @@
 """Secret-free connector rendering and safe idempotent registration."""
 
 import json
+import re
 from pathlib import Path
 
-from .policy import column_include_list
+from .policy import column_include_list, load_policy, message_key_columns_param
 from .registry import check_registry, make_client
 from .settings import CdcError
 from .source import inspect_source
@@ -20,14 +21,25 @@ IDENTITY = (
 )
 
 
-def output_topics(prefix):
+def _default_policy():
+    bundled = Path(__file__).with_name("column-policy.yaml")
+    path = (
+        bundled
+        if bundled.exists()
+        else Path(__file__).resolve().parents[2] / "connectors/column-policy.yaml"
+    )
+    return load_policy(path)
+
+
+def output_topics(prefix, policy=None):
     """Every topic the connector writes; the broker does not auto-create topics."""
+    active_policy = policy if policy is not None else _default_policy()
+    data_tables = [t for t in active_policy.tables if t != "cdc.heartbeat"]
     return [
-        prefix + ".public.payment_intent",
-        prefix + ".public.payment_attempt",
-        prefix + ".cdc.heartbeat",
-        prefix + ".transaction",
-        "__debezium-heartbeat." + prefix,
+        *[f"{prefix}.{t}" for t in data_tables],
+        f"{prefix}.cdc.heartbeat",
+        f"{prefix}.transaction",
+        f"__debezium-heartbeat.{prefix}",
     ]
 
 
@@ -39,22 +51,27 @@ def render_connector(settings, policy):
         else Path(__file__).resolve().parents[2] / "connectors/payments.json"
     )
     config = json.loads(path.read_text())
-    config.update(
-        {
-            "name": settings.connector_name,
-            "database.hostname": settings.source_host,
-            "database.port": str(settings.source_port),
-            "database.dbname": settings.source_database,
-            "database.user": settings.source_user,
-            "database.sslmode": settings.source_sslmode,
-            "slot.name": settings.slot_name,
-            "publication.name": settings.publication_name,
-            "topic.prefix": settings.topic_prefix,
-            "table.include.list": r"public\.payment_intent,public\.payment_attempt,cdc\.heartbeat",
-            "column.include.list": column_include_list(policy)
-            + r",cdc\.heartbeat\.id,cdc\.heartbeat\.updated_at",
-        }
-    )
+    tables = sorted(set(policy.tables) | {"cdc.heartbeat"})
+    columns = column_include_list(policy)
+    if "cdc.heartbeat" not in policy.tables:
+        columns += r",cdc\.heartbeat\.id,cdc\.heartbeat\.updated_at"
+    updates = {
+        "name": settings.connector_name,
+        "database.hostname": settings.source_host,
+        "database.port": str(settings.source_port),
+        "database.dbname": settings.source_database,
+        "database.user": settings.source_user,
+        "database.sslmode": settings.source_sslmode,
+        "slot.name": settings.slot_name,
+        "publication.name": settings.publication_name,
+        "topic.prefix": settings.topic_prefix,
+        "table.include.list": ",".join(re.escape(t) for t in tables),
+        "column.include.list": columns,
+    }
+    msg_keys = message_key_columns_param(policy)
+    if msg_keys:
+        updates["message.key.columns"] = msg_keys
+    config.update(updates)
     return config
 
 
