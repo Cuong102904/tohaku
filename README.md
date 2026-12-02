@@ -11,11 +11,13 @@ Nền tảng dữ liệu cho một **PSP / payment gateway / payment orchestrato
 | Giai đoạn | Nội dung |
 |---|---|
 | **0. Nghiệp vụ** | Tìm hiểu nghiệp vụ, chốt bài toán và dữ liệu (`docs/01`–`05`) |
-| **1. POC** | Dựng nguồn dữ liệu giả lập và luồng OLAP cho các bài toán lõi, đủ để demo và làm đề xuất cho khách hàng |
+| **1. Giai đoạn đầu** (hiện tại) | Dựng nguồn dữ liệu giả lập, hoàn thiện nghiệp vụ và luồng OLAP cho các bài toán lõi, test toàn tuyến ở local trước khi triển khai production |
 | **2. Hoàn thiện** | Mở rộng các bài toán, tăng độ tin cậy và vận hành của pipeline |
 | **3. DA / DS** | Phân tích, mô hình gian lận, ghi kết quả ngược lại OLTP |
 
 ## Trạng thái
+
+Bảng trạng thái từng lát cắt (trạng thái, lệnh verify, bằng chứng, phần còn BLOCKED) nằm ở [docs/STATUS.md](docs/STATUS.md). Chạy `scripts/init.sh` để kiểm tra baseline offline của repo (lock, unit test của simulator, debezium, dagster). Các mô tả bên dưới là tóm tắt; khi lệch nhau thì `docs/STATUS.md` đúng hơn.
 
 Đang ở giai đoạn đầu của dự án thật: hoàn thiện nghiệp vụ và test toàn tuyến ở local trước khi lên production; xây từng lát cắt theo [decisions/006](docs/decisions/006-tech-stack-lakehouse.md). Đã có generator dữ liệu giả cho lát 1 ([simulator/](simulator/README.md)): `payment_intent` và `payment_attempt` của 12 tháng.
 
@@ -91,6 +93,8 @@ flowchart LR
 | 05 | [docs/05-fake-data-rules.md](docs/05-fake-data-rules.md) | Luật sinh dữ liệu giả: quy mô, hành vi, vòng đời, settlement, câu chuyện demo, lỗi cài sẵn, đáp án | Đã duyệt (cả phần bổ sung 2026-10-12) |
 
 Các quyết định quan trọng (chọn gì, vì sao) nằm trong [docs/decisions/](docs/decisions/).
+
+Trạng thái hiện tại của từng lát cắt: [docs/STATUS.md](docs/STATUS.md).
 
 ## Phạm vi bài toán
 
