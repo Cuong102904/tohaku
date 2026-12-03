@@ -1,0 +1,51 @@
+{
+  "type": "record",
+  "name": "Value",
+  "namespace": "tohaku.oltp.t1e7f2bf1b1f0478.public.blocklist",
+  "fields": [
+    {
+      "name": "merchant_id",
+      "type": "string"
+    },
+    {
+      "name": "fingerprint_id",
+      "type": "string"
+    },
+    {
+      "name": "data_kind",
+      "type": {
+        "type": "string",
+        "connect.version": 1,
+        "connect.parameters": {
+          "allowed": "payment_method,card_bin,extended_card_bin,generic_card_bin"
+        },
+        "connect.name": "io.debezium.data.Enum"
+      }
+    },
+    {
+      "name": "created_at",
+      "type": {
+        "type": "long",
+        "connect.version": 1,
+        "connect.name": "io.debezium.time.MicroTimestamp"
+      }
+    },
+    {
+      "name": "processor_merchant_id",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "profile_id",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    }
+  ],
+  "connect.name": "tohaku.oltp.t1e7f2bf1b1f0478.public.blocklist.Value"
+}

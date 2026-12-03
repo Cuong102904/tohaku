@@ -102,6 +102,7 @@ models:
       - ibis_card_network_has_cost:
           config:
             enabled: "{{ var('ci_guards', false) | as_bool }}"
+            tags: ["recon"]
     columns:
       - name: connector
         data_tests: [not_null]
@@ -284,4 +285,172 @@ models:
       - name: run_id
         data_tests: [not_null]
       - name: computed_at
+        data_tests: [not_null]
+
+  - name: stg_merchant_account
+    description: "merchant_account: một dòng cho mỗi (merchant_id, source_lsn)."
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "merchant_id || '|' || cast(source_lsn as varchar)"
+          config:
+            enabled: "{{ var('ci_guards', false) | as_bool }}"
+    columns:
+      - name: merchant_id
+        data_tests: [not_null]
+      - name: source_lsn
+        data_tests: [not_null]
+
+  - name: stg_business_profile
+    description: "business_profile: một dòng cho mỗi (profile_id, source_lsn)."
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "profile_id || '|' || cast(source_lsn as varchar)"
+          config:
+            enabled: "{{ var('ci_guards', false) | as_bool }}"
+    columns:
+      - name: profile_id
+        data_tests: [not_null]
+      - name: source_lsn
+        data_tests: [not_null]
+
+  - name: stg_merchant_connector_account
+    description: "merchant_connector_account: một dòng cho mỗi (merchant_connector_id, source_lsn)."
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "merchant_connector_id || '|' || cast(source_lsn as varchar)"
+          config:
+            enabled: "{{ var('ci_guards', false) | as_bool }}"
+    columns:
+      - name: merchant_connector_id
+        data_tests: [not_null]
+      - name: source_lsn
+        data_tests: [not_null]
+
+  - name: stg_gateway_status_map
+    description: "gateway_status_map: một dòng cho mỗi (connector, flow, sub_flow, code, message, source_lsn)."
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "connector || '|' || flow || '|' || sub_flow || '|' || code || '|' || message || '|' || cast(source_lsn as varchar)"
+          config:
+            enabled: "{{ var('ci_guards', false) | as_bool }}"
+    columns:
+      - name: connector
+        data_tests: [not_null]
+      - name: flow
+        data_tests: [not_null]
+      - name: sub_flow
+        data_tests: [not_null]
+      - name: code
+        data_tests: [not_null]
+      - name: message
+        data_tests: [not_null]
+      - name: source_lsn
+        data_tests: [not_null]
+
+  - name: stg_captures
+    description: "captures: một dòng cho mỗi (capture_id, source_lsn)."
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "capture_id || '|' || cast(source_lsn as varchar)"
+          config:
+            enabled: "{{ var('ci_guards', false) | as_bool }}"
+    columns:
+      - name: capture_id
+        data_tests: [not_null]
+      - name: source_lsn
+        data_tests: [not_null]
+
+  - name: stg_refund
+    description: "refund: một dòng cho mỗi (merchant_id, refund_id, source_lsn)."
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "merchant_id || '|' || refund_id || '|' || cast(source_lsn as varchar)"
+          config:
+            enabled: "{{ var('ci_guards', false) | as_bool }}"
+    columns:
+      - name: merchant_id
+        data_tests: [not_null]
+      - name: refund_id
+        data_tests: [not_null]
+      - name: source_lsn
+        data_tests: [not_null]
+
+  - name: stg_dispute
+    description: "dispute: một dòng cho mỗi (dispute_id, source_lsn)."
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "dispute_id || '|' || cast(source_lsn as varchar)"
+          config:
+            enabled: "{{ var('ci_guards', false) | as_bool }}"
+    columns:
+      - name: dispute_id
+        data_tests: [not_null]
+      - name: source_lsn
+        data_tests: [not_null]
+
+  - name: stg_customers
+    description: "customers: một dòng cho mỗi (customer_id, merchant_id, source_lsn)."
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "customer_id || '|' || merchant_id || '|' || cast(source_lsn as varchar)"
+          config:
+            enabled: "{{ var('ci_guards', false) | as_bool }}"
+    columns:
+      - name: customer_id
+        data_tests: [not_null]
+      - name: merchant_id
+        data_tests: [not_null]
+      - name: source_lsn
+        data_tests: [not_null]
+
+  - name: stg_address
+    description: "address: một dòng cho mỗi (address_id, source_lsn)."
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "address_id || '|' || cast(source_lsn as varchar)"
+          config:
+            enabled: "{{ var('ci_guards', false) | as_bool }}"
+    columns:
+      - name: address_id
+        data_tests: [not_null]
+      - name: source_lsn
+        data_tests: [not_null]
+
+  - name: stg_blocklist
+    description: "blocklist: một dòng cho mỗi (merchant_id, fingerprint_id, profile_id, source_lsn) với profile_id nullable."
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "merchant_id || '|' || fingerprint_id || '|' || coalesce(profile_id, '__NULL__') || '|' || case when profile_id is null then '1' else '0' end || '|' || cast(source_lsn as varchar)"
+          config:
+            enabled: "{{ var('ci_guards', false) | as_bool }}"
+    columns:
+      - name: merchant_id
+        data_tests: [not_null]
+      - name: fingerprint_id
+        data_tests: [not_null]
+      - name: source_lsn
+        data_tests: [not_null]
+
+  - name: stg_fraud_check
+    description: "fraud_check: một dòng cho mỗi (frm_id, source_lsn)."
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "frm_id || '|' || cast(source_lsn as varchar)"
+          config:
+            enabled: "{{ var('ci_guards', false) | as_bool }}"
+    columns:
+      - name: frm_id
+        data_tests: [not_null]
+      - name: source_lsn
         data_tests: [not_null]

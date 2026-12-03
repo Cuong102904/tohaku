@@ -24,7 +24,15 @@ class _NullSink:
 
 def test_write_answers(tmp_path, cfg, card_world):
     stats = RunStats(
-        expected_orders=2990.5, orders=3001, approve_p_sum={"kestrel": 8.6}, approve_n={"kestrel": 10},
+        expected_orders=2990.5,
+        orders=3001,
+        captures=12,
+        refunds=45,
+        disputes=5,
+        double_charges=2,
+        blocklist_added=3,
+        approve_p_sum={"kestrel": 8.6},
+        approve_n={"kestrel": 10},
         paths={"zombie_auth": 2, "success_3ds": 5},
         demo={
             "zombie_auth": {"payment_id": "pay_z", "created_at": "2025-10-14T08:00:00+07:00", "merchant_id": "m_01"},
@@ -42,6 +50,11 @@ def test_write_answers(tmp_path, cfg, card_world):
 
     expected = json.loads((tmp_path / "expected_stats.json").read_text(encoding="utf-8"))
     assert expected["orders"] == 3001
+    assert expected["captures"] == 12
+    assert expected["refunds"] == 45
+    assert expected["disputes"] == 5
+    assert expected["double_charges"] == 2
+    assert expected["blocklist_added"] == 3
     assert expected["expected_approve_rate"]["kestrel"] == pytest.approx(0.86)
     assert expected["paths"] == {"zombie_auth": 2, "success_3ds": 5}
 

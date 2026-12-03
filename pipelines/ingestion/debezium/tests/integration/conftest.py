@@ -44,10 +44,7 @@ def run_context(policy, run_id, *, fresh=True, consume=True, cleanup=lambda: Tru
         context.assert_safe()
     except CdcError as error:
         pytest.exit(error.public_message, returncode=3)
-    topics = [
-        settings.topic_prefix + ".public." + table
-        for table in ("payment_intent", "payment_attempt")
-    ]
+    topics = [f"{settings.topic_prefix}.{t}" for t in policy.tables if t != "cdc.heartbeat"]
     with safe_source(settings) as db, httpx.Client(timeout=10) as client:
         context.db, context.api = db, ConnectClient(settings.connect_url, client)
         context.decoder = AvroDecoder(settings.registry_url)
@@ -120,7 +117,7 @@ def prepare_namespace(context, policy):
     futures = admin.create_topics(
         [
             NewTopic(t, 1, 1, config={"cleanup.policy": "delete", "retention.ms": "604800000"})
-            for t in output_topics(settings.topic_prefix)
+            for t in output_topics(settings.topic_prefix, policy)
         ],
         request_timeout=15,
     )

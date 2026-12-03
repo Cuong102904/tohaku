@@ -1,7 +1,7 @@
 {
   "type": "record",
   "name": "Envelope",
-  "namespace": "tohaku.oltp.fxexport.public.payment_intent",
+  "namespace": "tohaku.oltp.t1e7f2bf1b1f0478.public.payment_intent",
   "fields": [
     {
       "name": "before",
@@ -61,5 +61,5 @@
     }
   ],
   "connect.version": 2,
-  "connect.name": "tohaku.oltp.fxexport.public.payment_intent.Envelope"
+  "connect.name": "tohaku.oltp.t1e7f2bf1b1f0478.public.payment_intent.Envelope"
 }

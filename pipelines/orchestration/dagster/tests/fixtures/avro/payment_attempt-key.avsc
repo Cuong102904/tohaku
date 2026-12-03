@@ -1,7 +1,7 @@
 {
   "type": "record",
   "name": "Key",
-  "namespace": "tohaku.oltp.fxexport.public.payment_attempt",
+  "namespace": "tohaku.oltp.t1e7f2bf1b1f0478.public.payment_attempt",
   "fields": [
     {
       "name": "attempt_id",
@@ -12,5 +12,5 @@
       "type": "string"
     }
   ],
-  "connect.name": "tohaku.oltp.fxexport.public.payment_attempt.Key"
+  "connect.name": "tohaku.oltp.t1e7f2bf1b1f0478.public.payment_attempt.Key"
 }

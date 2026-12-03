@@ -9,14 +9,22 @@ from tohaku_sim.behavior.lifecycle import simulate_order
 from tohaku_sim.clock import vn_datetime
 
 ALLOWED = {
-    "started": {"authentication_pending", "authorizing"},
+    "started": {"authentication_pending", "authorizing", "router_declined"},
     "authentication_pending": {"authentication_failed", "authentication_successful"},
     "authentication_successful": {"authorizing"},
-    "authorizing": {"pending", "charged", "authorized", "failure", "authorization_failed"},
+    "authorizing": {
+        "pending",
+        "charged",
+        "authorized",
+        "failure",
+        "authorization_failed",
+        "integrity_failure",
+    },
     "pending": {"charged", "failure", "authorization_failed"},
     "authorized": {"capture_initiated", "void_initiated"},
     "capture_initiated": {"charged", "capture_failed"},
     "void_initiated": {"voided"},
+    "charged": {"authorized"},
 }
 T0 = vn_datetime(date(2025, 10, 14), 20)
 
@@ -34,16 +42,23 @@ def plans(cfg, merchants, card_world):
     return _make_plans(cfg, merchants, card_world)
 
 
-def _attempts(plan):
+def _attempts(plan, payment_id: str | None = None):
+    pid = payment_id or plan.payment_id
+    prefix = f"{pid}_"
     out = {}
     for e in plan.events:
-        if e.table == "payment_attempt":
+        if e.table == "payment_attempt" and e.key["attempt_id"].startswith(prefix):
             out.setdefault(e.key["attempt_id"], []).append(e)
     return out
 
 
-def _intent_statuses(plan):
-    return [e.values["status"] for e in plan.events if e.table == "payment_intent"]
+def _intent_statuses(plan, payment_id: str | None = None):
+    pid = payment_id or plan.payment_id
+    return [
+        e.values["status"]
+        for e in plan.events
+        if e.table == "payment_intent" and e.key["payment_id"] == pid
+    ]
 
 
 def test_events_are_time_ordered_and_start_with_intent_insert(plans):
@@ -60,25 +75,45 @@ def test_attempt_ids_are_sequential_and_at_most_three(plans):
         ids = list(_attempts(plan))
         assert 1 <= len(ids) <= 3
         assert ids == [f"{plan.payment_id}_{n}" for n in range(1, len(ids) + 1)]
+        if plan.double_charge_payment_id is not None:
+            dc_ids = list(_attempts(plan, plan.double_charge_payment_id))
+            assert dc_ids == [f"{plan.double_charge_payment_id}_1"]
 
 
 def test_attempt_status_transitions_are_valid(plans):
     for plan in plans:
-        for events in _attempts(plan).values():
-            assert events[0].op == "insert" and events[0].values["status"] == "started"
-            statuses = [e.values["status"] for e in events]
-            for a, b in zip(statuses, statuses[1:]):
-                assert b in ALLOWED.get(a, set()), (plan.payment_id, statuses)
+        for pid in [plan.payment_id] + (
+            [plan.double_charge_payment_id] if plan.double_charge_payment_id else []
+        ):
+            for events in _attempts(plan, pid).values():
+                assert events[0].op == "insert" and events[0].values["status"] == "started"
+                statuses = [e.values["status"] for e in events]
+                for a, b in zip(statuses, statuses[1:]):
+                    assert b in ALLOWED.get(a, set()), (pid, statuses)
 
 
 def test_intent_status_agrees_with_attempts(plans):
     for plan in plans:
-        final = {aid: evs[-1].values["status"] for aid, evs in _attempts(plan).items()}
+        all_evs = _attempts(plan)
+        final = {aid: evs[-1].values["status"] for aid, evs in all_evs.items()}
+        rolled_back = any(
+            "charged" in [e.values["status"] for e in evs] and evs[-1].values["status"] == "authorized"
+            for evs in all_evs.values()
+        )
         statuses = _intent_statuses(plan)
-        if "charged" in final.values():
+        if rolled_back:
+            assert statuses[-1] == "requires_capture"
+        elif "charged" in final.values():
             assert statuses[-1] == "succeeded"
-            captured = [e.values["amount_captured"] for e in plan.events if "amount_captured" in e.values]
-            assert captured == [plan.events[0].values["amount"]]
+            captured = [
+                e.values["amount_captured"]
+                for e in plan.events
+                if e.table == "payment_intent"
+                and e.key["payment_id"] == plan.payment_id
+                and "amount_captured" in e.values
+            ]
+            assert captured == sorted(captured)
+            assert captured[-1] == plan.events[0].values["amount"]
         else:
             assert "succeeded" not in statuses
 

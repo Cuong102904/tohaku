@@ -44,14 +44,24 @@ class MerchantCfg(_Model):
     mcc: str
     usd_share: float = Field(default=0.0, ge=0.0, le=1.0)
     onboarded_on: date | None = None
+    is_test: bool = False
     connectors: dict[Connector, float]
 
     @model_validator(mode="after")
     def _check(self) -> MerchantCfg:
         if not 2 <= len(self.connectors) <= 3:
             raise ValueError(f"{self.merchant_id}: needs 2 or 3 connectors")
+        if self.is_test and "ibis" in self.connectors:
+            raise ValueError(f"{self.merchant_id}: test merchants must not use connector 'ibis'")
         _check_distribution(f"{self.merchant_id}.connectors", self.connectors)
         return self
+
+
+class SandboxAccountCfg(_Model):
+    merchant_id: str
+    connector: Connector
+    merchant_connector_id: str
+    daily_attempts: float = Field(default=30.0, gt=0)
 
 
 class IndustryBoost(_Model):
@@ -125,6 +135,7 @@ class LifecycleCfg(_Model):
     three_ds_fail_share: float
     manual_capture_share: dict[Industry, float]
     manual_capture_share_default: float
+    manual_multiple_of_manual_share: float = Field(default=0.167, ge=0.0, le=1.0)
     manual_outcomes: dict[Literal["capture", "void", "capture_failed", "zombie"], float]
     auto_retry_share: float
     max_auto_retries: int
@@ -166,6 +177,51 @@ class ChecksCfg(_Model):
     connector_first_shares: dict[Connector, float]
 
 
+class RefundsCfg(_Model):
+    base_rate: float = Field(default=0.03, ge=0.0, le=1.0)
+    mcc_multipliers: dict[str, float] = Field(default_factory=dict)
+    double_charge_refund_share: float = Field(default=0.60, ge=0.0, le=1.0)
+    early_delay_share: float = Field(default=0.70, ge=0.0, le=1.0)
+    early_delay_days: Range = (1.0, 7.0)
+    late_delay_days: Range = (8.0, 30.0)
+    full_refund_share: float = Field(default=0.70, ge=0.0, le=1.0)
+    partial_amount_share: Range = (0.20, 0.80)
+    second_refund_share: float = Field(default=0.10, ge=0.0, le=1.0)
+    failure_rate: float = Field(default=0.02, ge=0.0, le=1.0)
+    settle_delay_days: Range = (0.0, 2.0)
+
+
+class DisputesCfg(_Model):
+    rate: float = Field(default=0.003, ge=0.0, le=1.0)
+    double_charge_dispute_share: float = Field(default=0.15, ge=0.0, le=1.0)
+    open_delay_days: Range = (15.0, 120.0)
+    double_charge_open_delay_days: Range = (15.0, 60.0)
+    pre_dispute_share: float = Field(default=0.25, ge=0.0, le=1.0)
+    pre_dispute_delay_days: Range = (3.0, 10.0)
+    pre_dispute_escalate_share: float = Field(default=0.60, ge=0.0, le=1.0)
+    challenge_window_days: Range = (7.0, 14.0)
+    outcome_shares: dict[Literal["accepted", "challenged", "expired"], float] = Field(
+        default_factory=lambda: {"accepted": 0.30, "challenged": 0.60, "expired": 0.10}
+    )
+    challenged_win_share: float = Field(default=35.0 / 60.0, ge=0.0, le=1.0)
+    challenged_resolve_days: Range = (30.0, 75.0)
+    blocklist_feedback_delay_days: Range = (1.0, 3.0)
+
+    @model_validator(mode="after")
+    def _check(self) -> DisputesCfg:
+        _check_distribution("disputes.outcome_shares", self.outcome_shares)
+        return self
+
+
+class AnomaliesCfg(_Model):
+    integrity_failure_rate: float = Field(default=50.0 / 1_095_000.0, ge=0.0, le=1.0)
+    double_charge_rate: float = Field(default=500.0 / 1_095_000.0, ge=0.0, le=1.0)
+    double_charge_gap_s: Range = (2.0, 60.0)
+    heron_rollback_rate: float = Field(default=100.0 / 380_000.0, ge=0.0, le=1.0)
+    heron_rollback_delay_s: Range = (60.0, 1800.0)
+    blocked_attempt_rate: float = Field(default=0.001, ge=0.0, le=1.0)
+
+
 class SimConfig(_Model):
     window_start: date
     window_end_exclusive: date
@@ -174,6 +230,10 @@ class SimConfig(_Model):
     rank_ratio: float = Field(ge=1.0)
     onboarding_ramp_days: int = Field(ge=1)
     merchants: list[MerchantCfg]
+    test_merchants: list[MerchantCfg] = Field(default_factory=list)
+    test_merchant_daily_orders: float = Field(default=20.0, ge=0.0)
+    sandbox_accounts: list[SandboxAccountCfg] = Field(default_factory=list)
+    initial_blocklist_count: int = Field(default=300, ge=0)
     seasonality: SeasonalityCfg
     cards: CardsCfg
     amounts: dict[Industry, AmountCfg]
@@ -182,16 +242,27 @@ class SimConfig(_Model):
     lifecycle: LifecycleCfg
     timings_s: TimingsCfg
     checks: ChecksCfg
+    refunds: RefundsCfg = Field(default_factory=RefundsCfg)
+    disputes: DisputesCfg = Field(default_factory=DisputesCfg)
+    anomalies: AnomaliesCfg = Field(default_factory=AnomaliesCfg)
 
     @model_validator(mode="after")
     def _check(self) -> SimConfig:
         if self.window_start >= self.window_end_exclusive:
             raise ValueError("window_start must be before window_end_exclusive")
         _check_distribution("segment_shares", self.segment_shares)
-        ids = [m.merchant_id for m in self.merchants]
+        all_merchants = [*self.merchants, *self.test_merchants]
+        ids = [m.merchant_id for m in all_merchants]
         if len(set(ids)) != len(ids):
             raise ValueError("duplicate merchant_id in merchants")
-        missing = {m.industry for m in self.merchants} - set(self.amounts)
+        for m in self.test_merchants:
+            if not m.is_test:
+                raise ValueError(f"{m.merchant_id}: test_merchants must set is_test=true")
+        real_ids = {m.merchant_id for m in self.merchants}
+        for s in self.sandbox_accounts:
+            if s.merchant_id not in real_ids:
+                raise ValueError(f"sandbox account {s.merchant_connector_id} references unknown merchant {s.merchant_id}")
+        missing = {m.industry for m in all_merchants} - set(self.amounts)
         if missing:
             raise ValueError(f"no amount config for industries {sorted(missing)}")
         for segment in self.segment_shares:

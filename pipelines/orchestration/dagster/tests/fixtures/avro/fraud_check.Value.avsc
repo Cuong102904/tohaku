@@ -1,0 +1,129 @@
+{
+  "type": "record",
+  "name": "Value",
+  "namespace": "tohaku.oltp.t1e7f2bf1b1f0478.public.fraud_check",
+  "fields": [
+    {
+      "name": "frm_id",
+      "type": "string"
+    },
+    {
+      "name": "payment_id",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "merchant_id",
+      "type": "string"
+    },
+    {
+      "name": "attempt_id",
+      "type": "string"
+    },
+    {
+      "name": "created_at",
+      "type": {
+        "type": "long",
+        "connect.version": 1,
+        "connect.default": 0,
+        "connect.name": "io.debezium.time.MicroTimestamp"
+      },
+      "default": 0
+    },
+    {
+      "name": "frm_name",
+      "type": "string"
+    },
+    {
+      "name": "frm_transaction_id",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "frm_transaction_type",
+      "type": {
+        "type": "string",
+        "connect.version": 1,
+        "connect.parameters": {
+          "allowed": "pre_frm,post_frm"
+        },
+        "connect.name": "io.debezium.data.Enum"
+      }
+    },
+    {
+      "name": "frm_status",
+      "type": {
+        "type": "string",
+        "connect.version": 1,
+        "connect.parameters": {
+          "allowed": "fraud,manual_review,pending,legit,transaction_failure"
+        },
+        "connect.name": "io.debezium.data.Enum"
+      }
+    },
+    {
+      "name": "frm_score",
+      "type": [
+        "null",
+        "int"
+      ],
+      "default": null
+    },
+    {
+      "name": "modified_at",
+      "type": {
+        "type": "long",
+        "connect.version": 1,
+        "connect.default": 0,
+        "connect.name": "io.debezium.time.MicroTimestamp"
+      },
+      "default": 0
+    },
+    {
+      "name": "last_step",
+      "type": {
+        "type": "string",
+        "connect.default": "processing"
+      },
+      "default": "processing"
+    },
+    {
+      "name": "payment_capture_method",
+      "type": [
+        "null",
+        {
+          "type": "string",
+          "connect.version": 1,
+          "connect.parameters": {
+            "allowed": "automatic,manual,scheduled,manual_multiple,sequential_automatic"
+          },
+          "connect.name": "io.debezium.data.Enum"
+        }
+      ],
+      "default": null
+    },
+    {
+      "name": "processor_merchant_id",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "payout_id",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    }
+  ],
+  "connect.name": "tohaku.oltp.t1e7f2bf1b1f0478.public.fraud_check.Value"
+}

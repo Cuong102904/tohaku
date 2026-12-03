@@ -97,6 +97,8 @@ jobs:
             --format "{{.Name}} {{.MemUsage}}"; sleep 30; done' \
             > "$RUNNER_TEMP/ci-logs/docker-stats.log" 2>&1 &
 
+      # test_oltp_13_tables_e2e.py requires logical-replication Postgres + Debezium Connect and runs
+      # on the local CDC stack; test_oltp_13_tables_lake.py verifies the 13-table lake contract here.
       - name: Integration tests
         working-directory: pipelines/orchestration/dagster
         env:
@@ -106,6 +108,7 @@ jobs:
           tests/integration/test_sink.py
           tests/integration/test_fixture_registry.py
           tests/integration/test_dbt_events.py
+          tests/integration/test_oltp_13_tables_lake.py
           tests/integration/test_dagster_lake.py
           tests/integration/test_landing_lake.py
           tests/integration/test_dbt_settlement.py

@@ -7,6 +7,7 @@ from datetime import date, datetime, timezone
 from typing import TYPE_CHECKING
 
 from tohaku_sim.clock import VN_TZ
+from tohaku_sim.config import SimConfig
 from tohaku_sim.world.calendar import add_business_days
 from tohaku_sim.world.connector_cost import cost_for, fee_minor
 
@@ -14,12 +15,23 @@ if TYPE_CHECKING:
     import psycopg
 
 _READ_IBIS_CAPTURES_SQL = (
-    "SELECT attempt_id, connector_transaction_id, merchant_id, amount, "
-    "currency::text, card_network, modified_at "
-    "FROM payment_attempt "
-    "WHERE connector = 'ibis' AND status = 'charged' "
-    "ORDER BY modified_at, attempt_id"
+    "SELECT p.attempt_id, p.connector_transaction_id, p.merchant_id, p.amount, "
+    "p.currency::text, p.card_network, p.modified_at "
+    "FROM payment_attempt p "
+    "LEFT JOIN merchant_connector_account mca ON p.merchant_connector_id = mca.merchant_connector_id "
+    "WHERE p.connector = 'ibis' AND p.status = 'charged' "
+    "AND COALESCE(mca.test_mode, false) = false "
+    "ORDER BY p.modified_at, p.attempt_id"
 )
+
+
+def assert_no_test_merchant_ibis(cfg: SimConfig) -> None:
+    """Fail loudly if any is_test merchant includes 'ibis' (sandbox filter protects settlement)."""
+    for m in cfg.test_merchants:
+        if "ibis" in m.connectors:
+            raise ValueError(
+                f"test merchant {m.merchant_id!r} must not configure connector 'ibis'"
+            )
 
 
 @dataclass(frozen=True)

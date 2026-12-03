@@ -27,8 +27,10 @@ def connect_source(settings: Settings, *, admin=False, autocommit=False):
     )
 
 
-def publication_state(cur, name, policy):
-    """Require explicit tables with INSERT/UPDATE/DELETE and every column and row published."""
+def publication_detail(
+    cur, name: str, policy: ColumnPolicy
+) -> tuple[Literal["missing", "exact", "upgradeable", "incompatible"], tuple[str, ...]]:
+    """Classify publication vs policy tables without accepting foreign tables or filters."""
     cur.execute(
         """SELECT p.pubinsert,p.pubupdate,p.pubdelete,p.puballtables,
         EXISTS(SELECT 1 FROM pg_publication_namespace n WHERE n.pnpubid=p.oid) AS schema_publication
@@ -37,7 +39,7 @@ def publication_state(cur, name, policy):
     )
     flags = cur.fetchone()
     if not flags:
-        return False, False
+        return "missing", ()
     cur.execute(
         """SELECT n.nspname || '.' || c.relname AS name,
         r.prqual IS NOT NULL AS filtered,r.prattrs IS NOT NULL AS column_list
@@ -47,14 +49,27 @@ def publication_state(cur, name, policy):
         (name,),
     )
     rows = cur.fetchall()
-    compatible = (
+    base_ok = (
         all(flags[k] for k in ("pubinsert", "pubupdate", "pubdelete"))
         and not flags["puballtables"]
         and not flags["schema_publication"]
-        and {r["name"] for r in rows} == set(policy.tables) | {"cdc.heartbeat"}
         and all(not r["filtered"] and not r["column_list"] for r in rows)
     )
-    return True, compatible
+    if not base_ok:
+        return "incompatible", ()
+    expected = set(policy.tables) | {"cdc.heartbeat"}
+    actual = {r["name"] for r in rows}
+    if actual == expected:
+        return "exact", ()
+    if actual < expected:
+        return "upgradeable", tuple(sorted(expected - actual))
+    return "incompatible", ()
+
+
+def publication_state(cur, name, policy):
+    """Require explicit tables with INSERT/UPDATE/DELETE and every column and row published."""
+    status, _ = publication_detail(cur, name, policy)
+    return status != "missing", status == "exact"
 
 
 def table_privileges(cur, user, table, privileges):
@@ -77,6 +92,7 @@ def evaluate_source(
         policy = ColumnPolicy(
             {t: c for t, c in policy.tables.items() if t != "cdc.heartbeat"},
             {t: k for t, k in policy.keys.items() if t != "cdc.heartbeat"},
+            {t: k for t, k in policy.message_keys.items() if t != "cdc.heartbeat"},
         )
         state = {**state, "keys": {t: k for t, k in state["keys"].items() if t != "cdc.heartbeat"}}
     checks = list(validate_schema(state["columns"], policy))
@@ -142,7 +158,7 @@ def evaluate_source(
         check(
             "PUBLICATION",
             state["publication"],
-            "Publication must contain exactly the two source tables and heartbeat",
+            "Publication must contain exactly the reviewed source tables and heartbeat",
         )
         check("HEARTBEAT", state["heartbeat"], "Heartbeat schema must match the technical contract")
         check("SLOT", state["slot"], "Logical slot must exist")
@@ -218,8 +234,10 @@ def inspect_connection(conn, settings, policy, *, phase):
             from .bootstrap import active_slot_owned
 
             state["active_slot_owned"] = active_slot_owned(settings)
-        state["publication_exists"], state["publication"] = publication_state(
-            cur, settings.publication_name, policy
+        pub_status, _ = publication_detail(cur, settings.publication_name, policy)
+        state["publication_exists"] = pub_status != "missing"
+        state["publication"] = (
+            pub_status == "exact" if phase == "ready" else pub_status in {"exact", "upgradeable"}
         )
         cur.execute("""SELECT a.attname,format_type(a.atttypid,a.atttypmod) AS type,a.attnotnull
             FROM pg_attribute a WHERE a.attrelid=to_regclass('cdc.heartbeat') AND a.attnum>0 AND NOT a.attisdropped ORDER BY a.attnum""")

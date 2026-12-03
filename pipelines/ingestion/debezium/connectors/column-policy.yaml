@@ -1,5 +1,5 @@
-# Nguồn: docs/04 §5.1–5.2; Hyperswitch v1 1592793d526a62dc08e70f4480ea16eed1728301.
-# Quyết định giữ/loại theo đặc tả CDC §6.2; không tự mở rộng khi schema đổi.
+# Nguồn: docs/04 §5; Hyperswitch v1 1592793d526a62dc08e70f4480ea16eed1728301.
+# Quyết định giữ/loại theo đặc tả CDC §4 & §6.2; không tự mở rộng khi schema đổi.
 {
   "tables": {
     "public.payment_intent": [
@@ -1259,6 +1259,2184 @@
         "reason": "Loại payload hoặc scalar nhạy cảm theo đặc tả §6.2."
       }
     ],
+    "public.merchant_account": [
+      {
+        "name": "merchant_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "return_url",
+        "pg_type": "VARCHAR(255)",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "enable_payment_response_hash",
+        "pg_type": "BOOLEAN",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "payment_response_hash_key",
+        "pg_type": "VARCHAR(255)",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "redirect_to_merchant_with_http_post",
+        "pg_type": "BOOLEAN",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "merchant_name",
+        "pg_type": "BYTEA",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "merchant_details",
+        "pg_type": "BYTEA",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "webhook_details",
+        "pg_type": "JSON",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "sub_merchants_enabled",
+        "pg_type": "BOOLEAN",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "parent_merchant_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "publishable_key",
+        "pg_type": "VARCHAR(128)",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "storage_scheme",
+        "pg_type": "\"MerchantStorageScheme\"",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "locker_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "metadata",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "routing_algorithm",
+        "pg_type": "JSON",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "primary_business_details",
+        "pg_type": "JSON",
+        "nullable": false,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "intent_fulfillment_time",
+        "pg_type": "BIGINT",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "created_at",
+        "pg_type": "TIMESTAMP",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "modified_at",
+        "pg_type": "TIMESTAMP",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "frm_routing_algorithm",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "payout_routing_algorithm",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "organization_id",
+        "pg_type": "VARCHAR(32)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "is_recon_enabled",
+        "pg_type": "BOOLEAN",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "default_profile",
+        "pg_type": "VARCHAR(64)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "recon_status",
+        "pg_type": "\"ReconStatus\"",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "payment_link_config",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "pm_collect_link_config",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "version",
+        "pg_type": "\"ApiVersion\"",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "is_platform_account",
+        "pg_type": "BOOLEAN",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "product_type",
+        "pg_type": "VARCHAR(64)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "merchant_account_type",
+        "pg_type": "VARCHAR(64)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "network_tokenization_credentials",
+        "pg_type": "BYTEA",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "fingerprint_secret",
+        "pg_type": "VARCHAR(128)",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "offer_engine_config",
+        "pg_type": "BYTEA",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "apple_pay_certificates",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "apple_pay_certificates_encrypted",
+        "pg_type": "BYTEA",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      }
+    ],
+    "public.business_profile": [
+      {
+        "name": "profile_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "merchant_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "profile_name",
+        "pg_type": "VARCHAR(64)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "created_at",
+        "pg_type": "TIMESTAMP",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "modified_at",
+        "pg_type": "TIMESTAMP",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "return_url",
+        "pg_type": "TEXT",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "enable_payment_response_hash",
+        "pg_type": "BOOLEAN",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "payment_response_hash_key",
+        "pg_type": "VARCHAR(255)",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "redirect_to_merchant_with_http_post",
+        "pg_type": "BOOLEAN",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "webhook_details",
+        "pg_type": "JSON",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "metadata",
+        "pg_type": "JSON",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "routing_algorithm",
+        "pg_type": "JSON",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "intent_fulfillment_time",
+        "pg_type": "BIGINT",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "frm_routing_algorithm",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "payout_routing_algorithm",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "is_recon_enabled",
+        "pg_type": "BOOLEAN",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "applepay_verified_domains",
+        "pg_type": "TEXT[]",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "payment_link_config",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "session_expiry",
+        "pg_type": "BIGINT",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "authentication_connector_details",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "payout_link_config",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "is_extended_card_info_enabled",
+        "pg_type": "BOOLEAN",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "extended_card_info_config",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "is_connector_agnostic_mit_enabled",
+        "pg_type": "BOOLEAN",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "use_billing_as_payment_method_billing",
+        "pg_type": "BOOLEAN",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "collect_shipping_details_from_wallet_connector",
+        "pg_type": "BOOLEAN",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "collect_billing_details_from_wallet_connector",
+        "pg_type": "BOOLEAN",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "outgoing_webhook_custom_http_headers",
+        "pg_type": "BYTEA",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "always_collect_billing_details_from_wallet_connector",
+        "pg_type": "BOOLEAN",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "always_collect_shipping_details_from_wallet_connector",
+        "pg_type": "BOOLEAN",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "tax_connector_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "is_tax_connector_enabled",
+        "pg_type": "BOOLEAN",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "version",
+        "pg_type": "\"ApiVersion\"",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "dynamic_routing_algorithm",
+        "pg_type": "JSON",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "is_network_tokenization_enabled",
+        "pg_type": "BOOLEAN",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "is_auto_retries_enabled",
+        "pg_type": "BOOLEAN",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "max_auto_retries_enabled",
+        "pg_type": "SMALLINT",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "always_request_extended_authorization",
+        "pg_type": "BOOLEAN",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "is_click_to_pay_enabled",
+        "pg_type": "BOOLEAN",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "authentication_product_ids",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "card_testing_guard_config",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "card_testing_secret_key",
+        "pg_type": "BYTEA",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "is_clear_pan_retries_enabled",
+        "pg_type": "BOOLEAN",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "force_3ds_challenge",
+        "pg_type": "BOOLEAN",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "is_debit_routing_enabled",
+        "pg_type": "BOOLEAN",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "merchant_business_country",
+        "pg_type": "\"CountryAlpha2\"",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "is_iframe_redirection_enabled",
+        "pg_type": "BOOLEAN",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "is_pre_network_tokenization_enabled",
+        "pg_type": "BOOLEAN",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "three_ds_decision_rule_algorithm",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "acquirer_config_map",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "merchant_category_code",
+        "pg_type": "VARCHAR(16)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "merchant_country_code",
+        "pg_type": "VARCHAR(32)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "dispute_polling_interval",
+        "pg_type": "INTEGER",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "is_manual_retry_enabled",
+        "pg_type": "BOOLEAN",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "always_enable_overcapture",
+        "pg_type": "BOOLEAN",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "billing_processor_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "is_external_vault_enabled",
+        "pg_type": "BOOLEAN",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "external_vault_connector_details",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "is_l2_l3_enabled",
+        "pg_type": "BOOLEAN",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "network_tokenization_credentials",
+        "pg_type": "BYTEA",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "payment_method_blocking",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "default_fallback_routing",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "surcharge_connector_details",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "order_fulfillment_time",
+        "pg_type": "BIGINT",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "apple_pay_certificates",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "apple_pay_certificates_encrypted",
+        "pg_type": "BYTEA",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "auto_fallback_capture_method",
+        "pg_type": "VARCHAR(16)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      }
+    ],
+    "public.merchant_connector_account": [
+      {
+        "name": "merchant_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "connector_name",
+        "pg_type": "VARCHAR(64)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "connector_account_details",
+        "pg_type": "BYTEA",
+        "nullable": false,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "test_mode",
+        "pg_type": "BOOLEAN",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "disabled",
+        "pg_type": "BOOLEAN",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "merchant_connector_id",
+        "pg_type": "VARCHAR(128)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "payment_methods_enabled",
+        "pg_type": "JSON[]",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "connector_type",
+        "pg_type": "\"ConnectorType\"",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "metadata",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "connector_label",
+        "pg_type": "VARCHAR(255)",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "business_country",
+        "pg_type": "\"CountryAlpha2\"",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "business_label",
+        "pg_type": "VARCHAR(255)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "business_sub_label",
+        "pg_type": "VARCHAR(64)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "frm_configs",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "created_at",
+        "pg_type": "TIMESTAMP",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "modified_at",
+        "pg_type": "TIMESTAMP",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "connector_webhook_details",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "frm_config",
+        "pg_type": "JSONB[]",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "profile_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "applepay_verified_domains",
+        "pg_type": "TEXT[]",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "pm_auth_config",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "status",
+        "pg_type": "\"ConnectorStatus\"",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "additional_merchant_data",
+        "pg_type": "BYTEA",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "connector_wallets_details",
+        "pg_type": "BYTEA",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "version",
+        "pg_type": "\"ApiVersion\"",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "connector_webhook_registration_details",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "apple_pay_certificates",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "apple_pay_certificates_encrypted",
+        "pg_type": "BYTEA",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      }
+    ],
+    "public.gateway_status_map": [
+      {
+        "name": "connector",
+        "pg_type": "VARCHAR(64)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "flow",
+        "pg_type": "VARCHAR(64)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "sub_flow",
+        "pg_type": "VARCHAR(64)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "code",
+        "pg_type": "VARCHAR(255)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "message",
+        "pg_type": "VARCHAR(1024)",
+        "nullable": false,
+        "include": true,
+        "reason": "Khóa chính danh mục mã lỗi tĩnh theo đặc tả §4."
+      },
+      {
+        "name": "status",
+        "pg_type": "VARCHAR(64)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "router_error",
+        "pg_type": "VARCHAR(64)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "decision",
+        "pg_type": "VARCHAR(64)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "created_at",
+        "pg_type": "TIMESTAMP",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "last_modified",
+        "pg_type": "TIMESTAMP",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "step_up_possible",
+        "pg_type": "BOOLEAN",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "unified_code",
+        "pg_type": "VARCHAR(255)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "unified_message",
+        "pg_type": "VARCHAR(1024)",
+        "nullable": true,
+        "include": true,
+        "reason": "Nhãn chuẩn hóa tĩnh PERF-04 theo đặc tả §4."
+      },
+      {
+        "name": "error_category",
+        "pg_type": "VARCHAR(64)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "clear_pan_possible",
+        "pg_type": "BOOLEAN",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "feature_data",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "feature",
+        "pg_type": "VARCHAR(64)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "standardised_code",
+        "pg_type": "VARCHAR(64)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "description",
+        "pg_type": "VARCHAR(1024)",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "user_guidance_message",
+        "pg_type": "VARCHAR(1024)",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      }
+    ],
+    "public.captures": [
+      {
+        "name": "capture_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "payment_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "merchant_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "status",
+        "pg_type": "\"CaptureStatus\"",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "amount",
+        "pg_type": "BIGINT",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "currency",
+        "pg_type": "\"Currency\"",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "connector",
+        "pg_type": "VARCHAR(255)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "error_message",
+        "pg_type": "VARCHAR(255)",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "error_code",
+        "pg_type": "VARCHAR(255)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "error_reason",
+        "pg_type": "VARCHAR(255)",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "tax_amount",
+        "pg_type": "BIGINT",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "created_at",
+        "pg_type": "TIMESTAMP",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "modified_at",
+        "pg_type": "TIMESTAMP",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "authorized_attempt_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "connector_capture_id",
+        "pg_type": "VARCHAR(128)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "capture_sequence",
+        "pg_type": "SMALLINT",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "connector_response_reference_id",
+        "pg_type": "VARCHAR(128)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "connector_capture_data",
+        "pg_type": "VARCHAR(512)",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "processor_capture_data",
+        "pg_type": "TEXT",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      }
+    ],
+    "public.refund": [
+      {
+        "name": "internal_reference_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "refund_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "payment_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "merchant_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "connector_transaction_id",
+        "pg_type": "VARCHAR(128)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "connector",
+        "pg_type": "VARCHAR(64)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "connector_refund_id",
+        "pg_type": "VARCHAR(128)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "external_reference_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "refund_type",
+        "pg_type": "\"RefundType\"",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "total_amount",
+        "pg_type": "BIGINT",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "currency",
+        "pg_type": "\"Currency\"",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "refund_amount",
+        "pg_type": "BIGINT",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "refund_status",
+        "pg_type": "\"RefundStatus\"",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "sent_to_gateway",
+        "pg_type": "BOOLEAN",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "refund_error_message",
+        "pg_type": "TEXT",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "metadata",
+        "pg_type": "JSON",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "refund_arn",
+        "pg_type": "VARCHAR(128)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "created_at",
+        "pg_type": "TIMESTAMP",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "modified_at",
+        "pg_type": "TIMESTAMP",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "description",
+        "pg_type": "VARCHAR(255)",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "attempt_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "refund_reason",
+        "pg_type": "VARCHAR(255)",
+        "nullable": true,
+        "include": true,
+        "reason": "Mã lý do hoàn tiền có kiểm soát cho KPI-DISP-01 theo đặc tả §4."
+      },
+      {
+        "name": "refund_error_code",
+        "pg_type": "TEXT",
+        "nullable": true,
+        "include": true,
+        "reason": "Mã lỗi hoàn tiền (TOAST fail) theo đặc tả §4."
+      },
+      {
+        "name": "profile_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "updated_by",
+        "pg_type": "VARCHAR(32)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "merchant_connector_id",
+        "pg_type": "VARCHAR(32)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "charges",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "organization_id",
+        "pg_type": "VARCHAR(32)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "connector_refund_data",
+        "pg_type": "VARCHAR(512)",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "connector_transaction_data",
+        "pg_type": "VARCHAR(512)",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "split_refunds",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "unified_code",
+        "pg_type": "VARCHAR(255)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "unified_message",
+        "pg_type": "VARCHAR(1024)",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "processor_refund_data",
+        "pg_type": "TEXT",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "processor_transaction_data",
+        "pg_type": "TEXT",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "issuer_error_code",
+        "pg_type": "VARCHAR(64)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "issuer_error_message",
+        "pg_type": "TEXT",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "processor_merchant_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "created_by",
+        "pg_type": "VARCHAR(255)",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      }
+    ],
+    "public.dispute": [
+      {
+        "name": "dispute_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "amount",
+        "pg_type": "VARCHAR(255)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "currency",
+        "pg_type": "VARCHAR(255)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "dispute_stage",
+        "pg_type": "\"DisputeStage\"",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "dispute_status",
+        "pg_type": "\"DisputeStatus\"",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "payment_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "attempt_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "merchant_id",
+        "pg_type": "VARCHAR(255)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "connector_status",
+        "pg_type": "VARCHAR(255)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "connector_dispute_id",
+        "pg_type": "VARCHAR(255)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "connector_reason",
+        "pg_type": "VARCHAR(255)",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "connector_reason_code",
+        "pg_type": "VARCHAR(255)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "challenge_required_by",
+        "pg_type": "TIMESTAMP",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "connector_created_at",
+        "pg_type": "TIMESTAMP",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "connector_updated_at",
+        "pg_type": "TIMESTAMP",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "created_at",
+        "pg_type": "TIMESTAMP",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "modified_at",
+        "pg_type": "TIMESTAMP",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "connector",
+        "pg_type": "VARCHAR(255)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "evidence",
+        "pg_type": "JSONB",
+        "nullable": false,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "profile_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "merchant_connector_id",
+        "pg_type": "VARCHAR(32)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "dispute_amount",
+        "pg_type": "BIGINT",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "organization_id",
+        "pg_type": "VARCHAR(32)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "dispute_currency",
+        "pg_type": "\"Currency\"",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "processor_merchant_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "created_by",
+        "pg_type": "VARCHAR(255)",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "additional_details",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      }
+    ],
+    "public.customers": [
+      {
+        "name": "customer_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "merchant_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "name",
+        "pg_type": "BYTEA",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "email",
+        "pg_type": "BYTEA",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "phone",
+        "pg_type": "BYTEA",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "phone_country_code",
+        "pg_type": "VARCHAR(8)",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "description",
+        "pg_type": "VARCHAR(255)",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "created_at",
+        "pg_type": "TIMESTAMP",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "metadata",
+        "pg_type": "JSON",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "connector_customer",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "modified_at",
+        "pg_type": "TIMESTAMP",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "address_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "default_payment_method_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "updated_by",
+        "pg_type": "VARCHAR(64)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "version",
+        "pg_type": "\"ApiVersion\"",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "tax_registration_id",
+        "pg_type": "BYTEA",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "created_by",
+        "pg_type": "VARCHAR(255)",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "last_modified_by",
+        "pg_type": "VARCHAR(255)",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "document_details",
+        "pg_type": "BYTEA",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "preferred_connectors",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      }
+    ],
+    "public.address": [
+      {
+        "name": "address_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "city",
+        "pg_type": "VARCHAR(128)",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "country",
+        "pg_type": "\"CountryAlpha2\"",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "line1",
+        "pg_type": "BYTEA",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "line2",
+        "pg_type": "BYTEA",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "line3",
+        "pg_type": "BYTEA",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "state",
+        "pg_type": "BYTEA",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "zip",
+        "pg_type": "BYTEA",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "first_name",
+        "pg_type": "BYTEA",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "last_name",
+        "pg_type": "BYTEA",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "phone_number",
+        "pg_type": "BYTEA",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "country_code",
+        "pg_type": "VARCHAR(8)",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "created_at",
+        "pg_type": "TIMESTAMP",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "modified_at",
+        "pg_type": "TIMESTAMP",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "customer_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "merchant_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "payment_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "updated_by",
+        "pg_type": "VARCHAR(32)",
+        "nullable": false,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "email",
+        "pg_type": "BYTEA",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "origin_zip",
+        "pg_type": "BYTEA",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      }
+    ],
+    "public.blocklist": [
+      {
+        "name": "merchant_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "fingerprint_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "data_kind",
+        "pg_type": "\"BlocklistDataKind\"",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "metadata",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "created_at",
+        "pg_type": "TIMESTAMP",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "processor_merchant_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "created_by",
+        "pg_type": "VARCHAR(255)",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "profile_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      }
+    ],
+    "public.fraud_check": [
+      {
+        "name": "frm_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "payment_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "merchant_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "attempt_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "created_at",
+        "pg_type": "TIMESTAMP",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "frm_name",
+        "pg_type": "VARCHAR(255)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "frm_transaction_id",
+        "pg_type": "VARCHAR(255)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "frm_transaction_type",
+        "pg_type": "\"FraudCheckType\"",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "frm_status",
+        "pg_type": "\"FraudCheckStatus\"",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "frm_score",
+        "pg_type": "INTEGER",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "frm_reason",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "frm_error",
+        "pg_type": "VARCHAR(255)",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "payment_details",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "metadata",
+        "pg_type": "JSONB",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "modified_at",
+        "pg_type": "TIMESTAMP",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "last_step",
+        "pg_type": "VARCHAR(64)",
+        "nullable": false,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "payment_capture_method",
+        "pg_type": "\"CaptureMethod\"",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "processor_merchant_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      },
+      {
+        "name": "created_by",
+        "pg_type": "VARCHAR(255)",
+        "nullable": true,
+        "include": false,
+        "reason": "Loại payload, PII hoặc scalar nhạy cảm theo đặc tả §4."
+      },
+      {
+        "name": "payout_id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": true,
+        "include": true,
+        "reason": "Scalar được giữ theo đặc tả §4."
+      }
+    ],
     "cdc.heartbeat": [
       {
         "name": "id",
@@ -1285,8 +3463,52 @@
       "attempt_id",
       "merchant_id"
     ],
+    "public.merchant_account": [
+      "merchant_id"
+    ],
+    "public.business_profile": [
+      "profile_id"
+    ],
+    "public.merchant_connector_account": [
+      "merchant_connector_id"
+    ],
+    "public.gateway_status_map": [
+      "connector",
+      "flow",
+      "sub_flow",
+      "code",
+      "message"
+    ],
+    "public.captures": [
+      "capture_id"
+    ],
+    "public.refund": [
+      "merchant_id",
+      "refund_id"
+    ],
+    "public.dispute": [
+      "dispute_id"
+    ],
+    "public.customers": [
+      "customer_id",
+      "merchant_id"
+    ],
+    "public.address": [
+      "address_id"
+    ],
+    "public.blocklist": [],
+    "public.fraud_check": [
+      "frm_id"
+    ],
     "cdc.heartbeat": [
       "id"
+    ]
+  },
+  "message_keys": {
+    "public.blocklist": [
+      "merchant_id",
+      "fingerprint_id",
+      "profile_id"
     ]
   }
 }

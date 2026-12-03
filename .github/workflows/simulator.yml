@@ -1,0 +1,33 @@
+name: simulator
+
+on:
+  pull_request:
+    paths:
+      - "simulator/**"
+      - ".github/workflows/simulator.yml"
+  push:
+    branches: [main]
+    paths:
+      - "simulator/**"
+      - ".github/workflows/simulator.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: simulator-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.11.22"
+          enable-cache: true
+          cache-dependency-glob: simulator/uv.lock
+      - run: uv sync --locked --project simulator
+      - run: uv run --no-sync --project simulator pytest simulator/tests/unit -q

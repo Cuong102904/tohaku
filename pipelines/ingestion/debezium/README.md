@@ -230,6 +230,57 @@ Chế độ `FULL_TRANSITIVE` đặt toàn cục nên áp cho tất cả; schema
 Tắt rồi bật lại (`docker compose stop`/`down` không `-v`) giữ volume Kafka, offset Connect và
 slot nguồn; connector đọc tiếp từ offset đã lưu. Không reset slot/offset để "sửa" lỗi.
 
+## Runbook nâng cấp từ 2 lên 13 bảng OLTP
+
+Khi mở rộng `connectors/column-policy.yaml` từ 2 bảng ban đầu (`payment_intent`,
+`payment_attempt`) lên đủ 13 bảng OLTP (spec `2026-12-01-oltp-full-tables-design.md` §5.1),
+cần giữ đúng thứ tự triển khai và xử lý rõ phần dữ liệu có sẵn ở 11 bảng mới.
+
+### Thứ tự deploy
+
+1. **Chuẩn bị nguồn (`bootstrap`).** Chạy `tohaku-cdc preflight --phase prepare` rồi
+   `tohaku-cdc bootstrap` với admin credential để mở rộng publication từ 2 lên 13 bảng
+   (`ALTER PUBLICATION ... ADD TABLE`), đặt `REPLICA IDENTITY FULL` cho toàn bộ 13 bảng và
+   cấp quyền `SELECT` cho user CDC. Chạy lại `tohaku-cdc preflight --phase ready`.
+2. **Tạo 11 topic Kafka mới.** Chạy `infra/services/kafka/init-topics.sh` (hoặc tạo trước đủ
+   topic theo `output_topics(prefix, policy)`) vì broker tắt `auto.create.topics.enable`.
+3. **Cập nhật Debezium connector và nạp dữ liệu có sẵn.** Chạy `tohaku-cdc register` và
+   `tohaku-cdc wait-ready`. Lưu ý: connector hiện tại **không** bật incremental snapshot
+   (`cdc.signal`), nên nếu chỉ `ALTER PUBLICATION ADD TABLE` + `register`, Debezium chỉ
+   stream thay đổi mới chứ không tự snapshot các dòng đã tồn tại trong 11 bảng mới. Khi 11
+   bảng mới đã có dữ liệu lịch sử trước khi nâng cấp, cần thực hiện **clean re-snapshot**
+   (reset connector/slot/offset theo quy trình kiểm soát rồi chạy lại initial snapshot cho cả
+   13 bảng); lúc đó các bản ghi `op='r'` lặp lại của 2 bảng cũ được lớp `core.stg_*`
+   (`cdc_dedup`) khử trùng an toàn. Kiểm tra khớp nguồn–Kafka bằng `tohaku-cdc reconcile`.
+4. **Cập nhật Iceberg Sink.** Triển khai cấu hình 13 route trong
+   `pipelines/ingestion/iceberg-sink/connectors/cdc-oltp.json` lên Kafka Connect và kiểm
+   tra `iceberg.raw.*` nhận đủ schema mới (không chứa cột `include: false`).
+5. **Deploy dbt & Dagster.** Đẩy mã nguồn dbt (`events.*`, `core.stg_*`,
+   `recon_capture_event.sql`) và Dagster assets; chạy kiểm tra với `TOHAKU_DBT_THREADS=1`.
+
+### Thứ tự rollback
+
+Rollback **theo chiều ngược lại từ downstream lên upstream** để không làm rơi message:
+
+1. Dừng / lùi phiên bản **Dagster & dbt** về commit trước.
+2. Đưa **Iceberg Sink connector** về cấu hình 2 topic cũ (`payment_intent`, `payment_attempt`).
+3. Đưa **Debezium connector** về cấu hình 2 bảng cũ qua `PUT /connectors/<tên>/config`.
+
+**Không** thu hẹp `PUBLICATION` hay xoá 11 topic Kafka trong bước rollback khẩn cấp: giữ nguyên
+publication và topic giúp tránh mất dữ liệu hoặc làm gãy slot đang stream.
+
+### Đánh đổi production của `REPLICA IDENTITY FULL` trên cả 13 bảng
+
+- **Tăng dung lượng WAL ở nguồn:** Với `REPLICA IDENTITY FULL`, mỗi `UPDATE` và `DELETE` ghi
+  toàn bộ ảnh `before` của dòng vào WAL (thay vì chỉ khoá chính). Tác động rõ nhất nằm trên
+  hai bảng ghi nhiều là `payment_attempt` và `payment_intent` (và các bảng có cột lớn như
+  `refund.refund_error_code` dạng TOAST); cần theo dõi tốc độ WAL và dung lượng giữ trên
+  replication slot (`max_slot_wal_keep_size`).
+- **Khoá `ACCESS EXCLUSIVE` khi migration:** Lệnh `ALTER TABLE ... REPLICA IDENTITY FULL` cần
+  khoá `ACCESS EXCLUSIVE` rất ngắn nhưng sẽ **chờ** mọi transaction đang mở trên bảng (và chặn
+  query mới tới sau trong hàng đợi). Ở môi trường production, phải chạy `bootstrap` trong cửa
+  sổ ít tải và đặt `SET lock_timeout` ngắn để thất bại nhanh thay vì gây nghẽn toàn bảng.
+
 ## Benchmark
 
 `scripts/benchmark.sh` dùng chung guard với `test-stack.sh` (handoff, project `tohaku-cdc-test-*`,

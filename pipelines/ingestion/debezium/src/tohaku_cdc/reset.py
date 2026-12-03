@@ -2,7 +2,9 @@
 
 import time
 
-from .connector import output_topics
+from psycopg import sql
+
+from .connector import _default_policy, output_topics
 from .settings import CdcError, Settings
 
 RESET_DATABASE = "oltp_test"
@@ -48,15 +50,21 @@ def reset_source(
     """Connector, offsets, slot, publication, topics, then TRUNCATE; refuses before touching anything."""
     from .source import connect_source
 
+    active_policy = policy if policy is not None else _default_policy()
     connect = connect or connect_source
-    topics = output_topics(settings.topic_prefix)
+    topics = output_topics(settings.topic_prefix, active_policy)
+    data_tables = [t for t in active_policy.tables if t != "cdc.heartbeat"]
+    truncate_sql = sql.SQL("TRUNCATE {}").format(
+        sql.SQL(", ").join(sql.Identifier(*t.split(".")) for t in data_tables)
+    )
+    truncate_names = ", ".join(data_tables)
     steps = []
     with connect(settings, admin=True, autocommit=True) as conn:
         assert_reset_target(settings, confirm, _slots(conn))
         print(
             f"reset plan for {settings.source_database}: connector {settings.connector_name} (stop, offsets, "
             f"delete), slot {settings.slot_name}, publication {settings.publication_name}, "
-            f"topics {', '.join(topics)}, TRUNCATE public.payment_intent, public.payment_attempt",
+            f"topics {', '.join(topics)}, TRUNCATE {truncate_names}",
             flush=True,
         )
         api.stop_connector(settings.connector_name)
@@ -82,6 +90,6 @@ def reset_source(
         steps.append(f"topics deleted: {', '.join(topics)}")
         if _slots(conn):
             raise CdcError("OWNERSHIP", "Replication slots appeared during reset; not truncating")
-        conn.execute("TRUNCATE public.payment_intent, public.payment_attempt")
-        steps.append("truncate public.payment_intent, public.payment_attempt")
+        conn.execute(truncate_sql)
+        steps.append(f"truncate {truncate_names}")
     return steps

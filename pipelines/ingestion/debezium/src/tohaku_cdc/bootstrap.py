@@ -6,7 +6,7 @@ from psycopg import sql
 
 from .registry import ensure_global_mode
 from .settings import CdcError, read_password
-from .source import connect_source, inspect_connection, inspect_source, publication_state
+from .source import connect_source, inspect_connection, inspect_source, publication_detail
 
 
 def active_slot_owned(settings) -> bool:
@@ -56,8 +56,10 @@ def bootstrap_source(settings, policy, registry_client=None):
                 return report
             expected = set(policy.tables) | {"cdc.heartbeat"}
             with conn.cursor() as cur:
-                exists, compatible = publication_state(cur, settings.publication_name, policy)
-            if exists and not compatible:
+                pub_status, missing_tables = publication_detail(
+                    cur, settings.publication_name, policy
+                )
+            if pub_status == "incompatible":
                 raise CdcError(
                     "OWNERSHIP",
                     "Existing publication does not capture every row, column and INSERT/UPDATE/DELETE",
@@ -110,12 +112,21 @@ def bootstrap_source(settings, policy, registry_client=None):
                 conn.execute(
                     sql.SQL("GRANT SELECT, INSERT, UPDATE ON cdc.heartbeat TO {}").format(user)
                 )
-                if not exists:
+                if pub_status == "missing":
                     conn.execute(
                         sql.SQL("CREATE PUBLICATION {} FOR TABLE {}").format(
                             sql.Identifier(settings.publication_name),
                             sql.SQL(", ").join(
                                 sql.Identifier(*t.split(".")) for t in sorted(expected)
+                            ),
+                        )
+                    )
+                elif pub_status == "upgradeable":
+                    conn.execute(
+                        sql.SQL("ALTER PUBLICATION {} ADD TABLE {}").format(
+                            sql.Identifier(settings.publication_name),
+                            sql.SQL(", ").join(
+                                sql.Identifier(*t.split(".")) for t in missing_tables
                             ),
                         )
                     )

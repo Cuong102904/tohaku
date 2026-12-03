@@ -250,3 +250,45 @@ def test_read_topic_decodes_with_the_given_decoder(monkeypatch, policy):
     state = TopicState(policy, TABLE)
     reconcile._read_topic(Settings("s", 5432, "d_test", "u", Path("/x")), "t", state, 5, Decoder())
     assert seen == [True, False] and state.ops["c"] == 1
+
+
+def test_blocklist_keyless_delete_and_mixed_none_compare(policy):
+    table = "public.blocklist"
+    state = TopicState(policy, table)
+
+    def blk_after(profile_id):
+        return {
+            "merchant_id": "m_01",
+            "fingerprint_id": "fp_01",
+            "data_kind": "payment_method",
+            "created_at": 1792454400000000,
+            "processor_merchant_id": "m_01",
+            "profile_id": profile_id,
+        }
+
+    def blk_ev(op, profile_id, lsn, *, after=None, before=None):
+        return Event(
+            "tohaku.oltp." + table,
+            0,
+            lsn,
+            {"merchant_id": "m_01", "fingerprint_id": "fp_01", "profile_id": profile_id},
+            op,
+            before,
+            after,
+            {"lsn": lsn},
+            None,
+            0,
+            False,
+        )
+
+    state.apply(blk_ev("r", "pro_1", 10, after=blk_after("pro_1")))
+    state.apply(blk_ev("c", None, 20, after=blk_after(None)))
+    assert ("m_01", "fp_01", "pro_1") in state.rows
+    assert ("m_01", "fp_01", None) in state.rows
+    state.apply(blk_ev("d", "pro_1", 30, before=blk_after("pro_1")))
+    state.apply(blk_ev("d", None, 40, before=blk_after(None)))
+    assert state.rows == {}
+
+    # Mixed None and str in diff key tuples must not raise TypeError during sample sorting.
+    res = compare({("m_01", "fp_01", None): b"1"}, {("m_01", "fp_01", "pro_1"): b"2"})
+    assert (res["missing"], res["extra"]) == (1, 1)

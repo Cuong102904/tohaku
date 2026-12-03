@@ -1,0 +1,12 @@
+{
+  "type": "record",
+  "name": "Key",
+  "namespace": "tohaku.oltp.t1e7f2bf1b1f0478.public.business_profile",
+  "fields": [
+    {
+      "name": "profile_id",
+      "type": "string"
+    }
+  ],
+  "connect.name": "tohaku.oltp.t1e7f2bf1b1f0478.public.business_profile.Key"
+}

@@ -3,8 +3,8 @@
 Drives the full pipeline without cross-importing ``tohaku_sim``:
 1. Subprocess ``tohaku-sim backfill --truncate --from 2026-03-16 --to 2026-04-30``
    and ``tohaku-sim settle --truncate --all-deliveries`` into ``tmp_path``.
-2. Streams every OLTP ``payment_intent`` and ``payment_attempt`` row as snapshot
-   (``op='r'``) Avro events via ``DebeziumFixtureProducer`` into Kafka and waits
+2. Streams every OLTP ``payment_intent``, ``payment_attempt``, and ``merchant_connector_account``
+   row as snapshot (``op='r'``) Avro events via ``DebeziumFixtureProducer`` into Kafka and waits
    for ``SinkFixture`` to commit them to ``raw.*``.
 3. Evaluates ``landing_sensor`` and materializes ``landing_ingest`` into ``raw.*``.
 4. Materializes ``lake_dbt`` (``events`` + ``core`` excluding ``tag:recon``), then runs
@@ -508,7 +508,7 @@ def test_recon_ibis_end_to_end_a10(
             "modified_at, payment_id, merchant_id",
             start_lsn=0,
         )
-        attempt_count, _ = _stream_oltp_table(
+        attempt_count, last_lsn = _stream_oltp_table(
             conn,
             producer,
             "payment_attempt",
@@ -516,10 +516,19 @@ def test_recon_ibis_end_to_end_a10(
             "modified_at, attempt_id, merchant_id",
             start_lsn=last_lsn,
         )
+        mca_count, _ = _stream_oltp_table(
+            conn,
+            producer,
+            "merchant_connector_account",
+            ("merchant_connector_id",),
+            "modified_at, merchant_connector_id",
+            start_lsn=last_lsn,
+        )
 
-    assert intent_count > 0 and attempt_count > 0
+    assert intent_count > 0 and attempt_count > 0 and mca_count > 0
     sink.wait_commit("payment_intent", intent_count, timeout_s=600)
     sink.wait_commit("payment_attempt", attempt_count, timeout_s=600)
+    sink.wait_commit("merchant_connector_account", mca_count, timeout_s=600)
 
     lake_resource = LakeResource(
         trino_url=SETTINGS.trino_url,

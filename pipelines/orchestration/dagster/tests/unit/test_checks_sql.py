@@ -22,6 +22,10 @@ def test_delete_has_payload_looks_in_events_for_deletes_without_key():
     assert "attempt_id IS NULL OR merchant_id IS NULL" in sql
     assert 'FROM iceberg.events."payment_attempt"' in sql
 
+    blk_sql = delete_has_payload_sql("blocklist")
+    assert "merchant_id IS NULL OR fingerprint_id IS NULL" in blk_sql
+    assert "profile_id" not in blk_sql
+
 
 def test_raw_to_events_lag_compares_newest_raw_commit_with_newest_loaded_commit():
     sql = raw_to_events_lag_sql("payment_intent", "test_abc123_")
@@ -78,7 +82,7 @@ def test_all_checks_registered():
 
 def test_unknown_table_is_rejected():
     with pytest.raises(ValueError):
-        delete_has_payload_sql("refund")
+        delete_has_payload_sql("nonexistent_table")
 
 
 TOPIC = "tohaku.oltp.public.payment_attempt"

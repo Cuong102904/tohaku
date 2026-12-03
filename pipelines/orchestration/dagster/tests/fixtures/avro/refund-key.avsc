@@ -1,0 +1,16 @@
+{
+  "type": "record",
+  "name": "Key",
+  "namespace": "tohaku.oltp.t1e7f2bf1b1f0478.public.refund",
+  "fields": [
+    {
+      "name": "merchant_id",
+      "type": "string"
+    },
+    {
+      "name": "refund_id",
+      "type": "string"
+    }
+  ],
+  "connect.name": "tohaku.oltp.t1e7f2bf1b1f0478.public.refund.Key"
+}

@@ -7,7 +7,8 @@ from datetime import date
 from tohaku_sim.config import SimConfig
 from tohaku_sim.rng import Domain, hyperswitch_id, rng_for
 
-WORLD_MERCHANT = 1  # sub-stream of Domain.WORLD
+WORLD_MERCHANT = 1       # sub-stream of Domain.WORLD
+WORLD_TEST_MERCHANT = 3  # sub-stream for is_test merchants so real IDs stay unchanged
 
 
 @dataclass(frozen=True)
@@ -22,6 +23,15 @@ class Merchant:
     base_share: float           # share of orders before seasonality and onboarding ramp
     profile_id: str
     mca_ids: dict[str, str]     # connector -> merchant_connector_id
+    is_test: bool = False
+
+
+@dataclass(frozen=True)
+class SandboxAccount:
+    merchant: Merchant
+    connector: str
+    merchant_connector_id: str
+    daily_attempts: float
 
 
 def segment_rank_weights(n: int, ratio: float) -> list[float]:
@@ -65,3 +75,41 @@ def onboarding_ramp(merchant: Merchant, d: date, ramp_days: int) -> float:
     if d < merchant.onboarded_on:
         return 0.0
     return min(1.0, ((d - merchant.onboarded_on).days + 1) / ramp_days)
+
+
+def build_test_merchants(cfg: SimConfig, seed: int) -> list[Merchant]:
+    out = []
+    n = len(cfg.test_merchants) or 1
+    for i, m in enumerate(cfg.test_merchants):
+        rng = rng_for(seed, Domain.WORLD, WORLD_TEST_MERCHANT, i)
+        profile_id = hyperswitch_id(rng, "pro")
+        mca_ids = {c: hyperswitch_id(rng, "mca") for c in sorted(m.connectors)}
+        out.append(
+            Merchant(
+                merchant_id=m.merchant_id,
+                segment=m.segment,
+                industry=m.industry,
+                mcc=m.mcc,
+                usd_share=m.usd_share,
+                onboarded_on=m.onboarded_on,
+                connectors=dict(m.connectors),
+                base_share=1.0 / n,
+                profile_id=profile_id,
+                mca_ids=mca_ids,
+                is_test=True,
+            )
+        )
+    return out
+
+
+def build_sandbox_accounts(cfg: SimConfig, merchants: list[Merchant]) -> list[SandboxAccount]:
+    by_id = {m.merchant_id: m for m in merchants}
+    return [
+        SandboxAccount(
+            merchant=by_id[s.merchant_id],
+            connector=s.connector,
+            merchant_connector_id=s.merchant_connector_id,
+            daily_attempts=s.daily_attempts,
+        )
+        for s in cfg.sandbox_accounts
+    ]

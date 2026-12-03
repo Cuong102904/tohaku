@@ -1,0 +1,120 @@
+{
+  "type": "record",
+  "name": "Value",
+  "namespace": "tohaku.oltp.t1e7f2bf1b1f0478.public.gateway_status_map",
+  "fields": [
+    {
+      "name": "connector",
+      "type": "string"
+    },
+    {
+      "name": "flow",
+      "type": "string"
+    },
+    {
+      "name": "sub_flow",
+      "type": "string"
+    },
+    {
+      "name": "code",
+      "type": "string"
+    },
+    {
+      "name": "message",
+      "type": "string"
+    },
+    {
+      "name": "status",
+      "type": "string"
+    },
+    {
+      "name": "router_error",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "decision",
+      "type": "string"
+    },
+    {
+      "name": "created_at",
+      "type": {
+        "type": "long",
+        "connect.version": 1,
+        "connect.default": 0,
+        "connect.name": "io.debezium.time.MicroTimestamp"
+      },
+      "default": 0
+    },
+    {
+      "name": "last_modified",
+      "type": {
+        "type": "long",
+        "connect.version": 1,
+        "connect.default": 0,
+        "connect.name": "io.debezium.time.MicroTimestamp"
+      },
+      "default": 0
+    },
+    {
+      "name": "step_up_possible",
+      "type": {
+        "type": "boolean",
+        "connect.default": false
+      },
+      "default": false
+    },
+    {
+      "name": "unified_code",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "unified_message",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "error_category",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "clear_pan_possible",
+      "type": {
+        "type": "boolean",
+        "connect.default": false
+      },
+      "default": false
+    },
+    {
+      "name": "feature",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "standardised_code",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    }
+  ],
+  "connect.name": "tohaku.oltp.t1e7f2bf1b1f0478.public.gateway_status_map.Value"
+}

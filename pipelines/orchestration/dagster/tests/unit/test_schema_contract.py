@@ -121,7 +121,9 @@ class _Scripted:
     def tables(self, sql):
         layer = "raw" if "'raw'" in sql else "events"
         columns = self.raw if layer == "raw" else self.events
-        return [] if columns is None else ["payment_intent", "payment_attempt"]
+        if columns is None:
+            return []
+        return [t for t in ("payment_intent", "payment_attempt") if f"table_name = '{t}'" in sql]
 
     def show_columns(self, sql):
         if ".raw." in sql:
@@ -152,7 +154,7 @@ def _raw_for(type_map, **retype):
 
 def test_contract_findings_missing_raw_is_empty(monkeypatch):
     _patch(monkeypatch, _Scripted(raw=None), lambda s: pytest.fail("registry must not be read"))
-    assert sc.contract_findings(_lake(), DBT) == {"payment_intent": [], "payment_attempt": []}
+    assert sc.contract_findings(_lake(), DBT) == {t: [] for t in sc.SOURCE_TABLES}
 
 
 def test_before_lags_after_is_never_a_finding(monkeypatch):

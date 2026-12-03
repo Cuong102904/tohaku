@@ -256,11 +256,67 @@ def test_bootstrap_emits_quoted_identifiers(monkeypatch, tmp_path):
     monkeypatch.setattr(bootstrap, "connect_source", lambda *a, **kw: conn)
     monkeypatch.setattr(bootstrap, "inspect_connection", lambda *a, **kw: report)
     monkeypatch.setattr(bootstrap, "inspect_source", lambda *a, **kw: report)
-    monkeypatch.setattr(bootstrap, "publication_state", lambda *a: (False, False))
+    monkeypatch.setattr(bootstrap, "publication_detail", lambda *a: ("missing", ()))
     assert bootstrap.bootstrap_source(settings, policy).ok
     assert 'ALTER TABLE "public"."a"";DROP TABLE x;--" REPLICA IDENTITY FULL' in conn.calls
     assert 'GRANT CONNECT ON DATABASE "db""name" TO "cdc""user"' in conn.calls
     assert any(q.startswith('CREATE PUBLICATION "pub""name" FOR TABLE ') for q in conn.calls)
+
+
+def test_publication_detail_states_and_blocklist_keyless():
+    flags = dict(
+        pubinsert=True,
+        pubupdate=True,
+        pubdelete=True,
+        pubtruncate=True,
+        puballtables=False,
+        schema_publication=False,
+    )
+    full_rows = [
+        dict(name="public.payment_intent", filtered=False, column_list=False),
+        dict(name="public.blocklist", filtered=False, column_list=False),
+        dict(name="cdc.heartbeat", filtered=False, column_list=False),
+    ]
+    two_table_policy = ColumnPolicy(
+        {
+            "public.payment_intent": POLICY.tables["public.payment_intent"],
+            "public.blocklist": (
+                ColumnRule("merchant_id", "varchar(64)", False, True, "key"),
+                ColumnRule("fingerprint_id", "varchar(64)", False, True, "key"),
+                ColumnRule("profile_id", "varchar(64)", True, True, "key"),
+            ),
+        },
+        {"public.payment_intent": ("id",), "public.blocklist": ()},
+        {"public.blocklist": ("merchant_id", "fingerprint_id", "profile_id")},
+    )
+    assert source.publication_detail(PublicationCursor(None, []), "pub", two_table_policy) == (
+        "missing",
+        (),
+    )
+    assert source.publication_detail(
+        PublicationCursor(flags, full_rows), "pub", two_table_policy
+    ) == ("exact", ())
+    subset_rows = [
+        dict(name="public.payment_intent", filtered=False, column_list=False),
+        dict(name="cdc.heartbeat", filtered=False, column_list=False),
+    ]
+    assert source.publication_detail(
+        PublicationCursor(flags, subset_rows), "pub", two_table_policy
+    ) == ("upgradeable", ("public.blocklist",))
+    extra_rows = full_rows + [dict(name="public.foreign", filtered=False, column_list=False)]
+    assert source.publication_detail(
+        PublicationCursor(flags, extra_rows), "pub", two_table_policy
+    ) == ("incompatible", ())
+
+    state = valid()
+    state.update(
+        columns=two_table_policy.tables,
+        keys=two_table_policy.keys,
+        identities={"public.payment_intent": "f", "public.blocklist": "f"},
+    )
+    assert evaluate_source(state, two_table_policy, phase="ready").ok
+    state["identities"]["public.blocklist"] = "d"
+    assert not evaluate_source(state, two_table_policy, phase="ready").ok
 
 
 @pytest.mark.parametrize("phase", ["prepare", "ready"])

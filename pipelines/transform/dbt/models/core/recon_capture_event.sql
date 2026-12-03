@@ -1,5 +1,6 @@
 -- depends_on: {{ ref('recon_run_input') }}
 -- depends_on: {{ ref('stg_payment_attempt') }}
+-- depends_on: {{ ref('stg_merchant_connector_account') }}
 -- depends_on: {{ ref('connector_cost') }}
 -- depends_on: {{ ref('business_calendar') }}
 -- depends_on: {{ source('raw', 'landing_file') }}
@@ -21,6 +22,7 @@
 
 {%- set _ = require_as_of() -%}
 {%- set stg_attempt_rel = load_relation(ref('stg_payment_attempt')) if execute else none -%}
+{%- set stg_mca_rel = load_relation(ref('stg_merchant_connector_account')) if execute else none -%}
 
 {% if execute and stg_attempt_rel is none %}
 SELECT
@@ -47,16 +49,40 @@ WHERE false
 {%- set lsn_max_filter = "AND a.source_lsn <= " ~ lsn_max if lsn_max is not none else "AND false" -%}
 
 WITH
+{% if stg_mca_rel is not none %}
+latest_mca AS (
+  SELECT merchant_connector_id, test_mode
+  FROM (
+    SELECT
+      merchant_connector_id,
+      test_mode,
+      is_deleted,
+      row_number() OVER (
+        PARTITION BY merchant_connector_id
+        ORDER BY source_lsn DESC, kafka_offset DESC
+      ) AS rn
+    FROM {{ ref('stg_merchant_connector_account') }}
+  )
+  WHERE rn = 1 AND COALESCE(is_deleted, false) = false
+),
+{% endif %}
 {% if is_incremental() and ctx.get('ready') and as_of_prev is not none %}
 affected_capture_keys AS (
   SELECT DISTINCT
     a.connector,
     a.connector_transaction_id
   FROM {{ ref('stg_payment_attempt') }} a
+  {% if stg_mca_rel is not none %}
+  LEFT JOIN latest_mca mca
+    ON a.merchant_connector_id = mca.merchant_connector_id
+  {% endif %}
   WHERE a.connector = 'ibis'
     AND a.status = 'charged'
     AND a.connector_transaction_id IS NOT NULL
     AND COALESCE(a.is_deleted, false) = false
+    {% if stg_mca_rel is not none %}
+    AND COALESCE(mca.test_mode, false) = false
+    {% endif %}
     {{ lsn_max_filter }}
     {% if lsn_prev is not none %}
     AND a.source_lsn > {{ lsn_prev }}
@@ -68,10 +94,17 @@ affected_capture_keys AS (
     a.connector,
     a.connector_transaction_id
   FROM {{ ref('stg_payment_attempt') }} a
+  {% if stg_mca_rel is not none %}
+  LEFT JOIN latest_mca mca
+    ON a.merchant_connector_id = mca.merchant_connector_id
+  {% endif %}
   WHERE a.connector = 'ibis'
     AND a.status = 'charged'
     AND a.connector_transaction_id IS NOT NULL
     AND COALESCE(a.is_deleted, false) = false
+    {% if stg_mca_rel is not none %}
+    AND COALESCE(mca.test_mode, false) = false
+    {% endif %}
     {{ lsn_max_filter }}
     AND (
       {% if min_cost_date is not none and min_cal_date is not none %}
@@ -130,10 +163,17 @@ target_captures AS (
       ON a.connector = ak.connector
      AND a.connector_transaction_id = ak.connector_transaction_id
     {% endif %}
+    {% if stg_mca_rel is not none %}
+    LEFT JOIN latest_mca mca
+      ON a.merchant_connector_id = mca.merchant_connector_id
+    {% endif %}
     WHERE a.connector = 'ibis'
       AND a.status = 'charged'
       AND a.connector_transaction_id IS NOT NULL
       AND COALESCE(a.is_deleted, false) = false
+      {% if stg_mca_rel is not none %}
+      AND COALESCE(mca.test_mode, false) = false
+      {% endif %}
       {% if ctx.get('ready') %}
       {{ lsn_max_filter }}
       {% endif %}

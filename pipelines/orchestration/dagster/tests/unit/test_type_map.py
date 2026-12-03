@@ -14,7 +14,21 @@ AVRO = DAGSTER / "tests" / "fixtures" / "avro"
 TYPE_MAPS = DAGSTER.parents[1] / "transform" / "dbt" / "type_maps"
 POLICY = DAGSTER.parents[1] / "ingestion" / "debezium" / "connectors" / "column-policy.yaml"
 HANDLING = TYPE_MAPS / "column_handling.yml"
-TABLES = ("payment_intent", "payment_attempt")
+TABLES = (
+    "payment_intent",
+    "payment_attempt",
+    "merchant_account",
+    "business_profile",
+    "merchant_connector_account",
+    "gateway_status_map",
+    "captures",
+    "refund",
+    "dispute",
+    "customers",
+    "address",
+    "blocklist",
+    "fraud_check",
+)
 
 
 def _run(avsc: Path, policy: Path = POLICY, handling: Path = HANDLING):
@@ -195,9 +209,14 @@ def test_ignored_column_left_out_and_listed(tmp_path):
 @pytest.mark.parametrize("table", TABLES)
 def test_committed_handling_covers_every_toast_prone_column(table):
     handling = yaml.safe_load(HANDLING.read_text())[table]
-    assert set(handling["toast"].values()) == {"fail"}
+    assert set(handling["toast"].values()) <= {"fail"}
     for name in handling["toast"]:
         assert name in {c["name"] for c in _columns(_generate(AVRO / f"{table}.Value.avsc"))}
+
+
+def test_refund_error_code_has_toast_fail():
+    cols = {c["name"]: c for c in _columns(_generate(AVRO / "refund.Value.avsc"))}
+    assert cols["refund_error_code"]["toast"] == "fail"
 
 
 @pytest.mark.parametrize("table", TABLES)

@@ -7,17 +7,16 @@ from __future__ import annotations
 
 import csv
 import gzip
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from pathlib import Path
 
 import psycopg
 
-from tohaku_sim.behavior.arrivals import Arrival, sample_hour
-from tohaku_sim.behavior.lifecycle import OrderPlan, simulate_order
+from tohaku_sim.behavior.arrivals import Arrival
+from tohaku_sim.behavior.lifecycle import OrderPlan
 from tohaku_sim.clock import VN_TZ, vn_datetime
 from tohaku_sim.config import SimConfig
-from tohaku_sim.engine import World
-from tohaku_sim.rng import Domain, rng_for
+from tohaku_sim.engine import World, replay_order
 
 Notes = list[tuple[datetime, str]]
 
@@ -44,17 +43,36 @@ def find_order(answers_dir: Path, ref: str) -> tuple[str, int, int, str]:
     raise KeyError(f"payment {ref!r} is not in the orders index of {answers_dir}")
 
 
-def resimulate(cfg: SimConfig, world: World, seed: int, hour_index: int, k: int) -> tuple[Arrival, OrderPlan, Notes]:
-    hour_start = vn_datetime(cfg.window_start) + timedelta(hours=hour_index)   # Vietnam has no DST
-    arrivals, _ = sample_hour(cfg, world.merchants, world.hour_factors, seed, hour_start)
-    arrival = arrivals[k]
+def resimulate(
+    cfg: SimConfig,
+    world: World,
+    seed: int,
+    hour_index: int,
+    k: int,
+    *,
+    run_from: date | None = None,
+) -> tuple[Arrival, OrderPlan, Notes]:
     notes: Notes = []
-    rng = rng_for(seed, Domain.ORDER, arrival.hour_index, arrival.k)
-    return arrival, simulate_order(cfg, world.card_world, arrival, rng, notes), notes
+    arrival, plan = replay_order(
+        cfg, world, seed, run_from or cfg.window_start, hour_index, k, notes=notes
+    )
+    return arrival, plan, notes
 
 
 def _row_id(key: dict[str, str]) -> str:
-    return key.get("attempt_id") or key["payment_id"]
+    for field in (
+        "attempt_id",
+        "capture_id",
+        "refund_id",
+        "dispute_id",
+        "frm_id",
+        "address_id",
+        "customer_id",
+        "payment_id",
+    ):
+        if key.get(field):
+            return key[field]
+    return next(iter(key.values()), "")
 
 
 def expected_final_states(plan: OrderPlan, run_to_exclusive: date) -> dict[str, str]:
@@ -62,7 +80,7 @@ def expected_final_states(plan: OrderPlan, run_to_exclusive: date) -> dict[str, 
     end = vn_datetime(run_to_exclusive)
     states: dict[str, str] = {}
     for e in plan.events:
-        if e.at < end and "status" in e.values:
+        if e.table in ("payment_intent", "payment_attempt") and e.at < end and "status" in e.values:
             states[_row_id(e.key)] = str(e.values["status"])
     return states
 

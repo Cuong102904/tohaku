@@ -33,21 +33,37 @@ def config() -> dict:
     )
 
 
-def test_topics_are_the_two_run_scoped_table_topics(config):
-    assert config["topics"] == (
-        "tohaku.oltp.abc123.public.payment_intent,tohaku.oltp.abc123.public.payment_attempt"
+EXPECTED_TABLES = (
+    "payment_intent",
+    "payment_attempt",
+    "merchant_account",
+    "business_profile",
+    "merchant_connector_account",
+    "gateway_status_map",
+    "captures",
+    "refund",
+    "dispute",
+    "customers",
+    "address",
+    "blocklist",
+    "fraud_check",
+)
+
+
+def test_topics_are_the_all_13_run_scoped_table_topics(config):
+    assert config["topics"] == ",".join(
+        f"tohaku.oltp.abc123.public.{table}" for table in EXPECTED_TABLES
     )
 
 
 def test_routing_targets_the_namespace_and_escapes_the_prefix(config):
-    assert config["iceberg.tables"] == ("test_abc123.payment_intent,test_abc123.payment_attempt")
+    assert config["iceberg.tables"] == ",".join(f"test_abc123.{table}" for table in EXPECTED_TABLES)
     assert config["iceberg.tables.route-field"] == "_kafka.topic"
-    assert config["iceberg.table.test_abc123.payment_attempt.route-regex"] == (
-        r"tohaku\.oltp\.abc123\.public\.payment_attempt"
-    )
-    assert config["iceberg.table.test_abc123.payment_intent.route-regex"] == (
-        r"tohaku\.oltp\.abc123\.public\.payment_intent"
-    )
+    for table in EXPECTED_TABLES:
+        assert (
+            config[f"iceberg.table.test_abc123.{table}.route-regex"]
+            == rf"tohaku\.oltp\.abc123\.public\.{table}"
+        )
 
 
 def test_names_and_control_topic(config):
@@ -104,7 +120,7 @@ def test_defaults_are_the_production_names():
     assert config["name"] == "tohaku-iceberg-cdc"
     assert config["topics"].startswith("tohaku.oltp.public.payment_intent")
     assert config["iceberg.control.topic"] == "tohaku-iceberg-control"
-    assert config["iceberg.tables"] == "raw.payment_intent,raw.payment_attempt"
+    assert config["iceberg.tables"] == ",".join(f"raw.{table}" for table in EXPECTED_TABLES)
 
 
 def test_rejects_unsafe_arguments():

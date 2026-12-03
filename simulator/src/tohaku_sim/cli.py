@@ -20,15 +20,18 @@ from tohaku_sim.config import DEFAULT_CONFIG_PATH, load_config
 from tohaku_sim.engine import build_world, run_backfill
 from tohaku_sim.rng import Domain, rng_for
 from tohaku_sim.settle.faults import build_files
-from tohaku_sim.settle.plan import plan_settlement, read_ibis_captures, vn_date
+from tohaku_sim.settle.plan import assert_no_test_merchant_ibis, plan_settlement, read_ibis_captures, vn_date
 from tohaku_sim.trace import db_final_states, find_order, format_trace, read_run_info, resimulate
+from tohaku_sim.world.init_events import build_init_events
 from tohaku_sim.writers.answers import (
     EventCounter, OrdersIndex, count_events, read_run_identity, write_answers, write_run_identity,
     write_settle_answers,
 )
 from tohaku_sim.writers.ibis_stl import render_stl, stl_file_name
 from tohaku_sim.writers.landing import export_reference, write_atomic
-from tohaku_sim.writers.postgres import PostgresSink, count_rows, resume_point, truncate
+from tohaku_sim.writers.postgres import (
+    PostgresSink, count_rows, resume_point, truncate, world_initialized, write_world_init,
+)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -91,6 +94,7 @@ def _backfill(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     run_to = args.run_to or cfg.window_end_exclusive
     if not (cfg.window_start <= run_from < run_to <= cfg.window_end_exclusive):
         parser.error(f"--from/--to must be non-empty and inside {cfg.window_start}..{cfg.window_end_exclusive}")
+    world = build_world(cfg, args.seed)
     with psycopg.connect(args.dsn) as conn:
         counts = count_rows(conn)
         write_from = None
@@ -100,11 +104,17 @@ def _backfill(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             if differ:
                 print(f"run_identity.json differs on {', '.join(differ)}; cannot resume", file=sys.stderr)
                 return 2
-            write_from = resume_point(conn)
-            if write_from is None:
+            if not world_initialized(conn):
                 print("OLTP is empty; run backfill without --resume", file=sys.stderr)
                 return 2
-            if write_from < vn_datetime(run_from):
+            write_from = resume_point(conn)
+            has_transactional = any(
+                counts.get(t, 0) > 0
+                for t in ("payment_intent", "payment_attempt", "captures", "refund", "dispute", "customers", "address")
+            )
+            if write_from is None or (not has_transactional and write_from < vn_datetime(run_from)):
+                write_from = vn_datetime(run_from)
+            elif write_from < vn_datetime(run_from):
                 print(f"OLTP data ends at {write_from}, before --from {run_from}; cannot resume", file=sys.stderr)
                 return 2
             if write_from >= vn_datetime(run_to):
@@ -120,14 +130,25 @@ def _backfill(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             (args.answers_dir / name).unlink(missing_ok=True)
         if not args.resume:
             write_run_identity(args.answers_dir, args.seed, cfg.config_hash(), run_from)
+        init_events = build_init_events(
+            cfg,
+            world.merchants,
+            world.test_merchants,
+            world.sandbox_accounts,
+            world.initial_blocklist,
+        )
+        if not world_initialized(conn):
+            write_world_init(conn, init_events)
         counter = EventCounter()
+        for ev in init_events:
+            counter.add(ev)
         started = time.monotonic()
         with OrdersIndex(args.answers_dir) as index, conn.pipeline():
             stats = run_backfill(cfg, args.seed, run_from, run_to, PostgresSink(conn),
                                  on_day_done=lambda d: print(f"done {d}", file=sys.stderr, flush=True),
                                  on_order=index.add, write_from=write_from, on_event=counter.add)
     counter.write(args.answers_dir)
-    write_answers(args.answers_dir, cfg, args.seed, run_from, run_to, stats, build_world(cfg, args.seed).card_world)
+    write_answers(args.answers_dir, cfg, args.seed, run_from, run_to, stats, world.card_world)
     resumed = f" (resumed from {write_from})" if write_from else ""
     print(f"backfill {run_from}..{run_to}: {stats.orders} orders in {time.monotonic() - started:.0f}s{resumed}")
     return 0
@@ -161,7 +182,14 @@ def _trace(args: argparse.Namespace) -> int:
         print(exc.args[0], file=sys.stderr)
         return 1
     seed = int(info["seed"])
-    _, plan, notes = resimulate(cfg, build_world(cfg, seed), seed, hour_index, k)
+    _, plan, notes = resimulate(
+        cfg,
+        build_world(cfg, seed),
+        seed,
+        hour_index,
+        k,
+        run_from=date.fromisoformat(info["run_from"]),
+    )
     if plan.payment_id != payment_id or classify(plan) != path:
         print(f"re-simulation gave {plan.payment_id} ({classify(plan)}), expected {payment_id} ({path})",
               file=sys.stderr)
@@ -176,6 +204,8 @@ def _trace(args: argparse.Namespace) -> int:
 
 
 def _settle(args: argparse.Namespace) -> int:
+    cfg = load_config(args.config)
+    assert_no_test_merchant_ibis(cfg)
     ibis_dir = args.landing_dir / "ibis"
     if not args.truncate and ibis_dir.exists() and any(p.is_file() for p in ibis_dir.rglob("*")):
         print(f"{ibis_dir} is not empty; rerun with --truncate to regenerate", file=sys.stderr)
@@ -196,7 +226,7 @@ def _settle(args: argparse.Namespace) -> int:
     ref_as_of = (
         min(vn_date(c.captured_at_utc) for c in captures)
         if captures
-        else load_config(args.config).window_start
+        else cfg.window_start
     )
     ref_paths = export_reference(args.landing_dir, ref_as_of)
 

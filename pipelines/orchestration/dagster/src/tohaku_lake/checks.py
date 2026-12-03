@@ -23,7 +23,7 @@ from . import kafka_admin, schema_contract, trino
 from .landing.store import require_aware_utc
 from .recon_verify import recon_incremental_matches_full_refresh
 from .resources import LakeResource
-from .sources import DEFAULT_DBT_PROJECT_DIR, SOURCE_TABLES, qualified
+from .sources import DEFAULT_DBT_PROJECT_DIR, NULLABLE_KEY_COLUMNS, SOURCE_TABLES, qualified
 
 VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
 IBIS_FILE_MAX_AGE_BUSINESS_DAYS = 2
@@ -44,7 +44,9 @@ def _key_columns(source: str) -> tuple[str, ...]:
 
 
 def delete_has_payload_sql(source: str, prefix: str = "") -> str:
-    missing = " OR ".join(f"{column} IS NULL" for column in _key_columns(source))
+    nullable = NULLABLE_KEY_COLUMNS.get(source, frozenset())
+    required = [column for column in _key_columns(source) if column not in nullable]
+    missing = " OR ".join(f"{column} IS NULL" for column in required)
     return (
         f"SELECT count(*) FROM {qualified('events', source, prefix)} "
         f"WHERE is_deleted AND ({missing})"

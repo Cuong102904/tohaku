@@ -125,3 +125,24 @@ FROM {{ from_sql if from_sql else raw_relation }}{% if as_of_snapshot is not non
 WHERE _change_type = 'insert'
 {%- endif %}
 {%- endmacro %}
+
+{#- Empty events result set with the exact contract columns and Trino types when raw.<table>
+    does not exist yet (for example, zero-row source tables such as fraud_check before first event). -#}
+{% macro cdc_empty_events(type_map) -%}
+SELECT
+{%- for column in type_map %}
+  CAST(NULL AS {{ column.target_type }}) AS "{{ column.name }}",
+{%- endfor %}
+  CAST(NULL AS varchar) AS op,
+  CAST(NULL AS boolean) AS is_deleted,
+  CAST(NULL AS bigint) AS source_lsn,
+  CAST(NULL AS timestamp(6)) AS source_ts,
+  CAST(NULL AS bigint) AS source_txid,
+  CAST(NULL AS varchar) AS source_snapshot,
+  CAST(NULL AS bigint) AS kafka_offset,
+  CAST(NULL AS timestamp(6) with time zone) AS kafka_ts,
+  CAST(NULL AS bigint) AS raw_snapshot_id,
+  CAST(NULL AS timestamp(6) with time zone) AS raw_committed_at,
+  CAST(NULL AS timestamp(6) with time zone) AS events_loaded_at
+WHERE false
+{%- endmacro %}

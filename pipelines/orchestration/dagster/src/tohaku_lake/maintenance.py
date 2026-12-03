@@ -22,7 +22,7 @@ from dagster import AssetKey, AssetObservation, Config, OpExecutionContext, job,
 
 from . import trino
 from .resources import LakeResource
-from .sources import SOURCE_TABLES, qualified
+from .sources import SOURCE_TABLES, UNPARTITIONED_EVENTS_TABLES, qualified
 from .sources import identifier as _identifier
 
 SNAPSHOT_RETENTION = "7d"
@@ -56,6 +56,8 @@ def optimize_sql(layer: str, table: str, before_day: date, prefix: str = "") -> 
             f"WHERE kafka_ts < {_utc_literal(_midnight(before_day))}"
         )
     if layer == "events":
+        if table in UNPARTITIONED_EVENTS_TABLES:
+            return f"ALTER TABLE {target} EXECUTE optimize"
         return (
             f"ALTER TABLE {target} EXECUTE optimize "
             f"WHERE source_ts < TIMESTAMP '{before_day.isoformat()} 00:00:00'"

@@ -4,6 +4,7 @@ section 4.4b)."""
 from dagster import AssetKey
 
 from tohaku_lake.raw_observe import newest_data_snapshot_sql, raw_observe_schedule, raw_sources
+from tohaku_lake.sources import SOURCE_TABLES
 
 
 def test_newest_data_snapshot_sql():
@@ -15,7 +16,7 @@ def test_newest_data_snapshot_sql():
 
 def test_one_observable_source_per_table():
     keys = {source.key for source in raw_sources}
-    assert keys == {AssetKey(["raw", "payment_intent"]), AssetKey(["raw", "payment_attempt"])}
+    assert keys == {AssetKey(["raw", t]) for t in SOURCE_TABLES}
     assert all(source.is_observable for source in raw_sources)
 
 

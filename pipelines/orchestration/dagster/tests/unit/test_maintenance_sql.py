@@ -30,6 +30,22 @@ def test_optimize_events_filters_on_source_ts():
     )
 
 
+@pytest.mark.parametrize(
+    "table",
+    [
+        "merchant_account",
+        "business_profile",
+        "merchant_connector_account",
+        "gateway_status_map",
+        "blocklist",
+    ],
+)
+def test_optimize_unpartitioned_events_omits_where_filter(table):
+    sql = optimize_sql("events", table, date(2026, 11, 6), prefix="test_abc123_")
+    assert sql == f'ALTER TABLE iceberg.test_abc123_events."{table}" EXECUTE optimize'
+    assert "WHERE" not in sql
+
+
 def test_expire_has_no_session_override():
     statements = expire_sql("raw", "payment_attempt", "7d")
     assert statements == [

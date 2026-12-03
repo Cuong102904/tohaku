@@ -27,3 +27,127 @@ models:
         data_tests: [not_null]
       - name: raw_snapshot_id
         data_tests: [not_null]
+
+  - name: merchant_account
+    description: "Một dòng cho mỗi event của merchant_account trong raw, đã flatten và ép kiểu; còn bản trùng kỹ thuật."
+    columns:
+      - name: merchant_id
+        data_tests: [not_null]
+      - name: source_lsn
+        data_tests: [not_null]
+      - name: raw_snapshot_id
+        data_tests: [not_null]
+
+  - name: business_profile
+    description: "Một dòng cho mỗi event của business_profile trong raw, đã flatten và ép kiểu; còn bản trùng kỹ thuật."
+    columns:
+      - name: profile_id
+        data_tests: [not_null]
+      - name: source_lsn
+        data_tests: [not_null]
+      - name: raw_snapshot_id
+        data_tests: [not_null]
+
+  - name: merchant_connector_account
+    description: "Một dòng cho mỗi event của merchant_connector_account trong raw, đã flatten và ép kiểu; còn bản trùng kỹ thuật."
+    columns:
+      - name: merchant_connector_id
+        data_tests: [not_null]
+      - name: source_lsn
+        data_tests: [not_null]
+      - name: raw_snapshot_id
+        data_tests: [not_null]
+
+  - name: gateway_status_map
+    description: "Một dòng cho mỗi event của gateway_status_map trong raw, đã flatten và ép kiểu; còn bản trùng kỹ thuật."
+    columns:
+      - name: connector
+        data_tests: [not_null]
+      - name: flow
+        data_tests: [not_null]
+      - name: sub_flow
+        data_tests: [not_null]
+      - name: code
+        data_tests: [not_null]
+      - name: message
+        data_tests: [not_null]
+      - name: source_lsn
+        data_tests: [not_null]
+      - name: raw_snapshot_id
+        data_tests: [not_null]
+
+  - name: captures
+    description: "Một dòng cho mỗi event của captures trong raw, đã flatten và ép kiểu; còn bản trùng kỹ thuật."
+    columns:
+      - name: capture_id
+        data_tests: [not_null]
+      - name: source_lsn
+        data_tests: [not_null]
+      - name: raw_snapshot_id
+        data_tests: [not_null]
+
+  - name: refund
+    description: "Một dòng cho mỗi event của refund trong raw, đã flatten và ép kiểu; còn bản trùng kỹ thuật."
+    columns:
+      - name: merchant_id
+        data_tests: [not_null]
+      - name: refund_id
+        data_tests: [not_null]
+      - name: source_lsn
+        data_tests: [not_null]
+      - name: raw_snapshot_id
+        data_tests: [not_null]
+
+  - name: dispute
+    description: "Một dòng cho mỗi event của dispute trong raw, đã flatten và ép kiểu; còn bản trùng kỹ thuật."
+    columns:
+      - name: dispute_id
+        data_tests: [not_null]
+      - name: source_lsn
+        data_tests: [not_null]
+      - name: raw_snapshot_id
+        data_tests: [not_null]
+
+  - name: customers
+    description: "Một dòng cho mỗi event của customers trong raw, đã flatten và ép kiểu; còn bản trùng kỹ thuật."
+    columns:
+      - name: customer_id
+        data_tests: [not_null]
+      - name: merchant_id
+        data_tests: [not_null]
+      - name: source_lsn
+        data_tests: [not_null]
+      - name: raw_snapshot_id
+        data_tests: [not_null]
+
+  - name: address
+    description: "Một dòng cho mỗi event của address trong raw, đã flatten và ép kiểu; còn bản trùng kỹ thuật."
+    columns:
+      - name: address_id
+        data_tests: [not_null]
+      - name: source_lsn
+        data_tests: [not_null]
+      - name: raw_snapshot_id
+        data_tests: [not_null]
+
+  - name: blocklist
+    description: "Một dòng cho mỗi event của blocklist trong raw, đã flatten và ép kiểu; còn bản trùng kỹ thuật (profile_id nullable)."
+    columns:
+      - name: merchant_id
+        data_tests: [not_null]
+      - name: fingerprint_id
+        data_tests: [not_null]
+      - name: source_lsn
+        data_tests: [not_null]
+      - name: raw_snapshot_id
+        data_tests: [not_null]
+
+  - name: fraud_check
+    description: "Một dòng cho mỗi event của fraud_check trong raw, đã flatten và ép kiểu; còn bản trùng kỹ thuật."
+    columns:
+      - name: frm_id
+        data_tests: [not_null]
+      - name: source_lsn
+        data_tests: [not_null]
+      - name: raw_snapshot_id
+        data_tests: [not_null]

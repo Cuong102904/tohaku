@@ -1,0 +1,164 @@
+{
+  "type": "record",
+  "name": "Value",
+  "namespace": "tohaku.oltp.t1e7f2bf1b1f0478.public.merchant_account",
+  "fields": [
+    {
+      "name": "merchant_id",
+      "type": "string"
+    },
+    {
+      "name": "enable_payment_response_hash",
+      "type": {
+        "type": "boolean",
+        "connect.default": false
+      },
+      "default": false
+    },
+    {
+      "name": "redirect_to_merchant_with_http_post",
+      "type": {
+        "type": "boolean",
+        "connect.default": false
+      },
+      "default": false
+    },
+    {
+      "name": "sub_merchants_enabled",
+      "type": [
+        {
+          "type": "boolean",
+          "connect.default": false
+        },
+        "null"
+      ],
+      "default": false
+    },
+    {
+      "name": "parent_merchant_id",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "storage_scheme",
+      "type": {
+        "type": "string",
+        "connect.version": 1,
+        "connect.parameters": {
+          "allowed": "postgres_only,redis_kv"
+        },
+        "connect.name": "io.debezium.data.Enum"
+      }
+    },
+    {
+      "name": "locker_id",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "intent_fulfillment_time",
+      "type": [
+        "null",
+        "long"
+      ],
+      "default": null
+    },
+    {
+      "name": "created_at",
+      "type": {
+        "type": "long",
+        "connect.version": 1,
+        "connect.name": "io.debezium.time.MicroTimestamp"
+      }
+    },
+    {
+      "name": "modified_at",
+      "type": {
+        "type": "long",
+        "connect.version": 1,
+        "connect.name": "io.debezium.time.MicroTimestamp"
+      }
+    },
+    {
+      "name": "organization_id",
+      "type": "string"
+    },
+    {
+      "name": "is_recon_enabled",
+      "type": {
+        "type": "boolean",
+        "connect.default": false
+      },
+      "default": false
+    },
+    {
+      "name": "default_profile",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "recon_status",
+      "type": {
+        "type": "string",
+        "connect.version": 1,
+        "connect.parameters": {
+          "allowed": "requested,active,disabled,not_requested"
+        },
+        "connect.name": "io.debezium.data.Enum"
+      }
+    },
+    {
+      "name": "version",
+      "type": {
+        "type": "string",
+        "connect.version": 1,
+        "connect.parameters": {
+          "allowed": "v1,v2"
+        },
+        "connect.name": "io.debezium.data.Enum"
+      }
+    },
+    {
+      "name": "is_platform_account",
+      "type": {
+        "type": "boolean",
+        "connect.default": false
+      },
+      "default": false
+    },
+    {
+      "name": "id",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "product_type",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
+      "name": "merchant_account_type",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    }
+  ],
+  "connect.name": "tohaku.oltp.t1e7f2bf1b1f0478.public.merchant_account.Value"
+}

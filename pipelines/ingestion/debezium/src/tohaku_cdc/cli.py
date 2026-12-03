@@ -63,6 +63,7 @@ def main(argv: list[str] | None = None) -> int:
     reset.add_argument(
         "--confirm", required=True, help="the source database name, typed by the operator"
     )
+    reset.add_argument("--policy", type=Path, default=_DEFAULT_POLICY)
     meta = commands.add_parser(
         "registry-meta", help="Write id/version metadata next to a registry backup"
     )
@@ -146,7 +147,10 @@ def main(argv: list[str] | None = None) -> int:
             settings = load_settings(os.environ)
             with httpx.Client(timeout=10) as client:
                 for step in reset_source(
-                    settings, None, ConnectClient(settings.connect_url, client), args.confirm
+                    settings,
+                    load_policy(args.policy),
+                    ConnectClient(settings.connect_url, client),
+                    args.confirm,
                 ):
                     print(f"done: {step}")
         elif args.command == "check-config":

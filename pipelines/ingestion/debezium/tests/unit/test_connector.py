@@ -118,15 +118,30 @@ def test_cli_render_does_not_open_password(monkeypatch, tmp_path, capsys):
     assert "${file:/run/secrets/cdc.properties:password}" in capsys.readouterr().out
 
 
-def test_output_topics_match_runtime_topic_bootstrap():
+def test_output_topics_match_runtime_topic_bootstrap(policy):
+    import json
     import re
 
     from tohaku_cdc.connector import output_topics
+    from tohaku_cdc.settings import Settings
 
     script = (
         Path(__file__).resolve().parents[5] / "infra/services/kafka/init-topics.sh"
     ).read_text()
     line = next(text for text in script.splitlines() if "tohaku.oltp.public.payment_intent" in text)
     bootstrapped = re.search(r"for topic in (.+?); do", line).group(1).split()
-    assert sorted(output_topics("tohaku.oltp")) == sorted(bootstrapped)
-    assert "__debezium-heartbeat.tohaku.oltp.r1" in output_topics("tohaku.oltp.r1")
+    topics = output_topics("tohaku.oltp", policy)
+    assert len(topics) == 16
+    assert sorted(topics) == sorted(bootstrapped)
+    assert "__debezium-heartbeat.tohaku.oltp.r1" in output_topics("tohaku.oltp.r1", policy)
+
+    s = Settings("source", 5432, "payments_test", "cdc", Path("/tmp/missing-secret"))
+    c = render_connector(s, policy)
+    assert len(c["table.include.list"].split(",")) == 14
+    assert r"public\.blocklist" in c["table.include.list"]
+    assert r"cdc\.heartbeat" in c["table.include.list"]
+    assert c["message.key.columns"] == "public.blocklist:merchant_id,fingerprint_id,profile_id"
+    payments_template = json.loads(
+        (Path(__file__).resolve().parents[2] / "connectors/payments.json").read_text()
+    )
+    assert "unavailable.value.placeholder" not in payments_template
