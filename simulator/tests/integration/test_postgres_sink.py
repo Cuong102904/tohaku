@@ -8,7 +8,7 @@ from tests.conftest import SEED
 from tohaku_sim.behavior.arrivals import Arrival
 from tohaku_sim.behavior.lifecycle import simulate_order
 from tohaku_sim.clock import vn_datetime
-from tohaku_sim.engine import run_backfill
+from tohaku_sim.engine import build_world, run_backfill
 from tohaku_sim.ledger.events import Event
 from tohaku_sim.writers.postgres import (
     ENUM_CASTS,
@@ -62,8 +62,19 @@ def test_enum_columns_are_cast(pg, cfg, merchants, card_world):
 def test_one_day_backfill_row_counts(pg, cfg):
     stats = run_backfill(cfg, SEED, date(2025, 10, 14), date(2025, 10, 15), PostgresSink(pg))
     counts = count_rows(pg)
-    assert counts["payment_intent"] == stats.orders
-    assert counts["payment_attempt"] >= stats.orders
+    world = build_world(cfg, SEED)
+    test_ids = [m.merchant_id for m in cfg.test_merchants]
+    sandbox_cids = [s.merchant_connector_id for s in world.sandbox_accounts]
+    prod_intents = pg.execute(
+        "SELECT count(*) FROM payment_intent pi "
+        "LEFT JOIN payment_attempt pa ON pi.active_attempt_id = pa.attempt_id "
+        "WHERE NOT (pi.merchant_id = ANY(%s::text[])) "
+        "AND NOT (COALESCE(pa.merchant_connector_id, '') = ANY(%s::text[]))",
+        [test_ids, sandbox_cids],
+    ).fetchone()[0]
+    assert prod_intents == stats.orders + stats.double_charges
+    assert counts["payment_intent"] > prod_intents
+    assert counts["payment_attempt"] >= counts["payment_intent"]
 
 
 def test_sink_commits_only_on_flush(pg, pg_dsn, cfg):

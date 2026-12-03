@@ -102,6 +102,7 @@ models:
       - ibis_card_network_has_cost:
           config:
             enabled: "{{ var('ci_guards', false) | as_bool }}"
+            tags: ["recon"]
     columns:
       - name: connector
         data_tests: [not_null]

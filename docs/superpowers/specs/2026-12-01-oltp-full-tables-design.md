@@ -197,10 +197,11 @@ Tạo 11 model `models/events/<table>.sql` và 11 model `models/core/stg_<table>
   - `events/schema.yml`: `not_null` cho các cột khóa chính không nullable, `source_lsn`, `raw_snapshot_id`.
   - `core/schema.yml`: `not_null` cho các cột khóa chính không nullable + `source_lsn`; thêm CI uniqueness guard (`enabled: "{{ var('ci_guards', false) | as_bool }}"`) theo `(pk..., source_lsn)` cho cả 11 bảng mới (riêng `stg_blocklist` dùng `coalesce(profile_id, '')` vì `profile_id` nullable).
 
-### 6.3 Giới hạn tài nguyên ở local (Trino `2g`)
+### 6.3 Giới hạn tài nguyên ở local và CI (Trino `3g` / CI `1280m`)
 
-- Container Trino ở local hiện giới hạn `2g` RAM; khi `lake_dbt` chạy 13 bảng (`26` model + test), giữ `TOHAKU_DBT_THREADS=1` (mặc định sẵn trong `profiles.yml`) để Trino xử lý tuần tự, tránh OOM (`Exit 137`).
-- Thiết lập tạm thời ở local: `threads: 1` và giới hạn `2g` chỉ áp cho `docker-compose.yml` local; ở môi trường production, Trino chạy cluster có đủ bộ nhớ và tăng `TOHAKU_DBT_THREADS` (ví dụ `4–8`) qua biến môi trường.
+- Container Trino ở local trong `docker-compose.yml` được nâng từ `2g` lên `3g` kèm `-XX:MaxMetaspaceSize=512M` trong `infra/services/trino/jvm.config` (vì mức `2g` cũ từng chạm ngưỡng OOM cgroup khi chạy các model/test đối soát nặng trên `lake_dbt`), kết hợp `TOHAKU_DBT_THREADS=1` (mặc định sẵn trong `profiles.yml`) để Trino xử lý tuần tự ổn định.
+- Ở nightly CI (`ci.compose.yml` + `infra/ci/trino-jvm.config`), Trino giới hạn `1280m` với `-Xmx768M` và `-XX:MaxMetaspaceSize=256M` cho bộ test tích hợp quy mô nhỏ.
+- Thiết lập tạm thời ở local: `threads: 1` và giới hạn `3g` chỉ áp cho `docker-compose.yml` local; ở môi trường production, Trino chạy cluster có đủ bộ nhớ và tăng `TOHAKU_DBT_THREADS` (ví dụ `4–8`) qua biến môi trường.
 
 ---
 

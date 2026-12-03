@@ -378,16 +378,25 @@ def test_ic11_checks(world: World):
     )
     # The uniqueness of stg_ is a CI guard (dbt tests under var ci_guards), not a production check:
     # cdc_dedup makes it true by construction, so only a change of the stg_ definition breaks it.
-    out = _dbt_cli(world, "test", "--select", STG_ATTEMPT, ci_guards=True, expect_ok=False)
+    out = _dbt_cli(
+        world,
+        "test",
+        "--select",
+        STG_ATTEMPT,
+        "--exclude",
+        "tag:recon",
+        ci_guards=True,
+        expect_ok=False,
+    )
     assert "FAIL 1 unique_stg_payment_attempt" in out, out
-    _dbt_cli(world, "test", "--select", STG_INTENT, ci_guards=True)
+    _dbt_cli(world, "test", "--select", STG_INTENT, "--exclude", "tag:recon", ci_guards=True)
     assert run_checks(world)[("delete_has_payload", ATTEMPT)] is True
 
     # Repair: drop the stand-in; the next dbt run recreates the view and the guard passes.
     trino.execute(f"DROP TABLE {stg}")
     materialize_lake(world)
     assert all(run_checks(world).values())
-    _dbt_cli(world, "test", "--select", STG_ATTEMPT, ci_guards=True)
+    _dbt_cli(world, "test", "--select", STG_ATTEMPT, "--exclude", "tag:recon", ci_guards=True)
 
 
 # -- IC-09 ----------------------------------------------------------------------------------------
