@@ -2,7 +2,7 @@
 
 Đây là bảng trạng thái duy nhất mà agent và người đọc đầu tiên mỗi session. Mọi thay đổi trạng thái của một lát phải cập nhật file này trong cùng PR với thay đổi code.
 
-**Cập nhật lần cuối:** 2026-12-02, trên `customer/main` tại `a9f5971`. Cột Bằng chứng chỉ ghi những gì đã chạy thật vào ngày đó; phần còn lại ghi rõ là chưa kiểm.
+**Cập nhật lần cuối:** 2026-12-03, trên `customer/main` tại `a9f5971`. Cột Bằng chứng chỉ ghi những gì đã chạy thật vào ngày đó; phần còn lại ghi rõ là chưa kiểm.
 
 ## Cách dùng trong một session
 
@@ -25,13 +25,23 @@
 
 Một lát chỉ được `DONE` khi cột Bằng chứng có output của lệnh verify. "Đã viết code" hay "đã viết test" không đủ. Test chạy bằng fixture không thay được nghiệm thu trên nguồn thật khi tiêu chí xong yêu cầu nguồn thật.
 
+## Tiêu chí xong chung
+
+Áp dụng cho mọi lát. Spec của từng lát có thể đặt thêm tiêu chí riêng; khi đó lát chỉ `DONE` khi đạt cả hai.
+
+1. Lệnh verify của lát đã chạy và PASS; output hoặc con số thật được ghi vào cột Bằng chứng, kèm ngày chạy.
+2. `scripts/init.sh` xanh trên đúng commit đó.
+3. Mọi đường lỗi và tính chất bắt buộc trong `AGENTS.md` ("Chuẩn production": idempotent, hợp đồng dữ liệu, test tự động) có test, không chỉ đường thuận.
+4. Phần chưa kiểm được ghi rõ là BLOCKED hoặc "chưa kiểm", không được để trống.
+5. Nghiệm thu bằng fixture không thay cho nghiệm thu trên nguồn thật khi tiêu chí lát yêu cầu nguồn thật.
+
 ## Lát cắt
 
 Spec nằm ở `docs/superpowers/specs/`, plan ở `docs/superpowers/plans/`.
 
 | Lát | Spec, plan | Trạng thái | Lệnh verify | Bằng chứng và phần còn thiếu |
 |---|---|---|---|---|
-| **S1. Simulator** (dữ liệu giả OLTP, đáp án cài sẵn; có thêm `settle` cho file landing) | `2026-10-09-data-generator-design`, plan `2026-10-09-simulator-slice-1` | `UNVERIFIED` | `scripts/init.sh` (unit); `uv run --project simulator tohaku-sim check` (cần Postgres, xem `simulator/README.md`) | Unit: 165 passed (2026-12-02). Thiếu bằng chứng `tohaku-sim check` trên 12 tháng; chạy và ghi lại thì đổi thành `DONE` |
+| **S1. Simulator** (dữ liệu giả OLTP, đáp án cài sẵn; có thêm `settle` cho file landing) | `2026-10-09-data-generator-design`, plan `2026-10-09-simulator-slice-1` | `DONE` (phạm vi lát 1: `payment_intent`, `payment_attempt`, 12 tháng) | `scripts/init.sh` (unit); `TOHAKU_OLTP_DSN=postgresql://tohaku:tohaku@localhost:55432/oltp uv run --project simulator tohaku-sim check` | 2026-12-03: unit 165 passed; `tohaku-sim check` 16/16 PASS trên DB `oltp` (1.263.878 đơn, 2025-10-01 đến 2026-10-01). Lưu ý nguồn gốc: thư mục đáp án (`seed 42`, `config_hash 4fa5e806…`) sinh ngày 2026-10-20 và dùng lại, không sinh lại lần này; số đơn trong đáp án khớp đúng số `payment_intent` trong DB. Chưa kiểm `settle` |
 | **S2. CDC PostgreSQL → Kafka** (Debezium) | `2026-10-19-cdc-slice-2-design`, plans `2026-10-20-cdc-slice-2` và `2026-10-20-cdc-real-source` | `BLOCKED` | `pipelines/ingestion/debezium/scripts/test-stack.sh unit\|source\|recovery\|wal-loss\|benchmark` | Unit: 256 passed (2026-12-02). CDC-01..14 và benchmark cần nguồn OLTP thật, chưa được bàn giao. Bảng chi tiết: `pipelines/ingestion/debezium/README.md#trạng-thái-nghiệm-thu` |
 | **S2b. Avro và Schema Registry cho CDC** | `2026-10-21-cdc-avro-registry-design`, plan cùng tên, `decisions/008` | `BLOCKED` | `test-stack.sh registry` | Code và unit test có. Test tích hợp trên nguồn thật BLOCKED cùng S2 |
 | **S3. Ingest Kafka → Iceberg** (Lakekeeper, RustFS, Trino, profile `lake`) | `2026-11-06-bronze-iceberg-ingest-design`, plan cùng tên; thiết kế lại ở `2026-11-07-bronze-raw-redesign-design` | `UNVERIFIED` | `.github/workflows/lake-integration.yml` (chạy stack Docker, nightly trên CI) | README nói code và test xanh trên stack local bằng fixture Avro. Chưa có lần chạy tích hợp nào được kiểm lại trong lần cập nhật này. Nghiệm thu với nguồn thật BLOCKED cùng S2 |
@@ -45,7 +55,6 @@ Theo `docs/02`: phí và biên lợi nhuận, refund và dispute/chargeback, s�
 
 ## Việc để đưa các lát `UNVERIFIED` về `DONE`
 
-1. Chạy `tohaku-sim check` trên 12 tháng (S1).
-2. Chạy `lake-integration` một lần đầy đủ, local hoặc xem lần chạy gần nhất trên CI, rồi ghi ngày và kết quả vào S3, S4, S6.
-3. Đọc spec S5 và đối chiếu từng hạng mục với code.
-4. Cập nhật `README.md` và `pipelines/README.md`: bảng thành phần trong `pipelines/README.md` mới chỉ có `ingestion/debezium`, chưa liệt kê `iceberg-sink`, `orchestration/dagster`, `transform/dbt`.
+1. Chạy `lake-integration` một lần đầy đủ, local hoặc xem lần chạy gần nhất trên CI, rồi ghi ngày và kết quả vào S3, S4, S6.
+2. Đọc spec S5 và đối chiếu từng hạng mục với code.
+3. Viết tiêu chí xong riêng cho S3 đến S6 (hiện chỉ có tiêu chí chung ở trên).
