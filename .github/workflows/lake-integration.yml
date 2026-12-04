@@ -71,6 +71,7 @@ jobs:
       - name: Throw-away secrets and data directories
         run: |
           infra/ci/make-secrets.sh
+          echo "TOHAKU_SECRET_UID=$(id -u)" >> "$GITHUB_ENV"
           mkdir -p .data/lake/catalog-backup .data/lake/quarantine
 
       - name: Start the lake stack (CI memory override)
