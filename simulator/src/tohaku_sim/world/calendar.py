@@ -1,14 +1,14 @@
-"""Vietnam business calendar and public holidays (2025-10-01 to 2026-12-31).
+"""Vietnam business calendar and public holidays (2025-10-01 to 2027-12-31).
 
 Holiday dates are manually entered following Vietnam Labor Code statutory holidays
-and the 2026 Lunar New Year schedule (`tet_day` in config/default.yaml).
+and the 2026–2027 Lunar New Year schedules (`tet_day` in config/default.yaml).
 Tagged as simulated per docs/05-fake-data-rules.md (OQ-05-02).
 """
 from __future__ import annotations
 
 from datetime import date, timedelta
 
-# Official statutory holidays in Vietnam within [2025-10-01, 2026-12-31] (simulated schedule).
+# Official statutory holidays in Vietnam within [2025-10-01, 2027-12-31] (simulated schedule).
 HOLIDAYS: dict[date, str] = {
     date(2026, 1, 1): "New Year's Day",
     date(2026, 2, 16): "Tet Holiday (Eve)",
@@ -22,6 +22,17 @@ HOLIDAYS: dict[date, str] = {
     date(2026, 5, 1): "International Workers' Day",
     date(2026, 9, 2): "National Day",
     date(2026, 9, 3): "National Day (Adjacent Holiday)",
+    date(2027, 1, 1): "New Year's Day",
+    date(2027, 2, 5): "Tet Holiday (Eve)",
+    date(2027, 2, 6): "Tet Holiday (Day 1)",
+    date(2027, 2, 7): "Tet Holiday (Day 2)",
+    date(2027, 2, 8): "Tet Holiday (Day 3)",
+    date(2027, 2, 9): "Tet Holiday (Day 4)",
+    date(2027, 4, 16): "Hung Kings' Commemoration Day",
+    date(2027, 4, 30): "Reunification Day",
+    date(2027, 5, 1): "International Workers' Day",
+    date(2027, 9, 2): "National Day",
+    date(2027, 9, 3): "National Day (Adjacent Holiday)",
 }
 
 

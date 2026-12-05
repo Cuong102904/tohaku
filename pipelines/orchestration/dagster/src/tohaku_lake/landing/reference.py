@@ -8,7 +8,14 @@ from typing import Literal
 
 from .common import RejectedFile, decode_utf8_text
 
-ReferenceKind = Literal["connector_cost", "business_calendar"]
+ReferenceKind = Literal[
+    "connector_cost",
+    "business_calendar",
+    "fx_rate",
+    "mcc",
+    "merchant_profile",
+    "merchant_pricing",
+]
 
 EXPECTED_HEADERS: dict[ReferenceKind, tuple[str, ...]] = {
     "connector_cost": (
@@ -28,6 +35,47 @@ EXPECTED_HEADERS: dict[ReferenceKind, tuple[str, ...]] = {
         "date",
         "is_business_day",
         "holiday_name",
+        "data_origin",
+    ),
+    "fx_rate": (
+        "rate_date",
+        "base_currency",
+        "quote_currency",
+        "rate",
+        "source",
+        "data_origin",
+    ),
+    "mcc": (
+        "mcc",
+        "description",
+        "mcc_group",
+        "data_origin",
+    ),
+    "merchant_profile": (
+        "merchant_id",
+        "display_name",
+        "mcc",
+        "segment",
+        "onboarded_on",
+        "is_test",
+        "effective_from",
+        "effective_to",
+        "data_origin",
+    ),
+    "merchant_pricing": (
+        "merchant_id",
+        "card_scheme",
+        "region_type",
+        "card_funding",
+        "pricing_model",
+        "blended_pct",
+        "fixed_fee_minor",
+        "currency",
+        "fx_surcharge_pct",
+        "chargeback_fee_minor",
+        "refund_mdr_returned",
+        "effective_from",
+        "effective_to",
         "data_origin",
     ),
 }

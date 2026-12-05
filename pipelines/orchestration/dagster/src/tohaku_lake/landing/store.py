@@ -22,6 +22,10 @@ RAW_TABLES: tuple[str, ...] = (
     "ibis_stl_line",
     "ref_connector_cost",
     "ref_business_calendar",
+    "ref_fx_rate",
+    "ref_mcc",
+    "ref_merchant_profile",
+    "ref_merchant_pricing",
 )
 
 _TIMESTAMP_FIELDS: frozenset[str] = frozenset({"delivered_at", "ingested_at"})
@@ -68,6 +72,10 @@ RAW_SCHEMAS: dict[str, Schema] = {
     ),
     "ref_connector_cost": _build_reference_schema(EXPECTED_HEADERS["connector_cost"]),
     "ref_business_calendar": _build_reference_schema(EXPECTED_HEADERS["business_calendar"]),
+    "ref_fx_rate": _build_reference_schema(EXPECTED_HEADERS["fx_rate"]),
+    "ref_mcc": _build_reference_schema(EXPECTED_HEADERS["mcc"]),
+    "ref_merchant_profile": _build_reference_schema(EXPECTED_HEADERS["merchant_profile"]),
+    "ref_merchant_pricing": _build_reference_schema(EXPECTED_HEADERS["merchant_pricing"]),
 }
 
 

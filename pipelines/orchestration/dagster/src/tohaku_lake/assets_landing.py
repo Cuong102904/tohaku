@@ -10,23 +10,30 @@ from typing import Any
 from dagster import (
     AssetExecutionContext,
     AssetKey,
+    AssetObservation,
     AssetSpec,
     DefaultSensorStatus,
     MaterializeResult,
     MetadataValue,
+    OpExecutionContext,
     RunRequest,
+    ScheduleDefinition,
     SensorEvaluationContext,
     SkipReason,
     define_asset_job,
+    job,
     multi_asset,
+    op,
     sensor,
 )
 
+from . import assets_dbt
 from .assets_dbt import SCHEDULE_STATUS
-from .landing import ingest, store
+from .landing import fx_rate_daily, ingest, store
 from .landing.ingest import load_seen_files, pending_files
 from .landing.store import RAW_TABLES, ensure_tables
 from .resources import LakeResource
+from .settings import Settings
 
 LANDING_POOL = "landing_ingest"
 LANDING_CONCURRENCY_TAG = "tohaku/landing"
@@ -127,8 +134,26 @@ def landing_ingest(
     seen, _ = load_seen_files(catalog, raw_ns)
     pending = pending_files(root, seen)
 
+    settings = Settings.from_env()
+    min_rows_by_kind = {
+        "mcc": settings.min_mcc_rows,
+        "merchant_profile": settings.min_merchant_rows,
+        "merchant_pricing": settings.min_merchant_rows * 10,
+    }
+    initial_rows = store.read_landing_files(catalog, raw_ns)
     now = datetime.now(UTC)
-    results = [ingest.ingest_file(catalog, raw_ns, root, path, now) for path, _ in pending]
+    results = []
+    for path, _ in pending:
+        res = ingest.ingest_file(
+            catalog,
+            raw_ns,
+            root,
+            path,
+            now,
+            min_rows_by_kind=min_rows_by_kind,
+            seen_rows=initial_rows,
+        )
+        results.append(res)
     loaded = sum(1 for r in results if r.status == "loaded")
     duplicate = sum(1 for r in results if r.status == "duplicate")
     rejected = sum(1 for r in results if r.status == "rejected")
@@ -221,3 +246,44 @@ def landing_sensor(context: SensorEvaluationContext, lake: LakeResource):
     triples = sorted(pending_triples)
     run_key = hashlib.sha256(json.dumps(triples).encode("utf-8")).hexdigest()
     return RunRequest(run_key=run_key, tags=LANDING_RUN_TAGS)
+
+
+@op
+def fetch_daily_fx_rate_op(context: OpExecutionContext, lake: LakeResource) -> None:
+    """Fetch today's USD->VND rate and write CSV into ``landing/reference/fx_rate/``."""
+    settings = Settings.from_env()
+    now = datetime.now(UTC)
+    today_vn = now.astimezone(assets_dbt.VN_TZ).date()
+    fx_dir = Path(lake.landing_dir) / "reference" / "fx_rate"
+    result = fx_rate_daily.fetch_daily_fx_rate(
+        today_vn, fx_dir, timeout=settings.fx_http_timeout_seconds
+    )
+    out_path = fx_rate_daily.write_daily_fx_csv(fx_dir, result, now)
+    context.log_event(
+        AssetObservation(
+            asset_key=AssetKey(["raw", "ref_fx_rate"]),
+            metadata={
+                "fx_date": result.rate_date.isoformat(),
+                "fx_source": result.source,
+                "fx_vcb_stale": result.stale,
+            },
+        )
+    )
+    context.log.info(
+        f"fx_rate_daily: date={result.rate_date} rate={result.rate} "
+        f"source={result.source} stale={result.stale} path={out_path}"
+    )
+
+
+@job(tags=LANDING_RUN_TAGS)
+def fx_rate_daily_job() -> None:
+    fetch_daily_fx_rate_op()
+
+
+fx_rate_daily_schedule = ScheduleDefinition(
+    name="fx_rate_daily_schedule",
+    job=fx_rate_daily_job,
+    cron_schedule="30 17 * * *",
+    execution_timezone="Asia/Ho_Chi_Minh",
+    default_status=assets_dbt.SCHEDULE_STATUS,
+)

@@ -14,7 +14,7 @@ from pyiceberg.catalog import Catalog
 from . import store
 from .common import RejectedFile
 from .ibis import parse_ibis
-from .reference import ReferenceKind, parse_reference
+from .reference import EXPECTED_HEADERS, ReferenceKind, parse_reference
 
 IngestStatus = Literal["loaded", "rejected", "duplicate"]
 
@@ -54,7 +54,7 @@ def _classify_path(
     if parts and parts[0] == "ibis":
         return "ibis", "settlement", None
     if len(parts) >= 3 and parts[0] == "reference":
-        return "reference", "reference", parts[1]
+        return f"ref_{parts[1]}", "reference", parts[1]
     raise ValueError(f"path {path} is not under ibis/ or reference/*/ of {root}")
 
 
@@ -174,6 +174,7 @@ def _parse_payload(
     data: bytes,
     delivered_at: datetime,
     ingested_at: datetime,
+    min_rows_by_kind: dict[str, int] | None = None,
 ) -> tuple[str, list[dict[str, Any]], int]:
     if kind == "settlement":
         parsed = parse_ibis(file_name, data)
@@ -191,10 +192,16 @@ def _parse_payload(
         ]
         return "ibis_stl_line", rows, parsed.bad_row_count
 
-    if ref_kind not in ("connector_cost", "business_calendar"):
+    if ref_kind not in EXPECTED_HEADERS:
         raise RejectedFile("bad_name", f"unknown reference kind {ref_kind!r}")
-    typed_kind: ReferenceKind = ref_kind
+    typed_kind: ReferenceKind = ref_kind  # type: ignore[assignment]
     parsed_rows = parse_reference(typed_kind, data)
+    min_rows = (min_rows_by_kind or {}).get(typed_kind, 0)
+    if len(parsed_rows) < min_rows:
+        raise RejectedFile(
+            "bad_structure",
+            f"{typed_kind} has {len(parsed_rows)} rows, below minimum {min_rows}",
+        )
     table_name = f"ref_{typed_kind}"
     rows = [
         {
@@ -215,6 +222,9 @@ def ingest_file(
     path: Path,
     now: datetime,
     delivered_at: datetime | None = None,
+    *,
+    min_rows_by_kind: dict[str, int] | None = None,
+    seen_rows: list[dict[str, Any]] | None = None,
 ) -> IngestResult:
     """Ingest one landing file into ``raw.*`` idempotently (append-only, data rows before audit row)."""
     ingested_at = store.require_aware_utc(now, "now")
@@ -239,7 +249,9 @@ def ingest_file(
         data = None
         file_hash = ""
 
-    existing_rows = store.read_landing_files(catalog, namespace)
+    existing_rows = (
+        seen_rows if seen_rows is not None else store.read_landing_files(catalog, namespace)
+    )
     by_triple, hash_statuses = _seen_index(existing_rows)
 
     triple = (file_hash, path.name, resolved_delivered_at)
@@ -255,26 +267,22 @@ def ingest_file(
         )
 
     if data is not None and file_hash in hash_statuses:
-        store.append_rows(
-            catalog,
-            namespace,
-            "landing_file",
-            [
-                _landing_record(
-                    file_name=path.name,
-                    connector=connector,
-                    kind=kind,
-                    file_hash=file_hash,
-                    size_bytes=size_bytes,
-                    delivered_at=resolved_delivered_at,
-                    ingested_at=ingested_at,
-                    status="duplicate",
-                    reject_reason=None,
-                    row_count=0,
-                    bad_row_count=0,
-                )
-            ],
+        dup_rec = _landing_record(
+            file_name=path.name,
+            connector=connector,
+            kind=kind,
+            file_hash=file_hash,
+            size_bytes=size_bytes,
+            delivered_at=resolved_delivered_at,
+            ingested_at=ingested_at,
+            status="duplicate",
+            reject_reason=None,
+            row_count=0,
+            bad_row_count=0,
         )
+        store.append_rows(catalog, namespace, "landing_file", [dup_rec])
+        if seen_rows is not None:
+            seen_rows.append(dup_rec)
         return IngestResult(
             file_name=path.name,
             file_hash=file_hash,
@@ -301,6 +309,7 @@ def ingest_file(
                 data=data,
                 delivered_at=resolved_delivered_at,
                 ingested_at=ingested_at,
+                min_rows_by_kind=min_rows_by_kind,
             )
         except RejectedFile as exc:
             reject_reason = exc.reason
@@ -308,26 +317,22 @@ def ingest_file(
             reject_reason = "unreadable"
 
     if reject_reason is not None:
-        store.append_rows(
-            catalog,
-            namespace,
-            "landing_file",
-            [
-                _landing_record(
-                    file_name=path.name,
-                    connector=connector,
-                    kind=kind,
-                    file_hash=file_hash,
-                    size_bytes=size_bytes,
-                    delivered_at=resolved_delivered_at,
-                    ingested_at=ingested_at,
-                    status="rejected",
-                    reject_reason=reject_reason,
-                    row_count=0,
-                    bad_row_count=0,
-                )
-            ],
+        rej_rec = _landing_record(
+            file_name=path.name,
+            connector=connector,
+            kind=kind,
+            file_hash=file_hash,
+            size_bytes=size_bytes,
+            delivered_at=resolved_delivered_at,
+            ingested_at=ingested_at,
+            status="rejected",
+            reject_reason=reject_reason,
+            row_count=0,
+            bad_row_count=0,
         )
+        store.append_rows(catalog, namespace, "landing_file", [rej_rec])
+        if seen_rows is not None:
+            seen_rows.append(rej_rec)
         return IngestResult(
             file_name=path.name,
             file_hash=file_hash,
@@ -340,26 +345,22 @@ def ingest_file(
     if data_rows:
         store.append_rows(catalog, namespace, target_table, data_rows)
 
-    store.append_rows(
-        catalog,
-        namespace,
-        "landing_file",
-        [
-            _landing_record(
-                file_name=path.name,
-                connector=connector,
-                kind=kind,
-                file_hash=file_hash,
-                size_bytes=size_bytes,
-                delivered_at=resolved_delivered_at,
-                ingested_at=ingested_at,
-                status="loaded",
-                reject_reason=None,
-                row_count=len(data_rows),
-                bad_row_count=bad_rows,
-            )
-        ],
+    loaded_rec = _landing_record(
+        file_name=path.name,
+        connector=connector,
+        kind=kind,
+        file_hash=file_hash,
+        size_bytes=size_bytes,
+        delivered_at=resolved_delivered_at,
+        ingested_at=ingested_at,
+        status="loaded",
+        reject_reason=None,
+        row_count=len(data_rows),
+        bad_row_count=bad_rows,
     )
+    store.append_rows(catalog, namespace, "landing_file", [loaded_rec])
+    if seen_rows is not None:
+        seen_rows.append(loaded_rec)
     return IngestResult(
         file_name=path.name,
         file_hash=file_hash,

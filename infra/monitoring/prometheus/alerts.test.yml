@@ -650,3 +650,38 @@ tests:
               summary: 'Bảng recon_internal có 2 dòng sai khác giữa recon incremental và full-refresh'
               runbook: 'Kiểm tra kết quả check recon_incremental_matches_full_refresh trong Dagster (job recon_verify_job); đối chiếu tập khoá bị ảnh hưởng (recon_affected_keys) và chạy full-refresh nếu cần'
 
+  # FX rate streaks: carry_forward >= 2, fallback >= 3, vcb_stale >= 2 business days.
+  - interval: 1m
+    input_series:
+      - series: 'tohaku_lake_fx_carry_forward_business_days'
+        values: '1x5 2x5'
+      - series: 'tohaku_lake_fx_fallback_business_days'
+        values: '2x5 3x5'
+      - series: 'tohaku_lake_fx_vcb_stale_business_days'
+        values: '1x5 2x5'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: FxRateCarryForwardStreakHigh
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: FxRateCarryForwardStreakHigh
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: 'Tỷ giá fx_rate phải carry_forward liên tiếp 2 ngày làm việc'
+              runbook: 'Kiểm tra kết nối VCB và open.er-api.com trong log job fx_rate_daily_job'
+      - eval_time: 6m
+        alertname: FxRateFallbackStreakHigh
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: 'Tỷ giá fx_rate dùng nguồn dự phòng open.er-api.com liên tiếp 3 ngày làm việc'
+              runbook: 'Kiểm tra endpoint VCB; lưu ý KPI-RECON-04 đang gắn cờ low_confidence'
+      - eval_time: 6m
+        alertname: FxRateVcbStale
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: 'API VCB trả dữ liệu cũ (stale) liên tiếp 2 ngày làm việc'
+              runbook: 'Kiểm tra trường Date trong phản hồi API Vietcombank của fx_rate_daily_job'
+

@@ -27,7 +27,13 @@ from .assets_dbt import (
     recon_dbt,
     recon_dbt_job,
 )
-from .assets_landing import landing_ingest, landing_ingest_job, landing_sensor
+from .assets_landing import (
+    fx_rate_daily_job,
+    fx_rate_daily_schedule,
+    landing_ingest,
+    landing_ingest_job,
+    landing_sensor,
+)
 from .checks import ALL_CHECKS
 from .maintenance import maintenance
 from .raw_observe import raw_observe_job, raw_observe_schedule, raw_sources
@@ -80,6 +86,7 @@ SCHEDULES = [
     lake_checks_schedule,
     recon_dbt_daily,
     recon_verify_schedule,
+    fx_rate_daily_schedule,
 ]
 
 # Evaluates AutomationCondition.eager() of the dbt models every 30 seconds; same default status
@@ -106,6 +113,7 @@ defs = Definitions(
         recon_dbt_job,
         recon_verify_job,
         landing_ingest_job,
+        fx_rate_daily_job,
         maintenance,
         lake_checks_job,
         raw_observe_job,

@@ -12,3 +12,11 @@ sources:
         description: "Ảnh chụp thô của bảng biểu phí connector_cost nạp từ landing."
       - name: ref_business_calendar
         description: "Ảnh chụp thô của lịch ngày làm việc business_calendar nạp từ landing."
+      - name: ref_fx_rate
+        description: "Tỷ giá USD -> VND nạp từ landing (backfill và hằng ngày)."
+      - name: ref_mcc
+        description: "Danh mục mã ngành ISO 18245 nạp từ landing."
+      - name: ref_merchant_profile
+        description: "Ảnh chụp SCD2 danh mục merchant nạp từ landing."
+      - name: ref_merchant_pricing
+        description: "Ảnh chụp SCD2 biểu phí merchant nạp từ landing."

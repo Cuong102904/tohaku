@@ -8,11 +8,15 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from tohaku_sim.clock import days, vn_datetime
+from tohaku_sim.config import SimConfig
 from tohaku_sim.world.calendar import HOLIDAYS, is_business_day
 from tohaku_sim.world.connector_cost import IBIS_COST
+from tohaku_sim.world.fx_rate import FxRateRow
+from tohaku_sim.world.mcc import MccRow
+from tohaku_sim.world.merchant_ref import build_merchant_pricing, build_merchant_profiles
 
 _CALENDAR_START = date(2025, 10, 1)
-_CALENDAR_END_INCLUSIVE = date(2026, 12, 31)
+_CALENDAR_END_INCLUSIVE = date(2027, 12, 31)
 
 # Per docs/03-data-sources.md §1.1 & §4.3: Visa/Mastercard follow reference fee patterns
 # (Visa APAC / Adyen / Stripe), whereas Napas and JCB have no public source and are simulated.
@@ -116,3 +120,89 @@ def export_reference(landing: Path, as_of: date) -> list[Path]:
     write_atomic(cost_path, _render_connector_cost_csv(), delivered_at)
     write_atomic(cal_path, _render_business_calendar_csv(), delivered_at)
     return [cost_path, cal_path]
+
+
+def _render_fx_rate_csv(rows: list[FxRateRow]) -> bytes:
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(("rate_date", "base_currency", "quote_currency", "rate", "source", "data_origin"))
+    for r in rows:
+        writer.writerow([r.rate_date.isoformat(), r.base_currency, r.quote_currency, str(r.rate), r.source, r.data_origin])
+    return buf.getvalue().encode("utf-8")
+
+
+def _render_mcc_csv(rows: list[MccRow]) -> bytes:
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(("mcc", "description", "mcc_group", "data_origin"))
+    for r in rows:
+        writer.writerow([r.mcc, r.description, r.mcc_group, r.data_origin])
+    return buf.getvalue().encode("utf-8")
+
+
+def _render_merchant_profile_csv(cfg: SimConfig) -> bytes:
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(("merchant_id", "display_name", "mcc", "segment", "onboarded_on", "is_test", "effective_from", "effective_to", "data_origin"))
+    for r in build_merchant_profiles(cfg):
+        writer.writerow([
+            r.merchant_id,
+            r.display_name,
+            r.mcc,
+            r.segment,
+            r.onboarded_on.isoformat(),
+            "true" if r.is_test else "false",
+            r.effective_from.isoformat(),
+            r.effective_to.isoformat() if r.effective_to is not None else "",
+            r.data_origin,
+        ])
+    return buf.getvalue().encode("utf-8")
+
+
+def _render_merchant_pricing_csv(cfg: SimConfig) -> bytes:
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow((
+        "merchant_id", "card_scheme", "region_type", "card_funding", "pricing_model",
+        "blended_pct", "fixed_fee_minor", "currency", "fx_surcharge_pct",
+        "chargeback_fee_minor", "refund_mdr_returned", "effective_from", "effective_to", "data_origin",
+    ))
+    for r in build_merchant_pricing(cfg):
+        writer.writerow([
+            r.merchant_id,
+            r.card_scheme,
+            r.region_type,
+            r.card_funding or "",
+            r.pricing_model,
+            str(r.blended_pct),
+            str(r.fixed_fee_minor),
+            r.currency,
+            str(r.fx_surcharge_pct),
+            str(r.chargeback_fee_minor),
+            "true" if r.refund_mdr_returned else "false",
+            r.effective_from.isoformat(),
+            r.effective_to.isoformat() if r.effective_to is not None else "",
+            r.data_origin,
+        ])
+    return buf.getvalue().encode("utf-8")
+
+
+def export_source3_reference(
+    landing: Path,
+    cfg: SimConfig,
+    as_of: date,
+    fx_rows: list[FxRateRow],
+    mcc_rows: list[MccRow],
+) -> list[Path]:
+    """Export Source 3 reference CSVs (``fx_rate``, ``mcc``, ``merchant_profile``, ``merchant_pricing``)."""
+    delivered_at = vn_datetime(as_of, 6).astimezone(timezone.utc)
+    stamp = as_of.strftime("%Y%m%d")
+    outputs = [
+        (landing / "reference" / "fx_rate" / f"fx_rate_{stamp}.csv", _render_fx_rate_csv(fx_rows)),
+        (landing / "reference" / "mcc" / f"mcc_{stamp}.csv", _render_mcc_csv(mcc_rows)),
+        (landing / "reference" / "merchant_profile" / f"merchant_profile_{stamp}.csv", _render_merchant_profile_csv(cfg)),
+        (landing / "reference" / "merchant_pricing" / f"merchant_pricing_{stamp}.csv", _render_merchant_pricing_csv(cfg)),
+    ]
+    for path, payload in outputs:
+        write_atomic(path, payload, delivered_at)
+    return [p for p, _ in outputs]

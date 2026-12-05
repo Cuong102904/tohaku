@@ -21,6 +21,9 @@ class Settings:
     s3_access_key: str = ""
     s3_secret_key: str = ""
     s3_credentials_file: str = ""
+    min_mcc_rows: int = 100
+    min_merchant_rows: int = 32
+    fx_http_timeout_seconds: float = 15.0
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> "Settings":
@@ -30,6 +33,14 @@ class Settings:
         def pick(name: str, default: str) -> str:
             value = env.get("TOHAKU_" + name, "").strip()
             return value or default
+
+        def pick_int(name: str, default: int) -> int:
+            raw = env.get("TOHAKU_" + name, "").strip()
+            return int(raw) if raw else default
+
+        def pick_float(name: str, default: float) -> float:
+            raw = env.get("TOHAKU_" + name, "").strip()
+            return float(raw) if raw else default
 
         return cls(
             kafka_bootstrap=pick("KAFKA_BOOTSTRAP", defaults.kafka_bootstrap),
@@ -46,4 +57,9 @@ class Settings:
             s3_access_key=pick("S3_ACCESS_KEY", defaults.s3_access_key),
             s3_secret_key=pick("S3_SECRET_KEY", defaults.s3_secret_key),
             s3_credentials_file=pick("S3_CREDENTIALS_FILE", defaults.s3_credentials_file),
+            min_mcc_rows=pick_int("MIN_MCC_ROWS", defaults.min_mcc_rows),
+            min_merchant_rows=pick_int("MIN_MERCHANT_ROWS", defaults.min_merchant_rows),
+            fx_http_timeout_seconds=pick_float(
+                "FX_HTTP_TIMEOUT_SECONDS", defaults.fx_http_timeout_seconds
+            ),
         )

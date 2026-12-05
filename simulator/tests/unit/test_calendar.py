@@ -6,7 +6,7 @@ from tohaku_sim.world.calendar import HOLIDAYS, add_business_days, is_business_d
 
 
 def test_holidays_cover_simulation_window_and_expected_dates():
-    assert all(date(2025, 10, 1) <= d <= date(2026, 12, 31) for d in HOLIDAYS)
+    assert all(date(2025, 10, 1) <= d <= date(2027, 12, 31) for d in HOLIDAYS)
     assert date(2026, 1, 1) in HOLIDAYS
     assert date(2026, 2, 17) in HOLIDAYS
     assert date(2026, 4, 30) in HOLIDAYS

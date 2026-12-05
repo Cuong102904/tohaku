@@ -271,3 +271,24 @@ groups:
         annotations:
           summary: 'Bảng {{ $labels.table }} có {{ $value }} dòng sai khác giữa recon incremental và full-refresh'
           runbook: 'Kiểm tra kết quả check recon_incremental_matches_full_refresh trong Dagster (job recon_verify_job); đối chiếu tập khoá bị ảnh hưởng (recon_affected_keys) và chạy full-refresh nếu cần'
+
+      - alert: FxRateCarryForwardStreakHigh
+        expr: tohaku_lake_fx_carry_forward_business_days >= 2
+        labels: {severity: warning}
+        annotations:
+          summary: 'Tỷ giá fx_rate phải carry_forward liên tiếp {{ $value }} ngày làm việc'
+          runbook: 'Kiểm tra kết nối VCB và open.er-api.com trong log job fx_rate_daily_job'
+
+      - alert: FxRateFallbackStreakHigh
+        expr: tohaku_lake_fx_fallback_business_days >= 3
+        labels: {severity: warning}
+        annotations:
+          summary: 'Tỷ giá fx_rate dùng nguồn dự phòng open.er-api.com liên tiếp {{ $value }} ngày làm việc'
+          runbook: 'Kiểm tra endpoint VCB; lưu ý KPI-RECON-04 đang gắn cờ low_confidence'
+
+      - alert: FxRateVcbStale
+        expr: tohaku_lake_fx_vcb_stale_business_days >= 2
+        labels: {severity: warning}
+        annotations:
+          summary: 'API VCB trả dữ liệu cũ (stale) liên tiếp {{ $value }} ngày làm việc'
+          runbook: 'Kiểm tra trường Date trong phản hồi API Vietcombank của fx_rate_daily_job'

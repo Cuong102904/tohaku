@@ -454,3 +454,85 @@ models:
         data_tests: [not_null]
       - name: source_lsn
         data_tests: [not_null]
+
+  - name: fx_rate
+    description: "Tỷ giá tham chiếu USD -> VND theo ngày (Asia/Ho_Chi_Minh), giữ delivered_at."
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "cast(rate_date as varchar) || '|' || base_currency || '|' || quote_currency"
+          config:
+            enabled: "{{ var('ci_guards', false) | as_bool }}"
+    columns:
+      - name: rate_date
+        data_tests: [not_null]
+      - name: base_currency
+        data_tests: [not_null]
+      - name: quote_currency
+        data_tests: [not_null]
+      - name: rate
+        data_tests: [not_null]
+      - name: source
+        data_tests: [not_null]
+      - name: data_origin
+        data_tests: [not_null]
+      - name: delivered_at
+        data_tests: [not_null]
+
+  - name: mcc
+    description: "Danh mục mã ngành ISO 18245 kèm mcc_group."
+    columns:
+      - name: mcc
+        data_tests:
+          - not_null
+          - unique:
+              config:
+                enabled: "{{ var('ci_guards', false) | as_bool }}"
+      - name: description
+        data_tests: [not_null]
+      - name: mcc_group
+        data_tests: [not_null]
+      - name: data_origin
+        data_tests: [not_null]
+
+  - name: merchant_profile
+    description: "Danh mục merchant SCD2 (múi giờ Asia/Ho_Chi_Minh)."
+    columns:
+      - name: merchant_id
+        data_tests: [not_null]
+      - name: mcc
+        data_tests: [not_null]
+      - name: segment
+        data_tests: [not_null]
+      - name: onboarded_on
+        data_tests: [not_null]
+      - name: is_test
+        data_tests: [not_null]
+      - name: effective_from
+        data_tests: [not_null]
+      - name: data_origin
+        data_tests: [not_null]
+
+  - name: merchant_pricing
+    description: "Biểu phí merchant SCD2 BLENDED (card_funding NULL là wildcard)."
+    columns:
+      - name: merchant_id
+        data_tests: [not_null]
+      - name: card_scheme
+        data_tests: [not_null]
+      - name: region_type
+        data_tests: [not_null]
+      - name: pricing_model
+        data_tests: [not_null]
+      - name: blended_pct
+        data_tests: [not_null]
+      - name: fixed_fee_minor
+        data_tests: [not_null]
+      - name: currency
+        data_tests: [not_null]
+      - name: chargeback_fee_minor
+        data_tests: [not_null]
+      - name: effective_from
+        data_tests: [not_null]
+      - name: data_origin
+        data_tests: [not_null]

@@ -354,6 +354,7 @@ def test_lake_dbt_runs_without_landing_tables() -> None:
         and TRANSLATOR.get_asset_key(node) in lake_dbt.keys
     ]
     assert selected_nodes
+    recon_only_raw = {"ibis_stl_line", "ref_connector_cost", "ref_business_calendar"}
     for node in selected_nodes:
         assert "recon" not in node.get("tags", []), node["unique_id"]
         depends_on_sources = [
@@ -361,7 +362,7 @@ def test_lake_dbt_runs_without_landing_tables() -> None:
         ]
         for source_id in depends_on_sources:
             source_name = manifest["sources"][source_id]["name"]
-            assert source_name not in RAW_TABLES
+            assert source_name not in recon_only_raw
 
 
 def _synthetic_recon_manifest(base_manifest: dict) -> dict:

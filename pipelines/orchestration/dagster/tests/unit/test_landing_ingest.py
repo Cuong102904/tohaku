@@ -130,6 +130,10 @@ def test_raw_tables_excluded_from_cdc_source_tables() -> None:
         "ibis_stl_line",
         "ref_connector_cost",
         "ref_business_calendar",
+        "ref_fx_rate",
+        "ref_mcc",
+        "ref_merchant_profile",
+        "ref_merchant_pricing",
     )
     assert set(RAW_TABLES).isdisjoint(SOURCE_TABLES)
 
@@ -622,3 +626,56 @@ def test_reference_files_loaded_and_catalog_error_not_swallowed(
     )
     with pytest.raises(OSError, match="catalog unavailable"):
         ingest_file(catalog, ns, root, cal2, now)
+
+
+def test_source3_ingest_sets_ref_connector_and_truncation_guard(tmp_path: Path) -> None:
+    catalog = _temp_catalog(tmp_path)
+    ns = "raw"
+    ensure_tables(catalog, ns)
+    root = tmp_path / "landing"
+    delivered = datetime(2026, 4, 1, 6, 0, tzinfo=UTC)
+    now = datetime(2026, 4, 1, 6, 5, tzinfo=UTC)
+
+    fx_path = _write_landing_file(
+        root / "reference" / "fx_rate" / "fx_rate_20260401.csv",
+        b"rate_date,base_currency,quote_currency,rate,source,data_origin\n"
+        b"2026-04-01,USD,VND,26226.0000,vcb_transfer,real\n",
+        delivered,
+    )
+    res_fx = ingest_file(catalog, ns, root, fx_path, now, seen_rows=[])
+    assert res_fx.status == "loaded"
+    landing_rows = _table_rows(catalog, ns, "landing_file")
+    assert landing_rows[0]["connector"] == "ref_fx_rate"
+
+    mcc_truncated = _write_landing_file(
+        root / "reference" / "mcc" / "mcc_20260401.csv",
+        b"mcc,description,mcc_group,data_origin\n0742,Vet,other,real\n",
+        delivered,
+    )
+    res_mcc = ingest_file(
+        catalog,
+        ns,
+        root,
+        mcc_truncated,
+        now,
+        min_rows_by_kind={"mcc": 100},
+    )
+    assert res_mcc.status == "rejected"
+    assert res_mcc.reason == "bad_structure"
+
+    # In-batch duplicate file_hash with shared seen_rows must be marked duplicate
+    shared_seen: list[dict] = []
+    f1 = _write_landing_file(
+        root / "reference" / "fx_rate" / "fx_rate_dup1.csv",
+        b"rate_date,base_currency,quote_currency,rate,source,data_origin\n"
+        b"2026-04-02,USD,VND,26226.0000,vcb_transfer,real\n",
+        delivered,
+    )
+    f2 = _write_landing_file(
+        root / "reference" / "fx_rate" / "fx_rate_dup2.csv",
+        b"rate_date,base_currency,quote_currency,rate,source,data_origin\n"
+        b"2026-04-02,USD,VND,26226.0000,vcb_transfer,real\n",
+        delivered,
+    )
+    assert ingest_file(catalog, ns, root, f1, now, seen_rows=shared_seen).status == "loaded"
+    assert ingest_file(catalog, ns, root, f2, now, seen_rows=shared_seen).status == "duplicate"
