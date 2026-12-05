@@ -17,6 +17,7 @@ latest_snapshot AS (
     ON lf.file_hash = ph.file_hash
   WHERE lf.kind = 'reference'
     AND lf.status = 'loaded'
+    AND lf.connector = 'ref_merchant_profile'
   ORDER BY lf.delivered_at DESC, lf.ingested_at DESC, lf.file_hash DESC
   LIMIT 1
 ),

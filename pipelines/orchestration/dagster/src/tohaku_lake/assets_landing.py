@@ -10,6 +10,7 @@ from typing import Any
 from dagster import (
     AssetExecutionContext,
     AssetKey,
+    AssetObservation,
     AssetSpec,
     DefaultSensorStatus,
     MaterializeResult,
@@ -258,6 +259,16 @@ def fetch_daily_fx_rate_op(context: OpExecutionContext, lake: LakeResource) -> N
         today_vn, fx_dir, timeout=settings.fx_http_timeout_seconds
     )
     out_path = fx_rate_daily.write_daily_fx_csv(fx_dir, result, now)
+    context.log_event(
+        AssetObservation(
+            asset_key=AssetKey(["raw", "ref_fx_rate"]),
+            metadata={
+                "fx_date": result.rate_date.isoformat(),
+                "fx_source": result.source,
+                "fx_vcb_stale": result.stale,
+            },
+        )
+    )
     context.log.info(
         f"fx_rate_daily: date={result.rate_date} rate={result.rate} "
         f"source={result.source} stale={result.stale} path={out_path}"

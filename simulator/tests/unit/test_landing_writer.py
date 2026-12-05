@@ -79,10 +79,10 @@ def test_reference_csv_columns(tmp_path: Path) -> None:
         cal_rows = list(reader)
 
     assert cal_header == ["date", "is_business_day", "holiday_name", "data_origin"]
-    expected_days = (date(2026, 12, 31) - date(2025, 10, 1)).days + 1
+    expected_days = (date(2027, 12, 31) - date(2025, 10, 1)).days + 1
     assert len(cal_rows) == expected_days
     assert cal_rows[0][0] == "2025-10-01"
-    assert cal_rows[-1][0] == "2026-12-31"
+    assert cal_rows[-1][0] == "2027-12-31"
     by_date = {r[0]: r for r in cal_rows}
     assert by_date["2025-10-04"] == ["2025-10-04", "false", "", "simulated"]
     assert by_date["2026-04-30"] == ["2026-04-30", "false", "Reunification Day", "simulated"]

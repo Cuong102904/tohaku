@@ -300,3 +300,35 @@ def test_metrics_render_landing_samples(instance):
     rendered = render(samples)
     assert 'tohaku_lake_landing_rejected_files_total{connector="ibis"} 2' in rendered
     assert 'tohaku_lake_landing_newest_file_timestamp_seconds{connector="ibis"}' in rendered
+
+
+def test_fx_streak_samples_respects_business_calendar() -> None:
+    from datetime import date
+
+    from tohaku_lake.metrics import fx_streak_samples
+
+    cal = {
+        date(2026, 2, 16): False,  # Tet holiday
+        date(2026, 2, 17): False,  # Tet holiday
+        date(2026, 2, 18): True,
+        date(2026, 2, 19): True,
+        date(2026, 2, 13): True,
+    }
+    fx_rows = [
+        (date(2026, 2, 13), "vcb_transfer"),
+        (date(2026, 2, 16), "carry_forward"),
+        (date(2026, 2, 17), "carry_forward"),
+        (date(2026, 2, 18), "carry_forward"),
+        (date(2026, 2, 19), "carry_forward"),
+    ]
+    stale_flags = [
+        (date(2026, 2, 18), True),
+        (date(2026, 2, 19), True),
+    ]
+    samples = fx_streak_samples(fx_rows, calendar_map=cal, stale_flags=stale_flags)
+    assert _values(samples, "tohaku_lake_fx_carry_forward_business_days") == {(): 2.0}
+    assert _values(samples, "tohaku_lake_fx_fallback_business_days") == {(): 0.0}
+    assert _values(samples, "tohaku_lake_fx_vcb_stale_business_days") == {(): 2.0}
+    assert _values(samples, "tohaku_lake_fx_last_run_source") == {
+        (("source", "carry_forward"),): 1.0
+    }

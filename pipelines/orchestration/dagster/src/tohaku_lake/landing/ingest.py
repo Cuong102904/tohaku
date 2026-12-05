@@ -249,7 +249,9 @@ def ingest_file(
         data = None
         file_hash = ""
 
-    existing_rows = seen_rows if seen_rows is not None else store.read_landing_files(catalog, namespace)
+    existing_rows = (
+        seen_rows if seen_rows is not None else store.read_landing_files(catalog, namespace)
+    )
     by_triple, hash_statuses = _seen_index(existing_rows)
 
     triple = (file_hash, path.name, resolved_delivered_at)
@@ -265,26 +267,22 @@ def ingest_file(
         )
 
     if data is not None and file_hash in hash_statuses:
-        store.append_rows(
-            catalog,
-            namespace,
-            "landing_file",
-            [
-                _landing_record(
-                    file_name=path.name,
-                    connector=connector,
-                    kind=kind,
-                    file_hash=file_hash,
-                    size_bytes=size_bytes,
-                    delivered_at=resolved_delivered_at,
-                    ingested_at=ingested_at,
-                    status="duplicate",
-                    reject_reason=None,
-                    row_count=0,
-                    bad_row_count=0,
-                )
-            ],
+        dup_rec = _landing_record(
+            file_name=path.name,
+            connector=connector,
+            kind=kind,
+            file_hash=file_hash,
+            size_bytes=size_bytes,
+            delivered_at=resolved_delivered_at,
+            ingested_at=ingested_at,
+            status="duplicate",
+            reject_reason=None,
+            row_count=0,
+            bad_row_count=0,
         )
+        store.append_rows(catalog, namespace, "landing_file", [dup_rec])
+        if seen_rows is not None:
+            seen_rows.append(dup_rec)
         return IngestResult(
             file_name=path.name,
             file_hash=file_hash,
@@ -319,26 +317,22 @@ def ingest_file(
             reject_reason = "unreadable"
 
     if reject_reason is not None:
-        store.append_rows(
-            catalog,
-            namespace,
-            "landing_file",
-            [
-                _landing_record(
-                    file_name=path.name,
-                    connector=connector,
-                    kind=kind,
-                    file_hash=file_hash,
-                    size_bytes=size_bytes,
-                    delivered_at=resolved_delivered_at,
-                    ingested_at=ingested_at,
-                    status="rejected",
-                    reject_reason=reject_reason,
-                    row_count=0,
-                    bad_row_count=0,
-                )
-            ],
+        rej_rec = _landing_record(
+            file_name=path.name,
+            connector=connector,
+            kind=kind,
+            file_hash=file_hash,
+            size_bytes=size_bytes,
+            delivered_at=resolved_delivered_at,
+            ingested_at=ingested_at,
+            status="rejected",
+            reject_reason=reject_reason,
+            row_count=0,
+            bad_row_count=0,
         )
+        store.append_rows(catalog, namespace, "landing_file", [rej_rec])
+        if seen_rows is not None:
+            seen_rows.append(rej_rec)
         return IngestResult(
             file_name=path.name,
             file_hash=file_hash,
@@ -351,26 +345,22 @@ def ingest_file(
     if data_rows:
         store.append_rows(catalog, namespace, target_table, data_rows)
 
-    store.append_rows(
-        catalog,
-        namespace,
-        "landing_file",
-        [
-            _landing_record(
-                file_name=path.name,
-                connector=connector,
-                kind=kind,
-                file_hash=file_hash,
-                size_bytes=size_bytes,
-                delivered_at=resolved_delivered_at,
-                ingested_at=ingested_at,
-                status="loaded",
-                reject_reason=None,
-                row_count=len(data_rows),
-                bad_row_count=bad_rows,
-            )
-        ],
+    loaded_rec = _landing_record(
+        file_name=path.name,
+        connector=connector,
+        kind=kind,
+        file_hash=file_hash,
+        size_bytes=size_bytes,
+        delivered_at=resolved_delivered_at,
+        ingested_at=ingested_at,
+        status="loaded",
+        reject_reason=None,
+        row_count=len(data_rows),
+        bad_row_count=bad_rows,
     )
+    store.append_rows(catalog, namespace, "landing_file", [loaded_rec])
+    if seen_rows is not None:
+        seen_rows.append(loaded_rec)
     return IngestResult(
         file_name=path.name,
         file_hash=file_hash,

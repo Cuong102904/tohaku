@@ -1,4 +1,5 @@
 """Daily USD -> VND FX rate fetcher (VCB -> open.er-api.com -> carry_forward)."""
+
 from __future__ import annotations
 
 import csv
@@ -8,7 +9,7 @@ import os
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -55,7 +56,11 @@ def _parse_vcb(payload: bytes, target_date: date) -> tuple[Decimal, date | None,
             if raw_transfer and raw_transfer != "-":
                 val = Decimal(raw_transfer).quantize(_RATE_QUANT)
                 if val > 0:
-                    stale = vcb_date is not None and (target_date - vcb_date).days >= 2 and target_date.weekday() < 5
+                    stale = (
+                        vcb_date is not None
+                        and (target_date - vcb_date).days >= 2
+                        and target_date.weekday() < 5
+                    )
                     return val, vcb_date, stale
     return None
 
@@ -163,15 +168,19 @@ def write_daily_fx_csv(fx_landing_dir: Path, result: FxFetchResult, delivered_at
     target = fx_landing_dir / f"fx_rate_{result.rate_date.strftime('%Y%m%d')}.csv"
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\n")
-    writer.writerow(("rate_date", "base_currency", "quote_currency", "rate", "source", "data_origin"))
-    writer.writerow([
-        result.rate_date.isoformat(),
-        "USD",
-        "VND",
-        str(result.rate),
-        result.source,
-        result.data_origin,
-    ])
+    writer.writerow(
+        ("rate_date", "base_currency", "quote_currency", "rate", "source", "data_origin")
+    )
+    writer.writerow(
+        [
+            result.rate_date.isoformat(),
+            "USD",
+            "VND",
+            str(result.rate),
+            result.source,
+            result.data_origin,
+        ]
+    )
     payload = buf.getvalue().encode("utf-8")
 
     tmp = target.with_suffix(".tmp")

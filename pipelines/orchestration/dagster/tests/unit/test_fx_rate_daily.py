@@ -12,10 +12,12 @@ from tohaku_lake.landing.fx_rate_daily import fetch_daily_fx_rate, write_daily_f
 
 def test_vcb_success_and_stale_detection(tmp_path: Path) -> None:
     def ok_vcb(day: date) -> bytes:
-        return json.dumps({
-            "Date": f"{day.isoformat()}T00:00:00",
-            "Data": [{"currencyCode": "USD", "transfer": "26226.00"}],
-        }).encode("utf-8")
+        return json.dumps(
+            {
+                "Date": f"{day.isoformat()}T00:00:00",
+                "Data": [{"currencyCode": "USD", "transfer": "26226.00"}],
+            }
+        ).encode("utf-8")
 
     res = fetch_daily_fx_rate(
         date(2026, 12, 3),
@@ -29,10 +31,12 @@ def test_vcb_success_and_stale_detection(tmp_path: Path) -> None:
     assert not res.stale
 
     def stale_vcb(_day: date) -> bytes:
-        return json.dumps({
-            "Date": "2026-11-30T00:00:00",
-            "Data": [{"currencyCode": "USD", "transfer": "26100.00"}],
-        }).encode("utf-8")
+        return json.dumps(
+            {
+                "Date": "2026-11-30T00:00:00",
+                "Data": [{"currencyCode": "USD", "transfer": "26100.00"}],
+            }
+        ).encode("utf-8")
 
     res_stale = fetch_daily_fx_rate(
         date(2026, 12, 3),
@@ -53,11 +57,13 @@ def test_er_api_fallback_checks_date_match_and_falls_back_to_carry_forward(tmp_p
         raise TimeoutError("vcb timeout")
 
     def ok_er() -> bytes:
-        return json.dumps({
-            "result": "success",
-            "time_last_update_unix": matching_ts,
-            "rates": {"VND": 26350.5},
-        }).encode("utf-8")
+        return json.dumps(
+            {
+                "result": "success",
+                "time_last_update_unix": matching_ts,
+                "rates": {"VND": 26350.5},
+            }
+        ).encode("utf-8")
 
     res = fetch_daily_fx_rate(target, tmp_path, vcb_fetch=fail_vcb, er_api_fetch=ok_er)
     assert res.source == "open_er_api_fallback"
@@ -77,11 +83,13 @@ def test_er_api_fallback_checks_date_match_and_falls_back_to_carry_forward(tmp_p
         target,
         tmp_path,
         vcb_fetch=fail_vcb,
-        er_api_fetch=lambda: json.dumps({
-            "result": "success",
-            "time_last_update_unix": stale_ts,
-            "rates": {"VND": 26350.5},
-        }).encode("utf-8"),
+        er_api_fetch=lambda: json.dumps(
+            {
+                "result": "success",
+                "time_last_update_unix": stale_ts,
+                "rates": {"VND": 26350.5},
+            }
+        ).encode("utf-8"),
     )
     assert res_cf.source == "carry_forward"
     assert res_cf.data_origin == "carried_forward"

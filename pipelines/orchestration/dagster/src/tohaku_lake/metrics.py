@@ -318,6 +318,7 @@ def collect(instance, now: datetime, backup_dir: Path | None = None) -> list[Sam
             + _retention_samples(instance)
             + _landing_samples(instance)
             + _recon_verify_samples(instance)
+            + _fx_samples(instance)
         )
     except Exception:  # noqa: BLE001 - an unreadable instance is itself the metric
         return [Sample("tohaku_lake_exporter_up", {}, 0.0)] + backup_samples(backup_dir, now)
@@ -331,8 +332,9 @@ def _escape(value: str) -> str:
 def fx_streak_samples(
     fx_rows: Iterable[tuple[object, str]],
     calendar_map: dict[object, bool] | None = None,
+    stale_flags: Iterable[tuple[object, bool]] = (),
 ) -> list[Sample]:
-    """Compute consecutive business-day streaks for carry_forward and open_er_api_fallback.
+    """Compute consecutive business-day streaks for carry_forward, open_er_api_fallback, and VCB stale.
 
     Reads business-day flags from ``core.business_calendar`` when available and falls back
     to Monday-Friday for dates beyond the calendar table.
@@ -367,10 +369,59 @@ def fx_streak_samples(
         else:
             break
 
-    return [
+    stale_streak = 0
+    for d, is_stale in sorted(stale_flags, key=lambda item: item[0], reverse=True):
+        if not _is_bday(d):
+            continue
+        if is_stale:
+            stale_streak += 1
+        else:
+            break
+
+    samples = [
         Sample("tohaku_lake_fx_carry_forward_business_days", {}, float(cf_streak)),
         Sample("tohaku_lake_fx_fallback_business_days", {}, float(fb_streak)),
+        Sample("tohaku_lake_fx_vcb_stale_business_days", {}, float(stale_streak)),
     ]
+    if sorted_rows:
+        samples.append(Sample("tohaku_lake_fx_last_run_source", {"source": sorted_rows[0][1]}, 1.0))
+    return samples
+
+
+def _fx_samples(instance) -> list[Sample]:
+    """Read recent ``fx_rate_daily_job`` observations from Dagster event logs."""
+    from datetime import date as _date
+
+    runs = instance.get_runs(
+        filters=RunsFilter(job_name="fx_rate_daily_job", statuses=[DagsterRunStatus.SUCCESS]),
+        limit=30,
+    )
+    if not runs:
+        return []
+    by_date: dict[_date, tuple[str, bool]] = {}
+    for run in runs:
+        for entry in instance.all_logs(run.run_id, of_type=DagsterEventType.ASSET_OBSERVATION):
+            obs = entry.asset_observation
+            if obs is None or obs.asset_key != AssetKey(["raw", "ref_fx_rate"]):
+                continue
+            meta = obs.metadata or {}
+            raw_d = meta.get("fx_date")
+            raw_src = meta.get("fx_source")
+            raw_stale = meta.get("fx_vcb_stale")
+            if raw_d is None or raw_src is None:
+                continue
+            try:
+                d = _date.fromisoformat(str(raw_d.value))
+            except ValueError:
+                continue
+            by_date.setdefault(
+                d, (str(raw_src.value), bool(raw_stale.value) if raw_stale is not None else False)
+            )
+    if not by_date:
+        return []
+    fx_rows = [(d, src) for d, (src, _) in by_date.items()]
+    stale_flags = [(d, stale) for d, (_, stale) in by_date.items()]
+    return fx_streak_samples(fx_rows, stale_flags=stale_flags)
 
 
 def render(samples: Iterable[Sample]) -> str:

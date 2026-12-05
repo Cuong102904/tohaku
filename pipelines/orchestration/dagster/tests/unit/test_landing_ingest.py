@@ -662,3 +662,20 @@ def test_source3_ingest_sets_ref_connector_and_truncation_guard(tmp_path: Path) 
     )
     assert res_mcc.status == "rejected"
     assert res_mcc.reason == "bad_structure"
+
+    # In-batch duplicate file_hash with shared seen_rows must be marked duplicate
+    shared_seen: list[dict] = []
+    f1 = _write_landing_file(
+        root / "reference" / "fx_rate" / "fx_rate_dup1.csv",
+        b"rate_date,base_currency,quote_currency,rate,source,data_origin\n"
+        b"2026-04-02,USD,VND,26226.0000,vcb_transfer,real\n",
+        delivered,
+    )
+    f2 = _write_landing_file(
+        root / "reference" / "fx_rate" / "fx_rate_dup2.csv",
+        b"rate_date,base_currency,quote_currency,rate,source,data_origin\n"
+        b"2026-04-02,USD,VND,26226.0000,vcb_transfer,real\n",
+        delivered,
+    )
+    assert ingest_file(catalog, ns, root, f1, now, seen_rows=shared_seen).status == "loaded"
+    assert ingest_file(catalog, ns, root, f2, now, seen_rows=shared_seen).status == "duplicate"

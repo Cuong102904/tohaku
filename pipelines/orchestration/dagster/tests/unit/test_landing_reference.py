@@ -90,8 +90,7 @@ def test_reference_source3_kinds_valid() -> None:
 
     mcc = parse_reference(
         "mcc",
-        b"mcc,description,mcc_group,data_origin\n"
-        b"0742,Veterinary Services,other,real\n",
+        b"mcc,description,mcc_group,data_origin\n0742,Veterinary Services,other,real\n",
     )
     assert mcc[0]["mcc"] == "0742"
 

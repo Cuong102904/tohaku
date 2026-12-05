@@ -27,6 +27,14 @@ mcc_bad AS (
   SELECT 'mcc_invalid_format' AS err, mcc AS detail
   FROM {{ ref('mcc') }}
   WHERE NOT REGEXP_LIKE(mcc, '^[0-9]{4}$')
+     OR TRIM(description) = ''
+     OR TRIM(mcc_group) = ''
+),
+mcc_dup AS (
+  SELECT 'mcc_duplicate' AS err, mcc AS detail
+  FROM {{ ref('mcc') }}
+  GROUP BY mcc
+  HAVING COUNT(*) > 1
 ),
 prof_ordered AS (
   SELECT
@@ -94,7 +102,7 @@ pit_merchant_bad AS (
    AND (mp.effective_to IS NULL OR CAST(ma.created_at AT TIME ZONE 'Asia/Ho_Chi_Minh' AS date) < mp.effective_to)
   LEFT JOIN {{ ref('mcc') }} m
     ON mp.mcc = m.mcc
-  GROUP BY ma.merchant_id
+  GROUP BY ma.merchant_id, ma.source_lsn
   HAVING COUNT(mp.merchant_id) <> 1 OR COUNT(m.mcc) <> 1
 ),
 pit_attempt_bad AS (
@@ -117,6 +125,7 @@ pit_attempt_bad AS (
 SELECT * FROM fx_bounds
 UNION ALL SELECT * FROM fx_gaps
 UNION ALL SELECT * FROM mcc_bad
+UNION ALL SELECT * FROM mcc_dup
 UNION ALL SELECT * FROM prof_bad
 UNION ALL SELECT * FROM price_bad
 UNION ALL SELECT * FROM fee_bounds_bad

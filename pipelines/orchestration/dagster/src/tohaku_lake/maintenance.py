@@ -180,7 +180,9 @@ def maintenance_tables(context: OpExecutionContext, config: MaintenanceConfig, l
         raise MaintenanceFailed("; ".join(failures))
 
 
-def _maintain_landing_raw(context: OpExecutionContext, lake: LakeResource, retention: str, failures: list[str]) -> None:
+def _maintain_landing_raw(
+    context: OpExecutionContext, lake: LakeResource, retention: str, failures: list[str]
+) -> None:
     existing_raw = _existing_tables(lake, "raw")
     for table in RAW_TABLES:
         if table not in existing_raw:
