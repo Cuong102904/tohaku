@@ -131,7 +131,7 @@ Hoàn thiện **Nguồn 3** (4 bảng tham chiếu còn thiếu sau S6, bên c�
   - Khóa tự nhiên: `(merchant_id, card_scheme, region_type, card_funding, currency)`.
   - **`card_funding = NULL`** mang nghĩa **wildcard ("áp dụng cho mọi loại thẻ")**. Mọi join downstream phải dùng `IS NOT DISTINCT FROM` (hoặc điều kiện wildcard `p.card_funding IS NULL OR p.card_funding = ...`), và các test SCD2 phải nhóm bằng `COALESCE(card_funding, '__ANY__')`.
 - **Ma trận khóa hợp lệ & xác định `region_type`:**
-  - `Napas`: **chỉ** sinh cho `region_type = 'DOMESTIC'` và `currency = 'VND'` (không sinh `Napas + INTERNATIONAL` hay `Napas + USD`).
+  - `Napas`: **chỉ** sinh cho `region_type = 'DOMESTIC'` trên cả `VND` và `USD` (không sinh `Napas + INTERNATIONAL`).
   - `Visa`, `Mastercard`, `JCB`: sinh đủ cả `DOMESTIC` và `INTERNATIONAL`, trên cả hai đồng tiền `VND` và `USD` (`DOMESTIC + USD` ứng với trường hợp thẻ phát hành tại Việt Nam thanh toán đơn hàng niêm yết USD).
   - Ánh xạ `payment_attempt.card_network` → `card_scheme`: `NETWORK_LABELS` trong `cards.py` đã xuất trực tiếp Title Case (`Visa`, `Mastercard`, `JCB`, `Napas`), khớp 1:1 với `card_scheme`.
   - Xác định `region_type` của giao dịch:

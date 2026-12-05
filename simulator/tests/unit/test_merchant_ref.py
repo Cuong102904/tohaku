@@ -45,7 +45,7 @@ def test_merchant_pricing_matrix_events_and_napas_constraint():
 
     napas_rows = [r for r in rows if r.card_scheme == "Napas"]
     assert napas_rows
-    assert all(r.region_type == "DOMESTIC" and r.currency == "VND" for r in napas_rows)
+    assert all(r.region_type == "DOMESTIC" and r.currency in ("VND", "USD") for r in napas_rows)
     assert all(r.card_funding is None for r in rows)
 
     d5_visa_vnd_dom = sorted(

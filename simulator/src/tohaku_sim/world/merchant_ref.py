@@ -124,7 +124,10 @@ def build_merchant_profiles(cfg: SimConfig) -> list[MerchantProfileRow]:
 
 
 def _pricing_combos() -> tuple[tuple[str, str, str], ...]:
-    combos: list[tuple[str, str, str]] = [("Napas", "DOMESTIC", "VND")]
+    combos: list[tuple[str, str, str]] = [
+        ("Napas", "DOMESTIC", "VND"),
+        ("Napas", "DOMESTIC", "USD"),
+    ]
     for scheme in ("Visa", "Mastercard", "JCB"):
         for region in ("DOMESTIC", "INTERNATIONAL"):
             for currency in ("VND", "USD"):
@@ -185,8 +188,8 @@ def validate_pricing_for_transactions(
 ) -> None:
     """Assert each `(merchant_id, card_scheme, region_type, currency, at)` matches 1 profile and 1 pricing row."""
     for merchant_id, card_scheme, region_type, currency, at in samples:
-        if card_scheme == "Napas" and (region_type != "DOMESTIC" or currency != "VND"):
-            raise AssertionError(f"Napas transaction cannot have {region_type}/{currency}")
+        if card_scheme == "Napas" and region_type != "DOMESTIC":
+            raise AssertionError(f"Napas transaction cannot have {region_type}")
         vn_day = at.astimezone(_VN_TZ).date()
         prof_matches = [
             p
