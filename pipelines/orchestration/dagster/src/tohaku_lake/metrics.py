@@ -28,6 +28,7 @@ JOBS = (
     "lake_checks_job",
     "raw_observe_job",
     "landing_ingest_job",
+    "fx_rate_daily_job",
     "recon_dbt_job",
     "recon_verify_job",
 )
@@ -325,6 +326,51 @@ def collect(instance, now: datetime, backup_dir: Path | None = None) -> list[Sam
 
 def _escape(value: str) -> str:
     return value.replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')
+
+
+def fx_streak_samples(
+    fx_rows: Iterable[tuple[object, str]],
+    calendar_map: dict[object, bool] | None = None,
+) -> list[Sample]:
+    """Compute consecutive business-day streaks for carry_forward and open_er_api_fallback.
+
+    Reads business-day flags from ``core.business_calendar`` when available and falls back
+    to Monday-Friday for dates beyond the calendar table.
+    """
+    from datetime import date as _date
+
+    cal = calendar_map or {}
+    sorted_rows = sorted(fx_rows, key=lambda item: item[0], reverse=True)
+
+    def _is_bday(d: object) -> bool:
+        if d in cal:
+            return cal[d]
+        if isinstance(d, _date):
+            return d.weekday() < 5
+        return True
+
+    cf_streak = 0
+    for d, src in sorted_rows:
+        if not _is_bday(d):
+            continue
+        if src == "carry_forward":
+            cf_streak += 1
+        else:
+            break
+
+    fb_streak = 0
+    for d, src in sorted_rows:
+        if not _is_bday(d):
+            continue
+        if src == "open_er_api_fallback":
+            fb_streak += 1
+        else:
+            break
+
+    return [
+        Sample("tohaku_lake_fx_carry_forward_business_days", {}, float(cf_streak)),
+        Sample("tohaku_lake_fx_fallback_business_days", {}, float(fb_streak)),
+    ]
 
 
 def render(samples: Iterable[Sample]) -> str:
