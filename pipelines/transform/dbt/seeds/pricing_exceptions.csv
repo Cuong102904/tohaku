@@ -1,0 +1,3 @@
+merchant_id,region_type,effective_from,reason
+merchant_1720000002,DOMESTIC,2026-01-01,D5 contract MDR discount (docs/05 §8)
+merchant_1720000002,INTERNATIONAL,2026-01-01,D5 contract MDR discount (docs/05 §8)

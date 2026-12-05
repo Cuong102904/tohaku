@@ -53,3 +53,19 @@ models:
         +materialized: table
         +on_table_exists: replace
         +tags: ['recon']
+      fx_rate:
+        +materialized: table
+        +on_table_exists: replace
+      mcc:
+        +materialized: table
+        +on_table_exists: replace
+      merchant_profile:
+        +materialized: table
+        +on_table_exists: replace
+      merchant_pricing:
+        +materialized: table
+        +on_table_exists: replace
+
+seeds:
+  tohaku_lake:
+    +schema: core
