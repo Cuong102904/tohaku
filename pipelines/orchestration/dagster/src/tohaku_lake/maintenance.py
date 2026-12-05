@@ -21,6 +21,7 @@ from datetime import UTC, date, datetime, time
 from dagster import AssetKey, AssetObservation, Config, OpExecutionContext, job, op
 
 from . import trino
+from .landing.store import RAW_TABLES
 from .resources import LakeResource
 from .sources import SOURCE_TABLES, UNPARTITIONED_EVENTS_TABLES, qualified
 from .sources import identifier as _identifier
@@ -174,8 +175,25 @@ def maintenance_tables(context: OpExecutionContext, config: MaintenanceConfig, l
                     asset_key=AssetKey(["raw", table]),
                     metadata={"expire_retention_hours": int(retention[:-1])},
                 )
+    _maintain_landing_raw(context, lake, config.snapshot_retention, failures)
     if failures:
         raise MaintenanceFailed("; ".join(failures))
+
+
+def _maintain_landing_raw(context: OpExecutionContext, lake: LakeResource, retention: str, failures: list[str]) -> None:
+    existing_raw = _existing_tables(lake, "raw")
+    for table in RAW_TABLES:
+        if table not in existing_raw:
+            continue
+        try:
+            trino.execute_all(
+                expire_sql("raw", table, retention, lake.schema_prefix),
+                lake.trino_url,
+                max_run_time=MAINTENANCE_MAX_RUN_TIME,
+            )
+        except Exception as error:  # noqa: BLE001
+            failures.append(f"raw.{table}: expire: {error}")
+            context.log.error(failures[-1])
 
 
 def _raw_retention(lake: LakeResource, table: str, events_exists: bool) -> int:
