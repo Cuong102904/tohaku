@@ -22,6 +22,15 @@ Giai đoạn đầu của dự án thật: hoàn thiện nghiệp vụ và logic
 - Secret không nằm trong repo; không để dữ liệu nhạy cảm vào lake.
 - Thiết kế partition, compaction và giới hạn tài nguyên có chủ đích theo quy mô cần chịu tải, ghi trong spec của lát tương ứng.
 
+## Quy tắc khi thiết kế (spec và plan)
+
+1. Đọc code liên quan và tài liệu chính thức của công cụ (dbt-trino, Trino, Iceberg, Dagster, Debezium) trước khi đề xuất. Mỗi khẳng định kỹ thuật kèm link hoặc đường dẫn file; không có nguồn thì ghi "GIẢ ĐỊNH:" và đưa vào danh sách cần xác minh.
+2. Nêu nguyên nhân gốc trước giải pháp. Giải pháp chỉ xử lý triệu chứng (DISTINCT, retry, try/except, hard-code) thì ghi rõ là "vá tạm" và vì sao chưa sửa gốc.
+3. Đưa 2–4 phương án, trong đó có "dùng tính năng sẵn có của công cụ" và "giữ nguyên". Mỗi phương án nêu cách hoạt động, chi phí vận hành, rủi ro dữ liệu, độ phức tạp; kết thúc bằng khuyến nghị.
+4. Mỗi thiết kế dữ liệu trả lời: idempotent không, chạy lại và backfill thế nào, dữ liệu đến muộn và schema đổi ra sao, múi giờ (ngày VN so với UTC), kiểm chứng bằng phép kiểm tra nào, đáp án kiểm chứng có độc lập với code được kiểm không.
+5. Không thêm abstraction, config hay tầng mới khi chưa có yêu cầu cụ thể cần nó.
+6. Sau khi ghi spec hoặc plan vào `docs/superpowers/`, cho subagent `plan-critic` (`.claude/agents/plan-critic.md`) review rồi sửa mọi BLOCKER và MAJOR trước khi trình bày. Claude Code tự nhắc việc này qua hook `.claude/hooks/review-plan.sh`; agent khác đọc file prompt đó và làm tay.
+
 ## Quy ước tài liệu
 
 - Tên file viết bằng tiếng Anh, có số thứ tự đọc (`01-…`, `02-…`). Nội dung viết bằng tiếng Việt.
