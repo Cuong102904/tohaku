@@ -1,0 +1,17 @@
+# Baseline for the first gitleaks run (2026-12-08). Matched by path, not by commit fingerprint:
+# the same content has different hashes across branches and merge refs.
+# All three files hold false positives of generic-api-key, not secrets: a concurrency tag
+# key, the same key asserted in a test, and a variable name read from a file.
+# shortcut: a path allowlist hides every rule in these files, not only generic-api-key
+# (targetRules did not apply to the default rules in gitleaks 8.28); narrow it if one of
+# them starts handling real credentials.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "generic-api-key false positives (see header)"
+paths = [
+  '''pipelines/orchestration/dagster/dagster\.yaml''',
+  '''pipelines/orchestration/dagster/tests/unit/test_instance_config\.py''',
+  '''infra/services/trino/entrypoint\.sh''',
+]

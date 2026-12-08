@@ -1,5 +1,0 @@
-# Baseline for the first gitleaks run (2026-12-08). All three are false positives, not secrets:
-# a concurrency tag key, the same key asserted in a test, and a variable name read from a file.
-0b95ccbdb06e3a552f210e96f265e45ce6e081d2:pipelines/orchestration/dagster/dagster.yaml:generic-api-key:47
-0b95ccbdb06e3a552f210e96f265e45ce6e081d2:pipelines/orchestration/dagster/tests/unit/test_instance_config.py:generic-api-key:32
-281e3ac5c203802c05daa114463397703c489229:infra/services/trino/entrypoint.sh:generic-api-key:9
