@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING
 
 from tohaku_sim.clock import VN_TZ
@@ -63,7 +63,7 @@ def vn_date(ts_utc: datetime) -> date:
     OLTP stores naive UTC timestamps (see `clock.to_db_timestamp`): naive inputs are
     treated as UTC, and timezone-aware inputs are converted to `VN_TZ`.
     """
-    aware = ts_utc.replace(tzinfo=timezone.utc) if ts_utc.tzinfo is None else ts_utc
+    aware = ts_utc.replace(tzinfo=UTC) if ts_utc.tzinfo is None else ts_utc
     return aware.astimezone(VN_TZ).date()
 
 
@@ -83,7 +83,7 @@ def read_ibis_captures(conn: psycopg.Connection) -> list[Capture]:
         captured_at_utc = (
             modified_at
             if modified_at.tzinfo is None
-            else modified_at.astimezone(timezone.utc).replace(tzinfo=None)
+            else modified_at.astimezone(UTC).replace(tzinfo=None)
         )
         captures.append(
             Capture(

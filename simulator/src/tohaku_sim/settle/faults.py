@@ -6,7 +6,7 @@ import io
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 
 import numpy as np
 
@@ -99,8 +99,8 @@ def _allocate_break_counts(total_breaks: int) -> dict[str, int]:
 
 def _utc_aware(dt: datetime) -> datetime:
     if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
 
 
 def _payment_line_from_planned(
@@ -131,7 +131,7 @@ def _format_malformed_raw(idx: int, rng: np.random.Generator, when: datetime) ->
     if idx % 2 == 0:
         writer.writerow(["SB", tid, "MALFORMED", "MISSING_FIELDS"])
     else:
-        ts = when.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+        ts = when.astimezone(UTC).isoformat().replace("+00:00", "Z")
         bad_token = "NOT_A_NUMBER" if rng.integers(0, 2) == 0 else "-500"
         writer.writerow(
             [
@@ -359,7 +359,7 @@ def build_files(
 
         gross = int(rng.integers(50, 2000) * 1000)
         fee = fee_minor(gross, cost_for("ibis", "Visa", "VND", d))
-        ts = vn_datetime(d, 10).astimezone(timezone.utc) - timedelta(days=3)
+        ts = vn_datetime(d, 10).astimezone(UTC) - timedelta(days=3)
         missing_internal_by_date.setdefault(d, []).append(
             StlLine(
                 transaction_id=tid,
@@ -397,7 +397,7 @@ def build_files(
     malformed_by_date: dict[date, list[StlLine]] = {}
     for m_idx in range(_DEFAULT_MALFORMED_COUNT):
         target_d = malformed_pool_dates[int(rng.integers(0, len(malformed_pool_dates)))]
-        when = vn_datetime(target_d, 6).astimezone(timezone.utc)
+        when = vn_datetime(target_d, 6).astimezone(UTC)
         raw = _format_malformed_raw(m_idx, rng, when)
         malformed_by_date.setdefault(target_d, []).append(
             StlLine(
@@ -416,7 +416,7 @@ def build_files(
     normal_specs_for_resend: list[FileSpec] = []
 
     for sdate in all_dates:
-        day_base_delivered = vn_datetime(sdate, 6).astimezone(timezone.utc)
+        day_base_delivered = vn_datetime(sdate, 6).astimezone(UTC)
         day_items: list[tuple[StlLine, BreakInfo | None]] = []
 
         for idx in by_date[sdate]:

@@ -1,5 +1,5 @@
 import json
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 
 import psycopg
 import pytest
@@ -206,7 +206,7 @@ def test_resume_point_skips_empty_hours(pg):
                "modified_at, attempt_count) VALUES ('pay_x', 'm_x', 'succeeded', 100, 'VND', "
                "'2025-10-13 01:00:00', '2025-10-13 02:59:59', 1)")
     pg.commit()
-    assert resume_point(pg) == datetime(2025, 10, 13, 3, tzinfo=timezone.utc)
+    assert resume_point(pg) == datetime(2025, 10, 13, 3, tzinfo=UTC)
 
 
 def test_resume_refuses_other_seed(pg_dsn, tmp_path, capsys):

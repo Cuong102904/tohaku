@@ -6,11 +6,11 @@ from tohaku_sim.world.mcc import parse_mcc_codes_csv
 
 def test_parse_mcc_preserves_leading_zero_and_fallback_description_and_group():
     raw = (
-        "mcc,edited_description,combined_description,usda_description,irs_description,irs_reportable\n"
-        '0742,"Veterinary Services","Veterinary Services","","",Yes\n'
-        '5399,"","Misc General Merchandise","Misc General Merchandise","",Yes\n'
-        '9999,"","","","Unknown Custom Code",No\n'
-    ).encode("utf-8")
+        b"mcc,edited_description,combined_description,usda_description,irs_description,irs_reportable\n"
+        b'0742,"Veterinary Services","Veterinary Services","","",Yes\n'
+        b'5399,"","Misc General Merchandise","Misc General Merchandise","",Yes\n'
+        b'9999,"","","","Unknown Custom Code",No\n'
+    )
     rows = {r.mcc: r for r in parse_mcc_codes_csv(raw)}
     assert "0742" in rows
     assert rows["0742"].description == "Veterinary Services"

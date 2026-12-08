@@ -20,19 +20,34 @@ from tohaku_sim.config import DEFAULT_CONFIG_PATH, load_config
 from tohaku_sim.engine import build_world, run_backfill
 from tohaku_sim.rng import Domain, rng_for
 from tohaku_sim.settle.faults import build_files
-from tohaku_sim.settle.plan import assert_no_test_merchant_ibis, plan_settlement, read_ibis_captures, vn_date
+from tohaku_sim.settle.plan import (
+    assert_no_test_merchant_ibis,
+    plan_settlement,
+    read_ibis_captures,
+    vn_date,
+)
 from tohaku_sim.trace import db_final_states, find_order, format_trace, read_run_info, resimulate
 from tohaku_sim.world.fx_rate import backfill_vcb_rates
 from tohaku_sim.world.init_events import build_init_events
 from tohaku_sim.world.mcc import load_or_fetch_mcc
 from tohaku_sim.writers.answers import (
-    EventCounter, OrdersIndex, count_events, read_run_identity, write_answers, write_run_identity,
+    EventCounter,
+    OrdersIndex,
+    count_events,
+    read_run_identity,
+    write_answers,
+    write_run_identity,
     write_settle_answers,
 )
 from tohaku_sim.writers.ibis_stl import render_stl, stl_file_name
 from tohaku_sim.writers.landing import export_reference, export_source3_reference, write_atomic
 from tohaku_sim.writers.postgres import (
-    PostgresSink, count_rows, resume_point, truncate, world_initialized, write_world_init,
+    PostgresSink,
+    count_rows,
+    resume_point,
+    truncate,
+    world_initialized,
+    write_world_init,
 )
 
 

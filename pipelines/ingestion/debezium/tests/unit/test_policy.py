@@ -1,3 +1,4 @@
+import re
 from dataclasses import replace
 
 import pytest
@@ -189,3 +190,25 @@ def test_hyperswitch_enums_match_quoted_source_types(policy):
         for t, cols in policy.tables.items()
     }
     assert all(c.ok for c in validate_schema(actual, policy))
+
+
+# Columns that can carry card data or personal data (AGENTS.md: no sensitive data in the lake).
+SENSITIVE_COLUMN = re.compile(
+    r"^(card_(number|cvc|cvv|holder_name|exp_(month|year))|pan|cvc|cvv|first_name|last_name"
+    r"|line[123]|zip|city|state|email|phone(_number|_country_code)?|name|date_of_birth|dob"
+    r"|password|secret|api_key|payment_token|payment_method_data|encrypted_.*"
+    r"|customer_details|metadata|connector_metadata|feature_metadata|description)$"
+)
+
+
+def test_no_sensitive_column_is_captured(policy):
+    leaked = [
+        f"{table}.{c.name}"
+        for table, cols in policy.tables.items()
+        for c in cols
+        if c.include and SENSITIVE_COLUMN.match(c.name)
+    ]
+    assert not leaked, (
+        f"{leaked} would put card or personal data into the lake. Set include: false in "
+        "column-policy.yaml; do not widen the capture (docs/decisions/008, AGENTS.md data rules)."
+    )

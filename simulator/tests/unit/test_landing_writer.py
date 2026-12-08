@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import csv
 import os
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
@@ -16,7 +16,7 @@ from tohaku_sim.writers.landing import export_reference, write_atomic
 
 def test_write_atomic_sets_mtime_and_leaves_no_tmp(tmp_path: Path) -> None:
     target = tmp_path / "ibis" / "STL-20251015.01.002.CSV"
-    delivered_at = datetime(2025, 10, 15, 6, 0, tzinfo=VN_TZ).astimezone(timezone.utc)
+    delivered_at = datetime(2025, 10, 15, 6, 0, tzinfo=VN_TZ).astimezone(UTC)
     payload = b"RH,2025-10-15,ibis,STL,002\n"
 
     write_atomic(target, payload, delivered_at)
@@ -89,7 +89,7 @@ def test_reference_csv_columns(tmp_path: Path) -> None:
     assert by_date["2025-10-03"] == ["2025-10-03", "true", "", "simulated"]
 
     # Deterministic mtime (06:00 VN on as_of in UTC)
-    expected_ts = datetime(2025, 10, 13, 6, 0, tzinfo=VN_TZ).astimezone(timezone.utc).timestamp()
+    expected_ts = datetime(2025, 10, 13, 6, 0, tzinfo=VN_TZ).astimezone(UTC).timestamp()
     assert os.stat(cost_path).st_mtime == pytest.approx(expected_ts, abs=1e-3)
     assert os.stat(cal_path).st_mtime == pytest.approx(expected_ts, abs=1e-3)
 
@@ -125,7 +125,7 @@ def test_settle_cli_truncate_and_refuse(monkeypatch: pytest.MonkeyPatch, tmp_pat
             amount_minor=100_000 + i * 1_000,
             currency="VND",
             card_network="Visa",
-            captured_at_utc=datetime(2026, 3, 16 + (i % 5), 4, 0, tzinfo=timezone.utc).replace(tzinfo=None),
+            captured_at_utc=datetime(2026, 3, 16 + (i % 5), 4, 0, tzinfo=UTC).replace(tzinfo=None),
         )
         for i in range(25)
     ]
@@ -182,7 +182,7 @@ def test_settle_cli_all_deliveries_keeps_colliding_files(
             amount_minor=100_000 + i * 1_000,
             currency="VND",
             card_network="Visa",
-            captured_at_utc=datetime(2026, 3, 16 + (i % 10), 4, 0, tzinfo=timezone.utc).replace(tzinfo=None),
+            captured_at_utc=datetime(2026, 3, 16 + (i % 10), 4, 0, tzinfo=UTC).replace(tzinfo=None),
         )
         for i in range(60)
     ]

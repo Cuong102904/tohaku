@@ -27,7 +27,7 @@ def test_read_ibis_captures_from_one_week_backfill(pg, cfg):
     assert [(c.captured_at_utc, c.attempt_id) for c in captures] == sorted(
         (c.captured_at_utc, c.attempt_id) for c in captures
     )
-    for cap, db_row in zip(captures, db_rows):
+    for cap, db_row in zip(captures, db_rows, strict=False):
         assert cap.attempt_id == db_row[0]
         assert cap.connector_transaction_id == db_row[1]
         assert cap.merchant_id == db_row[2]

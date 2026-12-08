@@ -1,4 +1,4 @@
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 
 import numpy as np
 import pytest
@@ -35,7 +35,7 @@ def _capture(
 def test_vn_date_converts_naive_and_aware_utc():
     assert vn_date(datetime(2025, 10, 6, 16, 59)) == date(2025, 10, 6)
     assert vn_date(datetime(2025, 10, 6, 17, 0)) == date(2025, 10, 7)
-    assert vn_date(datetime(2025, 10, 6, 20, 30, tzinfo=timezone.utc)) == date(2025, 10, 7)
+    assert vn_date(datetime(2025, 10, 6, 20, 30, tzinfo=UTC)) == date(2025, 10, 7)
 
 
 def test_due_date_uses_vn_day():

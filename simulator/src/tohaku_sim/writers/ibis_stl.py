@@ -8,7 +8,7 @@ import csv
 import io
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from typing import Literal
 
 SB_FIELDS: tuple[str, ...] = (
@@ -64,7 +64,7 @@ def stl_file_name(settlement_date: date, part: int) -> str:
 def _format_utc_iso(dt: datetime) -> str:
     if dt.tzinfo is None:
         raise ValueError("timestamps must be timezone-aware")
-    return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    return dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
 def _format_sb_row(line: StlLine) -> list[str | int]:

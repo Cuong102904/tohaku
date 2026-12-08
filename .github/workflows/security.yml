@@ -1,0 +1,25 @@
+name: security
+
+# AGENTS.md: no secret in the repo. Scans the full history, so a leak that was committed and
+# later deleted still fails. A false positive goes into .gitleaksignore with a reason.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gitleaks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - run: docker run --rm -v "$PWD":/repo:ro zricethezav/gitleaks:v8.28.0 git /repo --no-banner --redact -v

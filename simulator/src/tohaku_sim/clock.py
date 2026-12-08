@@ -5,7 +5,7 @@ Business rules use Vietnam time (docs/05 §2); the OLTP stores naive UTC timesta
 from __future__ import annotations
 
 from collections.abc import Iterator
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 
 VN_TZ = timezone(timedelta(hours=7), name="Asia/Ho_Chi_Minh")
 
@@ -17,7 +17,7 @@ def vn_datetime(d: date, hour: int = 0) -> datetime:
 def to_db_timestamp(dt: datetime) -> datetime:
     if dt.tzinfo is None:
         raise ValueError("business times must be timezone-aware")
-    return dt.astimezone(timezone.utc).replace(tzinfo=None)
+    return dt.astimezone(UTC).replace(tzinfo=None)
 
 
 def hour_index(window_start: date, hour_start: datetime) -> int:

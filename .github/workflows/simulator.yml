@@ -19,6 +19,20 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # shortcut: lint only; `ruff format --check` is not enforced because 65 files predate the formatter. Reformat in one dedicated commit, then add it here.
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.11.22"
+          enable-cache: true
+          cache-dependency-glob: simulator/uv.lock
+      - run: uv sync --locked --only-group lint --project simulator
+      - run: uv run --no-sync --project simulator ruff check --output-format github simulator
+
   unit:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
