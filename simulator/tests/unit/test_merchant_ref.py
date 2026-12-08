@@ -28,7 +28,7 @@ def test_merchant_profiles_cover_all_32_merchants_and_2026_06_01_upgrade():
         assert versions[0].effective_from <= cfg.window_start
         assert versions[0].effective_from <= init_vn_date
         assert versions[-1].effective_to is None
-        for a, b in zip(versions, versions[1:]):
+        for a, b in zip(versions, versions[1:], strict=False):
             assert a.effective_to == b.effective_from
 
     upgraded = sorted(by_id["merchant_1720000014"], key=lambda x: x.effective_from)

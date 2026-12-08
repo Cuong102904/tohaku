@@ -7,7 +7,7 @@ so the database always holds whole hours and a resume can find where to continue
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from functools import cache
 
 import psycopg
@@ -262,7 +262,7 @@ def resume_point(conn: psycopg.Connection) -> datetime | None:
     ).fetchone()[0]
     if last is None:
         return None
-    hour = last.replace(minute=0, second=0, microsecond=0, tzinfo=timezone.utc)
+    hour = last.replace(minute=0, second=0, microsecond=0, tzinfo=UTC)
     return hour + timedelta(hours=1)
 
 

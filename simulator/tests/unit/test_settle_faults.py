@@ -5,15 +5,13 @@ import csv
 import gzip
 import io
 from collections import Counter
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 
 import numpy as np
 import pytest
 
 from tohaku_sim.settle.faults import (
     BREAK_SHARES,
-    Break,
-    FileEvent,
     FileSpec,
     build_files,
 )
@@ -180,7 +178,7 @@ def test_correction_changes_no_broken_line() -> None:
         orig_spec = orig_parts[part]
         assert corr_spec.delivered_at > orig_spec.delivered_at
         assert len(corr_spec.lines) == len(orig_spec.lines)
-        for orig_line, corr_line in zip(orig_spec.lines, corr_spec.lines):
+        for orig_line, corr_line in zip(orig_spec.lines, corr_spec.lines, strict=False):
             assert orig_line.transaction_id == corr_line.transaction_id
             assert orig_line.gross_minor == corr_line.gross_minor
             assert orig_line.fee_minor == corr_line.fee_minor
@@ -239,7 +237,7 @@ def test_payout_only_in_last_part() -> None:
     multi_part_dates = [d for d, parts in parts_by_date.items() if len(parts) > 1]
     assert len(multi_part_dates) >= 3
 
-    for d, parts in parts_by_date.items():
+    for parts in parts_by_date.values():
         parts.sort(key=lambda s: s.part)
         for p_spec in parts[:-1]:
             assert all(line.event != "payout" for line in p_spec.lines)
@@ -259,7 +257,7 @@ def test_payout_only_in_last_part() -> None:
             assert payout_lines[0].gross_minor == expected_net
 
         if len(parts) > 1:
-            for prev_spec, next_spec in zip(parts, parts[1:]):
+            for prev_spec, next_spec in zip(parts, parts[1:], strict=False):
                 delta = next_spec.delivered_at - prev_spec.delivered_at
                 assert timedelta(minutes=1) <= delta <= timedelta(minutes=30)
 
@@ -438,7 +436,7 @@ def test_naive_delivered_at_rejected(tmp_path) -> None:
         settlement_date=date(2026, 3, 5),
         part=1,
         lines=[],
-        delivered_at=datetime(2026, 3, 4, 23, 0, tzinfo=timezone.utc),
+        delivered_at=datetime(2026, 3, 4, 23, 0, tzinfo=UTC),
     )
     # Bypass __post_init__ to ensure write_settle_answers also rejects naive delivered_at.
     valid_spec.delivered_at = naive_dt

@@ -32,7 +32,13 @@ from tohaku_sim.behavior.routing import (
 from tohaku_sim.config import SimConfig
 from tohaku_sim.ledger.events import Event
 from tohaku_sim.rng import hyperswitch_id
-from tohaku_sim.world.cards import NETWORK_LABELS, Card, CardWorld, card_payment_method_data, new_card
+from tohaku_sim.world.cards import (
+    NETWORK_LABELS,
+    Card,
+    CardWorld,
+    card_payment_method_data,
+    new_card,
+)
 from tohaku_sim.world.connectors import connector_transaction_id
 from tohaku_sim.world.customers import CustomerBook
 from tohaku_sim.world.decline_codes import DeclineCode, error_columns

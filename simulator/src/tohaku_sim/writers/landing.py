@@ -4,7 +4,7 @@ from __future__ import annotations
 import csv
 import io
 import os
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from tohaku_sim.clock import days, vn_datetime
@@ -66,7 +66,7 @@ def write_atomic(path: Path, data: bytes, delivered_at: datetime) -> None:
         tmp_path.unlink(missing_ok=True)
         raise
 
-    ts = delivered_at.astimezone(timezone.utc).timestamp()
+    ts = delivered_at.astimezone(UTC).timestamp()
     os.utime(path, (ts, ts))
 
 
@@ -111,7 +111,7 @@ def _render_business_calendar_csv() -> bytes:
 
 def export_reference(landing: Path, as_of: date) -> list[Path]:
     """Export full snapshots of `connector_cost` and `business_calendar` into `landing/reference/`."""
-    delivered_at = vn_datetime(as_of, 6).astimezone(timezone.utc)
+    delivered_at = vn_datetime(as_of, 6).astimezone(UTC)
     stamp = as_of.strftime("%Y%m%d")
 
     cost_path = landing / "reference" / "connector_cost" / f"connector_cost_{stamp}.csv"
@@ -195,7 +195,7 @@ def export_source3_reference(
     mcc_rows: list[MccRow],
 ) -> list[Path]:
     """Export Source 3 reference CSVs (``fx_rate``, ``mcc``, ``merchant_profile``, ``merchant_pricing``)."""
-    delivered_at = vn_datetime(as_of, 6).astimezone(timezone.utc)
+    delivered_at = vn_datetime(as_of, 6).astimezone(UTC)
     stamp = as_of.strftime("%Y%m%d")
     outputs = [
         (landing / "reference" / "fx_rate" / f"fx_rate_{stamp}.csv", _render_fx_rate_csv(fx_rows)),

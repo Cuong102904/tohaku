@@ -28,7 +28,10 @@ target-version = "py312"
 extend-exclude = [".venv"]
 
 [tool.ruff.lint]
-# pycodestyle errors, pyflakes, import order, bugbear, pyupgrade
-select = ["E", "F", "I", "B", "UP"]
+# pycodestyle errors, pyflakes, import order, bugbear, pyupgrade, banned imports (module boundaries)
+select = ["E", "F", "I", "B", "UP", "TID251"]
 # Line length is owned by the formatter; long SQL and message strings stay intact.
 ignore = ["E501"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"tohaku_sim".msg = "The platform must not import the simulator (AGENTS.md and docs/decisions/007 section 8: the two never import each other; read data through CDC, landing files or reference tables, never simulator answers)."

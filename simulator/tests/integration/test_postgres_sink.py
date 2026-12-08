@@ -1,4 +1,4 @@
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 
 import numpy as np
 import psycopg
@@ -13,8 +13,8 @@ from tohaku_sim.ledger.events import Event
 from tohaku_sim.writers.postgres import (
     ENUM_CASTS,
     JSON_COLUMNS,
-    PostgresSink,
     TABLES,
+    PostgresSink,
     _adapt,
     build_statement,
     count_rows,
@@ -130,7 +130,7 @@ def test_tables_enum_casts_and_json_columns_match_postgres_catalog(pg):
 
 def test_world_init_atomic_and_independent_of_blocklist(pg):
     assert not world_initialized(pg)
-    at = datetime(2025, 9, 30, 16, 59, 59, tzinfo=timezone.utc)
+    at = datetime(2025, 9, 30, 16, 59, 59, tzinfo=UTC)
     ev = Event(
         at,
         "insert",

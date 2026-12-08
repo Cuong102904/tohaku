@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import csv
 import io
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 
@@ -197,8 +197,8 @@ def test_timestamps_converted_to_iso8601_utc() -> None:
     sb = next(r for r in rows if r[0] == "SB")
     idx_init = 1 + SB_FIELDS.index("transaction_initiation_date")
     idx_comp = 1 + SB_FIELDS.index("transaction_completion_date")
-    assert datetime.fromisoformat(sb[idx_init]) == vn_dt.astimezone(timezone.utc)
-    assert datetime.fromisoformat(sb[idx_comp]) == utc_dt.astimezone(timezone.utc)
+    assert datetime.fromisoformat(sb[idx_init]) == vn_dt.astimezone(UTC)
+    assert datetime.fromisoformat(sb[idx_comp]) == utc_dt.astimezone(UTC)
     assert sb[idx_init].endswith("Z") or sb[idx_init].endswith("+00:00")
 
 

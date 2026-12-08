@@ -88,7 +88,7 @@ def test_attempt_status_transitions_are_valid(plans):
             for events in _attempts(plan, pid).values():
                 assert events[0].op == "insert" and events[0].values["status"] == "started"
                 statuses = [e.values["status"] for e in events]
-                for a, b in zip(statuses, statuses[1:]):
+                for a, b in zip(statuses, statuses[1:], strict=False):
                     assert b in ALLOWED.get(a, set()), (pid, statuses)
 
 

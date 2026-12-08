@@ -6,7 +6,7 @@ import gzip
 import io
 import json
 from collections.abc import Sequence
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 from tohaku_sim import __version__
@@ -134,7 +134,7 @@ def count_events(answers_dir: Path, day_from: date, day_to_exclusive: date) -> d
 def _format_utc_iso(dt: datetime) -> str:
     if dt.tzinfo is None:
         raise ValueError("delivered_at must be timezone-aware")
-    return dt.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    return dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
 def _active_file_specs(specs: Sequence[FileSpec]) -> list[FileSpec]:

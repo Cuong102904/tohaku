@@ -16,6 +16,7 @@ Giai đoạn đầu của dự án thật: hoàn thiện nghiệp vụ và logic
 
 - Không có lựa chọn "chỉ dành cho POC". Nếu một thiết lập tạm thời buộc phải dùng ở local, ghi rõ nó là gì, vì sao, và môi trường thật phải làm gì; không để nó trở thành mặc định.
 - Mọi bước pipeline idempotent, chịu được dữ liệu trùng, đến muộn và file gửi lại (`docs/decisions/006` mục 3). Xử lý cả đường lỗi, không chỉ đường thuận.
+- Trước khi báo xong, chạy `scripts/check-gates.sh` (agent nào cũng chạy được; Claude Code tự chạy qua Stop hook). Lỗi in ra đã nêu cách sửa. Quy tắc nào phải nhắc lần thứ hai thì biến thành kiểm tra tự động (lint, test, CI), không thêm văn bản ở đây. Ranh giới import simulator và nền tảng nằm ở `banned-api` trong `pyproject.toml` từng project; CI (`security.yml`, `lake.yml`, `simulator.yml`) là lớp chặn cuối, độc lập với agent.
 - Có hợp đồng dữ liệu (schema, kiểm tra toàn vẹn, kiểm tra tương thích khi nguồn đổi) cho mỗi nguồn đầu vào.
 - Có test tự động cho từng lát và test toàn tuyến; độ đúng của đối soát và phí được kiểm bằng đáp án của simulator.
 - Secret không nằm trong repo; không để dữ liệu nhạy cảm vào lake.
