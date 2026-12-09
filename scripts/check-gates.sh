@@ -13,8 +13,8 @@ payload=""
 [[ -t 0 ]] || IFS= read -r -t 1 -d '' payload || true
 [[ $payload =~ \"stop_hook_active\"[[:space:]]*:[[:space:]]*true ]] && exit 0
 
-# Nothing Python/config changed: nothing to gate.
-[[ -z $(git status --porcelain -- '*.py' '*.toml' '*.yml' 2>/dev/null) ]] && exit 0
+# Nothing Python/config/dbt changed: nothing to gate. dbt models are .sql, so they count too.
+[[ -z $(git status --porcelain -- '*.py' '*.toml' '*.yml' '*.sql' 2>/dev/null) ]] && exit 0
 
 fail=0
 run() { # label command...
@@ -37,6 +37,20 @@ for proj in pipelines/ingestion/debezium pipelines/orchestration/dagster; do
 done
 run "no sensitive column captured (column-policy.yaml)" \
   uv run --project pipelines/ingestion/debezium pytest pipelines/ingestion/debezium/tests/unit/test_policy.py -q
+
+# Same offline check as CI job dbt-parse (lake.yml): renders the profile, opens no connection
+# (port 1 fails loudly). Runs only when the dbt project changed. Idempotency and row counts need
+# the lake stack, so they live in pipelines/orchestration/dagster/tests/integration/test_dbt_*.
+if [[ -n $(git status --porcelain -- pipelines/transform/dbt 2>/dev/null) ]]; then
+  dbt_tmp=$(mktemp -d)
+  trap 'rm -rf "$dbt_tmp"' EXIT
+  cp pipelines/transform/dbt/profiles.yml.example "$dbt_tmp/profiles.yml"
+  run "dbt parse (offline; same as CI dbt-parse)" \
+    env DBT_SEND_ANONYMOUS_USAGE_STATS=false TOHAKU_TRINO_PORT=1 \
+    uv run --project pipelines/orchestration/dagster dbt parse \
+    --project-dir pipelines/transform/dbt --profiles-dir "$dbt_tmp" \
+    --target-path "$dbt_tmp/target" --no-partial-parse
+fi
 
 ((fail)) && exit 2
 exit 0
