@@ -31,6 +31,8 @@ Giai đoạn đầu của dự án thật: hoàn thiện nghiệp vụ và logic
 5. Không thêm abstraction, config hay tầng mới khi chưa có yêu cầu cụ thể cần nó.
 6. Sau khi ghi spec hoặc plan vào `docs/superpowers/`, cho subagent `plan-critic` (`.claude/agents/plan-critic.md`) review rồi sửa mọi BLOCKER và MAJOR trước khi trình bày. Claude Code tự nhắc việc này qua hook `.claude/hooks/review-plan.sh`; agent khác đọc file prompt đó và làm tay.
 
+7. Mỗi model dbt mới hoặc đổi logic phải có test tích hợp trong `pipelines/orchestration/dagster/tests/integration/test_dbt_*.py` chạy model hai lần liền và khẳng định lần hai không đổi kết quả (mẫu: `test_second_run_without_new_input_merges_zero_rows`). Cổng `scripts/check-gates.sh` chỉ chạy `dbt parse` offline; test tích hợp cần stack `lake` nên chạy ở CI `lake-integration` hoặc tay.
+
 ## Quy ước tài liệu
 
 - Tên file viết bằng tiếng Anh, có số thứ tự đọc (`01-…`, `02-…`). Nội dung viết bằng tiếng Việt.
