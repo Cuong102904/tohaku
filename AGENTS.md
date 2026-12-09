@@ -40,6 +40,7 @@ Giai đoạn đầu của dự án thật: hoàn thiện nghiệp vụ và logic
 - KPI có ID dạng `KPI-<NHÓM>-NN` (ví dụ `KPI-PERF-01`). Các tài liệu khác tham chiếu KPI bằng ID này.
 - Quyết định mới thì thêm file `docs/decisions/NNN-ten-ngan.md` theo mẫu của các file đã có. Không sửa nội dung quyết định cũ; nếu đổi quyết định thì viết file mới và ghi file nào thay thế file nào.
 - Spec kỹ thuật lưu ở `docs/superpowers/specs/`.
+- Bản xem HTML của spec/plan (để review, không commit): `python3 scripts/superpowers-html.py [--open FILE.md]`. Claude Code tự sinh lại sau mỗi lần `Write`/`Edit` qua hook; agent khác chạy tay sau khi ghi spec hoặc plan.
 
 ## Quy ước code & git
 

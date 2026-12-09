@@ -7,3 +7,6 @@ __pycache__/
 .pytest_cache/
 # Dagster CLI on the host without DAGSTER_HOME keeps a temporary instance here.
 .tmp_dagster_home_*/
+# HTML previews of Superpowers specs/plans, rendered by scripts/superpowers-html.py.
+docs/superpowers/specs/*.html
+docs/superpowers/plans/*.html
