@@ -1,4 +1,8 @@
 {{ config(tags=['recon']) }}
+{#- A build that selects connector_cost alone pulls this test in before money_event exists. -#}
+{%- if execute and load_relation(ref('money_event')) is none %}
+SELECT 1 WHERE false
+{%- else %}
 -- Every money_event row matches exactly one connector_cost row at the best specificity
 -- (spec 2026-12-10 Lát A §3.3): two rows tied at the same level are a reference-data error.
 WITH candidates AS (
@@ -30,3 +34,4 @@ INNER JOIN best b
  AND c.specificity = b.top
 GROUP BY c.connector, c.event_type, c.external_ref
 HAVING count(*) <> 1
+{%- endif %}
