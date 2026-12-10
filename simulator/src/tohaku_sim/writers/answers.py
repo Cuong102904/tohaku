@@ -163,6 +163,49 @@ def _active_file_specs(specs: Sequence[FileSpec]) -> list[FileSpec]:
     return active
 
 
+def write_fee_expected(answers_dir: Path, planned: Sequence[Planned], breaks: Sequence[Break]) -> None:
+    """Write `fee_expected.csv`: Ibis GMV and cost per VN day x merchant x network x currency (docs/06).
+
+    `expected_cost_minor` sums the tariff fee of every planned capture. `file_cost_minor` sums what the
+    settlement file carries: the planted file fee where a break changed it, the tariff fee otherwise, and
+    nothing for captures planted as missing_in_file. Cost basis (actual vs estimated) depends on the
+    reporting date, so it is not part of this answer.
+    """
+    missing = {b.connector_transaction_id for b in breaks if b.break_type == "missing_in_file"}
+    file_fee = {
+        b.connector_transaction_id: b.file_fee_minor
+        for b in breaks
+        if b.file_fee_minor is not None
+    }
+    rows: dict[tuple[str, str, str, str], list[int]] = {}
+    for p in planned:
+        cap = p.capture
+        key = (vn_date(cap.captured_at_utc).isoformat(), cap.merchant_id, cap.card_network, cap.currency)
+        acc = rows.setdefault(key, [0, 0, 0, 0])
+        acc[0] += p.gross_minor
+        acc[1] += p.fee_minor
+        if cap.connector_transaction_id not in missing:
+            acc[2] += file_fee.get(cap.connector_transaction_id, p.fee_minor)
+            acc[3] += 1
+    with open(answers_dir / "fee_expected.csv", "w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(
+            [
+                "date_vn",
+                "merchant_id",
+                "connector",
+                "card_network",
+                "currency",
+                "gmv_minor",
+                "expected_cost_minor",
+                "file_cost_minor",
+                "file_attempts",
+            ]
+        )
+        for (day, merchant, network, currency), (gmv, exp_cost, file_cost, n_file) in sorted(rows.items()):
+            writer.writerow([day, merchant, "ibis", network, currency, gmv, exp_cost, file_cost, n_file])
+
+
 def write_settle_answers(
     answers_dir: Path,
     breaks: Sequence[Break],
@@ -170,7 +213,7 @@ def write_settle_answers(
     specs: Sequence[FileSpec],
     planned: Sequence[Planned],
 ) -> None:
-    """Write Ibis settlement ground-truth answers (`recon_breaks.csv`, `file_events.csv`, `settlement_expected.csv.gz`)."""
+    """Write Ibis settlement ground-truth answers (`recon_breaks.csv`, `file_events.csv`, `settlement_expected.csv.gz`, `fee_expected.csv`)."""
     answers_dir.mkdir(parents=True, exist_ok=True)
 
     with open(answers_dir / "recon_breaks.csv", "w", newline="", encoding="utf-8") as f:
@@ -208,6 +251,8 @@ def write_settle_answers(
         writer.writerow(["file_name", "kind", "expected_outcome", "quarantined_rows"])
         for fe in file_events:
             writer.writerow([fe.file_name, fe.kind, fe.expected_outcome, str(fe.quarantined_rows)])
+
+    write_fee_expected(answers_dir, planned, breaks)
 
     active_specs = _active_file_specs(specs)
     settled_location: dict[str, tuple[str, str]] = {}

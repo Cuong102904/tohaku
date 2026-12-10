@@ -498,3 +498,43 @@ def test_empty_planned_returns_empty(tmp_path) -> None:
     write_settle_answers(tmp_path, breaks, events, specs, [])
     with gzip.open(tmp_path / "settlement_expected.csv.gz", "rt", encoding="utf-8") as f:
         assert list(csv.DictReader(f)) == []
+
+
+def test_fee_expected_matches_independent_decimal_sums(tmp_path) -> None:
+    """fee_expected.csv totals equal a Decimal recomputation from the tariff (docs/06), file side follows breaks."""
+    from decimal import ROUND_HALF_UP, Decimal
+
+    from tohaku_sim.world.connector_cost import cost_for
+
+    planned = _make_planned(2000)
+    specs, breaks, file_events = build_files(planned, np.random.default_rng(42))
+    write_settle_answers(tmp_path, breaks, file_events, specs, planned)
+
+    expected: dict[tuple, list[int]] = {}
+    missing = {b.connector_transaction_id for b in breaks if b.break_type == "missing_in_file"}
+    file_fee = {b.connector_transaction_id: b.file_fee_minor for b in breaks if b.file_fee_minor is not None}
+    for p in planned:
+        c = p.capture
+        day = vn_date(c.captured_at_utc)
+        row = cost_for("ibis", c.card_network, c.currency, day)
+        fee = int(
+            (Decimal(c.amount_minor) * row.expected_fee_pct / 100).quantize(Decimal(1), rounding=ROUND_HALF_UP)
+        ) + row.expected_fixed_fee_minor
+        acc = expected.setdefault((day.isoformat(), c.merchant_id, c.card_network, c.currency), [0, 0, 0])
+        acc[0] += c.amount_minor
+        acc[1] += fee
+        if c.connector_transaction_id not in missing:
+            acc[2] += file_fee.get(c.connector_transaction_id, fee)
+
+    with open(tmp_path / "fee_expected.csv", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    got = {
+        (r["date_vn"], r["merchant_id"], r["card_network"], r["currency"]): [
+            int(r["gmv_minor"]),
+            int(r["expected_cost_minor"]),
+            int(r["file_cost_minor"]),
+        ]
+        for r in rows
+    }
+    assert got == expected
+    assert {r["connector"] for r in rows} == {"ibis"}

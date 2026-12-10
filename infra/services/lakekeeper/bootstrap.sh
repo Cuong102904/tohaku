@@ -1,6 +1,6 @@
 #!/bin/sh
 # Idempotent Lakekeeper bootstrap: server bootstrap, warehouse "tohaku" on RustFS, namespace(s).
-# Usage: bootstrap.sh [--namespace <name>]...   (default namespaces raw, events, core: always ensured)
+# Usage: bootstrap.sh [--namespace <name>]...   (default namespaces raw, events, core, marts: always ensured)
 # Runs inside curlimages/curl (no bash, no jq), e.g.:
 #   docker compose --profile lake run --rm lakekeeper-init --namespace test_abc123_raw
 set -eu
@@ -9,7 +9,7 @@ WAREHOUSE=tohaku
 BUCKET=tohaku-lake
 creds=/run/secrets/rustfs-root
 
-namespaces="raw events core"
+namespaces="raw events core marts"
 while [ $# -gt 0 ]; do
   case $1 in
     --namespace) [ $# -ge 2 ] || { echo "--namespace needs a value" >&2; exit 2; }

@@ -32,6 +32,7 @@ from dagster_dbt import (
     dbt_assets,
 )
 
+from . import trino
 from .resources import LakeResource
 from .schema_contract import assert_contract
 
@@ -192,6 +193,58 @@ def recon_dbt(context: AssetExecutionContext, dbt: DbtCliResource, lake: LakeRes
 recon_dbt_job = define_asset_job(
     "recon_dbt_job",
     selection=AssetSelection.assets(recon_dbt).without_checks(),
+    tags=RECON_DBT_RUN_TAGS,
+)
+
+
+class FeeTranslator(LakeTranslator):
+    """Keys ``marts/<model>``. No automation condition: the fee marts run after recon in
+    ``recon_fee_dbt_job`` (spec 2026-12-08-fee-margin), never on their own."""
+
+    def get_group_name(self, dbt_resource_props: dict[str, Any]) -> str:
+        return "fee"
+
+    def get_automation_condition(
+        self, dbt_resource_props: dict[str, Any]
+    ) -> AutomationCondition | None:
+        return None
+
+
+FEE_TRANSLATOR = FeeTranslator(settings=DagsterDbtTranslatorSettings(enable_asset_checks=False))
+
+
+def recon_as_of(lake: LakeResource) -> str:
+    """The ``as_of`` of the latest recon run (``core.recon_run_input``), so the fee marts use the
+    very date recon used; the fee run never derives its own date from the clock."""
+    rows = trino.query(
+        f"SELECT max(as_of) FROM iceberg.{lake.namespace('core')}.recon_run_input",
+        lake.trino_url,
+    )
+    if not rows or rows[0][0] is None:
+        raise RuntimeError("core.recon_run_input is empty: run recon_dbt before fee_dbt")
+    return rows[0][0].isoformat()
+
+
+@dbt_assets(
+    manifest=_ensure_manifest(dbt_project),
+    project=dbt_project,
+    select="tag:fee",
+    name="fee_dbt",
+    dagster_dbt_translator=FEE_TRANSLATOR,
+    pool=RECON_DBT_POOL,
+)
+def fee_dbt(context: AssetExecutionContext, dbt: DbtCliResource, lake: LakeResource) -> Iterator:
+    variables = recon_dbt_vars(lake.schema_prefix, as_of=recon_as_of(lake))
+    context.log.info(f"fee dbt vars: {variables}")
+    yield from dbt.cli(["build", "--vars", json.dumps(variables)], context=context).stream()
+
+
+# One run: recon first, then the fee marts. Dagster starts the fee step only when the recon step
+# succeeded, and the marts have their own tag (not ``recon``), so a mart failure never stops
+# ``record_recon_run`` (the S6 watermark).
+recon_fee_dbt_job = define_asset_job(
+    "recon_fee_dbt_job",
+    selection=AssetSelection.assets(recon_dbt, fee_dbt).without_checks(),
     tags=RECON_DBT_RUN_TAGS,
 )
 
