@@ -551,6 +551,50 @@ def ibis_file_fresh(context: AssetCheckExecutionContext, lake: LakeResource) -> 
     )
 
 
+# Fraud reports come once per calendar day at 06:00 VN (docs/05 §7.4); one late day is normal
+# (a late delivery is one of the injected faults), two is worth a look.
+FRAUD_REPORT_MAX_AGE_HOURS = 48
+
+
+def newest_fraud_report_sql(prefix: str = "") -> str:
+    """``delivered_at`` of the newest loaded fraud report file."""
+    table = qualified("raw", "landing_file", prefix)
+    return (
+        f"SELECT max(delivered_at) FROM {table} WHERE kind = 'fraud_report' AND status = 'loaded'"
+    )
+
+
+@asset_check(
+    asset=AssetKey(["raw", "fraud_report_line"]),
+    description="newest loaded fraud report is at most 48 hours old (warning only)",
+)
+def fraud_report_fresh(context: AssetCheckExecutionContext, lake: LakeResource) -> AssetCheckResult:
+    if not {"landing_file", "fraud_report_line"} <= _existing(lake, "raw"):
+        return AssetCheckResult(
+            passed=True,
+            severity=AssetCheckSeverity.WARN,
+            metadata={"note": "landing raw tables do not exist yet"},
+        )
+    rows = trino.query(newest_fraud_report_sql(lake.schema_prefix), lake.trino_url)
+    newest = rows[0][0] if rows else None
+    if newest is None:
+        return AssetCheckResult(
+            passed=True,
+            severity=AssetCheckSeverity.WARN,
+            metadata={"note": "no loaded fraud report yet"},
+        )
+    age_hours = (datetime.now(UTC) - require_aware_utc(newest, "newest")).total_seconds() / 3600
+    return AssetCheckResult(
+        passed=age_hours <= FRAUD_REPORT_MAX_AGE_HOURS,
+        severity=AssetCheckSeverity.WARN,
+        metadata={
+            "age_hours": round(age_hours, 1),
+            "max_age_hours": FRAUD_REPORT_MAX_AGE_HOURS,
+            "newest_delivered_at": str(newest),
+        },
+    )
+
+
 ALL_CHECKS = [
     delete_has_payload,
     raw_to_events_lag,
@@ -561,5 +605,6 @@ ALL_CHECKS = [
     raw_schema_matches_type_map,
     landing_no_rejected_24h,
     ibis_file_fresh,
+    fraud_report_fresh,
     recon_incremental_matches_full_refresh,
 ]

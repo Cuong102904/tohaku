@@ -44,6 +44,7 @@ CDC_CHECK_NAMES = (
 LANDING_CHECK_SPECS: tuple[tuple[str, str], ...] = (
     ("landing_no_rejected_24h", "landing_file"),
     ("ibis_file_fresh", "ibis_stl_line"),
+    ("fraud_report_fresh", "fraud_report_line"),
 )
 RECON_CHECK_SPECS: tuple[tuple[str, str, str], ...] = (
     ("recon_incremental_matches_full_refresh", "core", "recon_internal"),

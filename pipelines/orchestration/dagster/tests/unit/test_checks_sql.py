@@ -75,9 +75,10 @@ def test_all_checks_registered():
         "raw_schema_matches_type_map",
         "landing_no_rejected_24h",
         "ibis_file_fresh",
+        "fraud_report_fresh",
         "recon_incremental_matches_full_refresh",
     }
-    assert len(ALL_CHECKS) == 10
+    assert len(ALL_CHECKS) == 11
 
 
 def test_unknown_table_is_rejected():

@@ -4,7 +4,7 @@ guard (no stack)."""
 from pathlib import Path
 
 import yaml
-from dagster import DagsterInstance
+from dagster import AssetKey, DagsterInstance
 
 from tohaku_lake.assets_dbt import (
     DBT_CONCURRENCY_TAG,
@@ -149,3 +149,44 @@ def test_manifest_older_than_a_model_is_stale(tmp_path):
     model, manifest = _project(tmp_path)
     os.utime(model, (3_000, 3_000))
     assert manifest_is_stale(tmp_path, manifest)
+
+
+# -- fraud_dbt (spec 2026-12-10 Lát A §5.5) -------------------------------------------------------
+
+
+def test_no_dbt_node_belongs_to_two_assets():
+    from tohaku_lake.assets_dbt import fraud_dbt, recon_dbt
+
+    keys = [set(asset.keys) for asset in (lake_dbt, recon_dbt, fraud_dbt)]
+    assert not (keys[0] & keys[1]) and not (keys[0] & keys[2]) and not (keys[1] & keys[2])
+    assert AssetKey(["core", "fraud_report"]) in keys[2]
+
+
+def test_fraud_dbt_runs_on_landing_not_on_cdc():
+    import dagster as dg
+
+    from tohaku_lake.assets_dbt import fraud_dbt
+
+    fraud = AssetKey(["core", "fraud_report"])
+    upstream = [
+        dg.AssetSpec(["core", "stg_payment_attempt"]),
+        dg.AssetSpec(["raw", "fraud_report_line"]),
+        dg.AssetSpec(["raw", "landing_file"]),
+    ]
+    with dg.instance_for_test() as instance:
+        cursor = None
+
+        def requested_after(update: AssetKey) -> bool:
+            nonlocal cursor
+            instance.report_runless_asset_event(dg.AssetMaterialization(update))
+            result = dg.evaluate_automation_conditions(
+                defs=[fraud_dbt.specs_by_key[fraud], *upstream], instance=instance, cursor=cursor
+            )
+            cursor = result.cursor
+            return result.get_num_requested(fraud) > 0
+
+        # First tick: everything is new; settle it, then probe one upstream at a time.
+        requested_after(AssetKey(["raw", "landing_file"]))
+        instance.report_runless_asset_event(dg.AssetMaterialization(fraud))
+        assert not requested_after(AssetKey(["core", "stg_payment_attempt"]))
+        assert requested_after(AssetKey(["raw", "fraud_report_line"]))
