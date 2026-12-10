@@ -286,6 +286,7 @@ costed AS (
       c.expected_fee_pct,
       c.interchange_pct,
       c.scheme_fee_pct,
+      COALESCE(c.fx_fee_pct, 0) AS fx_fee_pct,
       c.expected_fixed_fee_minor,
       c.chargeback_fee_minor,
       c.settlement_delay_days,
@@ -376,10 +377,11 @@ SELECT
   d.event_date_vn,
   d.event_date_contract,
   due_bd.bday_date AS due_date,
-  -- Unrounded expected fee in the transaction currency (spec §5.2). Kestrel USD (net in VND) adds
-  -- fx_fee_pct to the markup in Lát B, where the net currency is known.
+  -- Unrounded expected fee in the transaction currency (spec §5.2). fx_fee_pct joins the markup
+  -- (total only: the interchange and scheme parts are unchanged); the tariff carries it only on
+  -- rows whose net currency differs from the transaction currency (Kestrel USD), 0 elsewhere.
   CASE d.event_type
-    WHEN 'settled' THEN CAST(d.amount_minor AS decimal(38, 10)) * d.expected_fee_pct / DECIMAL '100'
+    WHEN 'settled' THEN CAST(d.amount_minor AS decimal(38, 10)) * (d.expected_fee_pct + d.fx_fee_pct) / DECIMAL '100'
       + CAST(d.expected_fixed_fee_minor AS decimal(38, 10))
     WHEN 'chargeback_fee' THEN CAST(d.chargeback_fee_minor AS decimal(38, 10))
     ELSE CAST(0 AS decimal(38, 10))
@@ -389,7 +391,7 @@ SELECT
   CASE WHEN d.event_type = 'settled' AND d.pricing_model = 'IC_PLUS_PLUS'
     THEN CAST(d.amount_minor AS decimal(38, 10)) * d.scheme_fee_pct / DECIMAL '100' END AS expected_scheme_exact,
   CASE d.event_type
-    WHEN 'settled' THEN {{ fee_minor('d.amount_minor', 'd.expected_fee_pct', 'd.expected_fixed_fee_minor') }}
+    WHEN 'settled' THEN {{ fee_minor('d.amount_minor', '(d.expected_fee_pct + d.fx_fee_pct)', 'd.expected_fixed_fee_minor') }}
     WHEN 'chargeback_fee' THEN d.chargeback_fee_minor
     ELSE CAST(0 AS bigint)
   END AS expected_fee_minor,

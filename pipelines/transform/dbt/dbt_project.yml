@@ -56,6 +56,8 @@ models:
       fx_rate:
         +materialized: table
         +on_table_exists: replace
+        # recon_internal compares the Kestrel file rate with it (spec Lát B §7.2).
+        +tags: ['recon']
       mcc:
         +materialized: table
         +on_table_exists: replace

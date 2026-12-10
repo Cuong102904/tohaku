@@ -244,3 +244,16 @@
     {%- endif -%}
   {%- endif -%}
 {% endmacro %}
+
+{#- Expected fee rounded half-up to minor units of the FILE's fee currency (spec 2026-12-10 Lát A
+    §5.2, the single rounding order): same currency -> half_up(exact); different currency (Kestrel
+    USD, fee in VND) -> half_up(exact x fx_rate / 100) with the line's own fx_rate (rate is per
+    whole USD, amounts in cents). The same rule is applied to each fee component. `exact` is a
+    non-negative decimal(38, 10); a missing rate on a cross-currency line gives NULL (no match). -#}
+{% macro fee_in_file_currency(exact, fx_rate, cross) -%}
+CASE
+  WHEN NOT ({{ cross }}) THEN CAST(floor({{ exact }} + DECIMAL '0.5') AS bigint)
+  WHEN {{ fx_rate }} IS NULL THEN CAST(NULL AS bigint)
+  ELSE CAST(floor({{ exact }} * CAST({{ fx_rate }} AS decimal(18, 8)) / DECIMAL '100' + DECIMAL '0.5') AS bigint)
+END
+{%- endmacro %}
