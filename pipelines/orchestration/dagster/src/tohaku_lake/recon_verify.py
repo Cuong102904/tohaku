@@ -38,27 +38,37 @@ RECON_VERIFY_RUN_TAGS = {
 RECON_VERIFY_CHECK_NAME = "recon_incremental_matches_full_refresh"
 RECON_VERIFY_ASSET_KEY = AssetKey(["core", "recon_internal"])
 
-# Business columns from models/core/recon_*.sql. recon_internal and recon_file_line exclude
-# as_of because incremental runs leave untouched rows with their prior as_of stamp while
+# Business columns from models/core/{money_event,recon_*}.sql. money_event excludes run_id (which
+# run computed the row); recon_internal and recon_file_line exclude as_of because incremental runs leave untouched rows with their prior as_of stamp while
 # --full-refresh stamps every row with the latest run's as_of.
 COMPARE_COLUMNS: dict[str, tuple[str, ...]] = {
-    "recon_capture_event": (
+    "money_event": (
         "connector",
-        "connector_transaction_id",
+        "event_type",
+        "external_ref",
+        "parent_ref",
+        "payment_id",
         "attempt_id",
         "merchant_id",
         "card_network",
+        "card_funding",
+        "amount_minor",
         "currency",
-        "gross_minor",
-        "event_ts_utc",
+        "event_at_utc",
+        "authorized_at_utc",
         "event_date_vn",
+        "event_date_contract",
         "due_date",
+        "expected_fee_exact",
         "expected_fee_minor",
+        "source_table",
         "source_lsn",
     ),
     "recon_internal": (
         "connector",
-        "connector_transaction_id",
+        "event_type",
+        "external_ref",
+        "parent_ref",
         "event_date_vn",
         "due_date",
         "gross_minor",
@@ -72,6 +82,8 @@ COMPARE_COLUMNS: dict[str, tuple[str, ...]] = {
         "file_name",
         "line_no",
         "settlement_date",
+        "connector",
+        "event_type",
         "external_ref",
         "status",
     ),
@@ -130,7 +142,7 @@ def diff_table_sql(main_core_ns: str, verify_core_ns: str, table: str) -> tuple[
 def diff_recon_tables(
     trino_url: str | None, main_core_ns: str, verify_core_ns: str
 ) -> list[TableDiff]:
-    """Compare ``recon_capture_event``, ``recon_internal``, and ``recon_file_line`` in both
+    """Compare ``money_event``, ``recon_internal``, and ``recon_file_line`` in both
     directions using Trino ``EXCEPT ALL``."""
     diffs: list[TableDiff] = []
     for table in COMPARE_COLUMNS:
@@ -221,7 +233,7 @@ def run_dbt_full_refresh(schema_prefix: str, as_of: str, verify_core_ns: str) ->
     asset=RECON_VERIFY_ASSET_KEY,
     name=RECON_VERIFY_CHECK_NAME,
     description=(
-        "incremental recon_capture_event, recon_internal, and recon_file_line match a "
+        "incremental money_event, recon_internal, and recon_file_line match a "
         "full-refresh rebuild in a temporary schema at the latest core.recon_run as_of"
     ),
     pool=RECON_VERIFY_POOL,

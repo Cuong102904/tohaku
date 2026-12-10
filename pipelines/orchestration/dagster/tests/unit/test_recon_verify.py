@@ -39,13 +39,13 @@ def test_diff_sql_uses_both_directions() -> None:
     )
 
     assert set(COMPARE_COLUMNS) == {
-        "recon_capture_event",
+        "money_event",
         "recon_internal",
         "recon_file_line",
     }
     assert "as_of" not in COMPARE_COLUMNS["recon_internal"]
     assert "as_of" not in COMPARE_COLUMNS["recon_file_line"]
-    assert "source_lsn" in COMPARE_COLUMNS["recon_capture_event"]
+    assert "source_lsn" in COMPARE_COLUMNS["money_event"]
 
     for table, cols in COMPARE_COLUMNS.items():
         main_minus_verify, verify_minus_main = diff_table_sql(
@@ -85,7 +85,7 @@ def test_diff_sql_uses_both_directions() -> None:
 
     assert len(diffs) == 3
     by_table = {d.table: d for d in diffs}
-    assert by_table["recon_capture_event"] == TableDiff("recon_capture_event", 0, 0)
+    assert by_table["money_event"] == TableDiff("money_event", 0, 0)
     assert by_table["recon_internal"] == TableDiff("recon_internal", 2, 1)
     assert by_table["recon_file_line"] == TableDiff("recon_file_line", 0, 0)
     assert all("EXCEPT" in s for s in executed_sql)
@@ -265,7 +265,7 @@ def test_verify_keeps_temp_schema_when_flag_set(monkeypatch: pytest.MonkeyPatch)
         recon_verify,
         "diff_recon_tables",
         lambda trino_url, main_ns, verify_ns: [
-            TableDiff("recon_capture_event", 0, 0),
+            TableDiff("money_event", 0, 0),
             TableDiff("recon_internal", 2, 0),
             TableDiff("recon_file_line", 0, 0),
         ],
@@ -284,7 +284,7 @@ def test_verify_keeps_temp_schema_when_flag_set(monkeypatch: pytest.MonkeyPatch)
     assert eval_result.passed is False
     assert eval_result.severity == AssetCheckSeverity.ERROR
     assert eval_result.metadata["diff_rows_by_table"].value == {
-        "recon_capture_event": 0,
+        "money_event": 0,
         "recon_internal": 2,
         "recon_file_line": 0,
     }
@@ -311,7 +311,7 @@ def test_metrics_emits_recon_verify_diff_and_check() -> None:
                     severity=AssetCheckSeverity.ERROR,
                     metadata={
                         "diff_rows_by_table": {
-                            "recon_capture_event": 0,
+                            "money_event": 0,
                             "recon_internal": 3,
                             "recon_file_line": 1,
                         }
@@ -331,6 +331,6 @@ def test_metrics_emits_recon_verify_diff_and_check() -> None:
         'tohaku_lake_check_failed{check="recon_incremental_matches_full_refresh",severity="ERROR",table="recon_internal"} 1'
         in rendered
     )
-    assert 'tohaku_lake_recon_verify_diff_rows_total{table="recon_capture_event"} 0' in rendered
+    assert 'tohaku_lake_recon_verify_diff_rows_total{table="money_event"} 0' in rendered
     assert 'tohaku_lake_recon_verify_diff_rows_total{table="recon_internal"} 3' in rendered
     assert 'tohaku_lake_recon_verify_diff_rows_total{table="recon_file_line"} 1' in rendered

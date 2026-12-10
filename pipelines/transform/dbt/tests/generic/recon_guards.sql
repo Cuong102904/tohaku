@@ -94,3 +94,59 @@ WHERE (
     AND (interchange_pct IS NOT NULL OR scheme_fee_pct IS NOT NULL OR markup_pct IS NOT NULL)
   )
 {% endtest %}
+
+
+{% test has_no_rows(model) %}
+-- Fails (or warns, by severity) when the model has any row.
+SELECT * FROM {{ model }}
+{% endtest %}
+
+{% test manual_multiple_charged_has_captures(model) %}
+-- depends_on: {{ ref('stg_captures') }}
+-- depends_on: {{ ref('stg_payment_attempt') }}
+-- A manual_multiple attempt that reached charged with no captures row: the capture-level rule
+-- of money_event (spec 2026-12-10 Lát A §3.1, §10) would miss its settled events.
+{%- set captures_rel = load_relation(ref('stg_captures')) if execute else none -%}
+{%- if captures_rel is none %}
+SELECT 1 WHERE false
+{%- else %}
+SELECT a.merchant_id, a.attempt_id
+FROM {{ ref('stg_payment_attempt') }} a
+WHERE a.status = 'charged'
+  AND a.capture_method = 'manual_multiple'
+  AND COALESCE(a.is_deleted, false) = false
+  AND NOT EXISTS (
+    SELECT 1
+    FROM {{ ref('stg_captures') }} c
+    WHERE c.merchant_id = a.merchant_id
+      AND c.authorized_attempt_id = a.attempt_id
+  )
+GROUP BY a.merchant_id, a.attempt_id
+{%- endif %}
+{% endtest %}
+
+{% test gross_median_within_ratio(model, ratio) %}
+-- Unit plausibility (spec 2026-12-10 Lát A §5.3, unit_x100): the median VND gross of a file's
+-- money lines must stay within `ratio` x the median of the same connector over the 30 days
+-- before the file's settlement date.
+WITH lines AS (
+  SELECT connector, file_name, settlement_date, abs(gross_minor) AS gross
+  FROM {{ model }}
+  WHERE currency = 'VND'
+    AND event_type NOT IN ('payout', 'reserve_adjustment', 'fee_other')
+    AND gross_minor <> 0
+),
+per_file AS (
+  SELECT connector, file_name, settlement_date, approx_percentile(gross, 0.5) AS median_gross
+  FROM lines
+  GROUP BY connector, file_name, settlement_date
+)
+SELECT f.connector, f.file_name, f.median_gross, approx_percentile(l.gross, 0.5) AS baseline
+FROM per_file f
+INNER JOIN lines l
+  ON l.connector = f.connector
+ AND l.settlement_date >= date_add('day', -30, f.settlement_date)
+ AND l.settlement_date < f.settlement_date
+GROUP BY f.connector, f.file_name, f.median_gross
+HAVING f.median_gross > {{ ratio }} * approx_percentile(l.gross, 0.5)
+{% endtest %}

@@ -23,6 +23,7 @@ from tohaku_lake import trino
 from tohaku_lake.landing.ibis import SB_FIELDS
 from tohaku_lake.landing.ingest import ingest_file
 from tohaku_lake.landing.store import ensure_tables, rest_catalog
+from tohaku_lake.recon_verify import COMPARE_COLUMNS
 from tohaku_lake.settings import Settings
 from tohaku_lake.sources import qualified
 
@@ -396,41 +397,7 @@ def _drop_namespace(lake: LakeFixture, namespace: str) -> None:
         r.raise_for_status()
 
 
-_COMPARE_COLUMNS: dict[str, tuple[str, ...]] = {
-    "recon_capture_event": (
-        "connector",
-        "connector_transaction_id",
-        "attempt_id",
-        "merchant_id",
-        "card_network",
-        "currency",
-        "gross_minor",
-        "event_ts_utc",
-        "event_date_vn",
-        "due_date",
-        "expected_fee_minor",
-        "source_lsn",
-    ),
-    "recon_internal": (
-        "connector",
-        "connector_transaction_id",
-        "event_date_vn",
-        "due_date",
-        "gross_minor",
-        "expected_fee_minor",
-        "file_gross_minor",
-        "file_fee_minor",
-        "status",
-        "diff_type",
-    ),
-    "recon_file_line": (
-        "file_name",
-        "line_no",
-        "settlement_date",
-        "external_ref",
-        "status",
-    ),
-}
+_COMPARE_COLUMNS = COMPARE_COLUMNS
 
 
 def _assert_recon_matches_full_refresh(
@@ -526,7 +493,7 @@ def test_matched(recon_env) -> None:
     _run_recon_build(lake, target_dir, as_of="2026-04-06", build=True)
 
     rows = trino.query(
-        f"SELECT connector, connector_transaction_id, event_date_vn, due_date, "
+        f"SELECT connector, external_ref, event_date_vn, due_date, "
         f"gross_minor, expected_fee_minor, file_gross_minor, file_fee_minor, status, diff_type, as_of "
         f"FROM {qualified('core', 'recon_internal', lake.prefix)}",
         SETTINGS.trino_url,
@@ -548,7 +515,8 @@ def test_matched(recon_env) -> None:
     ]
     file_rows = trino.query(
         f"SELECT file_name, line_no, settlement_date, external_ref, status, as_of "
-        f"FROM {qualified('core', 'recon_file_line', lake.prefix)}",
+        f"FROM {qualified('core', 'recon_file_line', lake.prefix)} "
+        "WHERE event_type <> 'payout'",
         SETTINGS.trino_url,
     )
     assert file_rows == [
@@ -736,7 +704,8 @@ def test_missing_internal(recon_env) -> None:
     )
     rows = trino.query(
         f"SELECT file_name, line_no, external_ref, status "
-        f"FROM {qualified('core', 'recon_file_line', lake.prefix)}",
+        f"FROM {qualified('core', 'recon_file_line', lake.prefix)} "
+        "WHERE event_type <> 'payout'",
         SETTINGS.trino_url,
     )
     assert rows == [("STL-20260406.01.002.CSV", 5, "tx_ghost", "missing_internal")]
@@ -796,9 +765,9 @@ def test_duplicate_in_file_and_across_files(recon_env) -> None:
     _run_recon_build(lake, target_dir, as_of="2026-04-07")
 
     internal = trino.query(
-        f"SELECT connector_transaction_id, status, file_gross_minor "
+        f"SELECT external_ref, status, file_gross_minor "
         f"FROM {qualified('core', 'recon_internal', lake.prefix)} "
-        f"ORDER BY connector_transaction_id",
+        f"ORDER BY external_ref",
         SETTINGS.trino_url,
     )
     assert internal == [
@@ -808,7 +777,7 @@ def test_duplicate_in_file_and_across_files(recon_env) -> None:
     file_lines = trino.query(
         f"SELECT file_name, line_no, external_ref, status "
         f"FROM {qualified('core', 'recon_file_line', lake.prefix)} "
-        f"ORDER BY file_name, line_no",
+        f"WHERE event_type <> 'payout' ORDER BY file_name, line_no",
         SETTINGS.trino_url,
     )
     assert file_lines == [
@@ -855,8 +824,8 @@ def test_attempt_updated_after_charged_counts_once(recon_env) -> None:
     _run_recon_build(lake, target_dir, as_of="2026-04-06", build=True)
 
     cap_rows = trino.query(
-        f"SELECT connector_transaction_id, event_date_vn, due_date, source_lsn "
-        f"FROM {qualified('core', 'recon_capture_event', lake.prefix)}",
+        f"SELECT external_ref, event_date_vn, due_date, source_lsn "
+        f"FROM {qualified('core', 'money_event', lake.prefix)}",
         SETTINGS.trino_url,
     )
     assert cap_rows == [("tx_once", date(2026, 4, 1), date(2026, 4, 6), 101)]
@@ -886,7 +855,7 @@ def test_capture_at_vn_early_morning_uses_vn_date(recon_env) -> None:
 
     rows = trino.query(
         f"SELECT event_date_vn, due_date, expected_fee_minor "
-        f"FROM {qualified('core', 'recon_capture_event', lake.prefix)}",
+        f"FROM {qualified('core', 'money_event', lake.prefix)}",
         SETTINGS.trino_url,
     )
     assert rows == [(date(2026, 1, 6), date(2026, 1, 9), 3100)]
@@ -916,9 +885,9 @@ def test_fee_change_day_uses_new_row(recon_env) -> None:
     _run_recon_build(lake, target_dir, as_of="2026-04-06", build=True)
 
     rows = trino.query(
-        f"SELECT connector_transaction_id, event_date_vn, expected_fee_minor "
-        f"FROM {qualified('core', 'recon_capture_event', lake.prefix)} "
-        f"ORDER BY connector_transaction_id",
+        f"SELECT external_ref, event_date_vn, expected_fee_minor "
+        f"FROM {qualified('core', 'money_event', lake.prefix)} "
+        f"ORDER BY external_ref",
         SETTINGS.trino_url,
     )
     assert rows == [
@@ -1010,7 +979,8 @@ def test_file_delivered_after_as_of_is_invisible(recon_env) -> None:
     )
     assert (
         trino.query(
-            f"SELECT count(*) FROM {qualified('core', 'recon_file_line', lake.prefix)}",
+            f"SELECT count(*) FROM {qualified('core', 'recon_file_line', lake.prefix)} "
+            "WHERE event_type <> 'payout'",
             SETTINGS.trino_url,
         )[0][0]
         == 0
@@ -1056,7 +1026,7 @@ def test_incremental_equals_full_refresh_late_file(recon_env) -> None:
     prev = _run_recon_build(lake, target_dir, as_of="2026-04-07")
     assert dict(
         trino.query(
-            f"SELECT connector_transaction_id, status FROM {qualified('core', 'recon_internal', lake.prefix)}",
+            f"SELECT external_ref, status FROM {qualified('core', 'recon_internal', lake.prefix)}",
             SETTINGS.trino_url,
         )
     ) == {"tx_on_time": "matched", "tx_late": "missing_in_file"}
@@ -1251,7 +1221,7 @@ def test_correction_recomputes_keys_only_in_old_batch(recon_env) -> None:
 
     statuses = dict(
         trino.query(
-            f"SELECT connector_transaction_id, status FROM {qualified('core', 'recon_internal', lake.prefix)}",
+            f"SELECT external_ref, status FROM {qualified('core', 'recon_internal', lake.prefix)}",
             SETTINGS.trino_url,
         )
     )
@@ -1340,7 +1310,7 @@ def test_incremental_equals_full_refresh_pending_turns_missing_when_as_of_advanc
     prev = _run_recon_build(lake, target_dir, as_of="2026-04-06")
     assert dict(
         trino.query(
-            f"SELECT connector_transaction_id, status FROM {qualified('core', 'recon_internal', lake.prefix)}",
+            f"SELECT external_ref, status FROM {qualified('core', 'recon_internal', lake.prefix)}",
             SETTINGS.trino_url,
         )
     ) == {"tx_due_apr6": "pending", "tx_due_apr7": "pending"}
@@ -1348,7 +1318,7 @@ def test_incremental_equals_full_refresh_pending_turns_missing_when_as_of_advanc
     _run_recon_build(lake, target_dir, as_of="2026-04-07", prev_state=prev, build=True)
     assert dict(
         trino.query(
-            f"SELECT connector_transaction_id, status FROM {qualified('core', 'recon_internal', lake.prefix)}",
+            f"SELECT external_ref, status FROM {qualified('core', 'recon_internal', lake.prefix)}",
             SETTINGS.trino_url,
         )
     ) == {"tx_due_apr6": "missing_in_file", "tx_due_apr7": "pending"}
@@ -1491,7 +1461,7 @@ def test_incremental_equals_full_refresh_connector_cost_change_recomputes_keys(r
     rows = dict(
         (r[0], (r[1], r[2], r[3]))
         for r in trino.query(
-            f"SELECT connector_transaction_id, expected_fee_minor, status, diff_type "
+            f"SELECT external_ref, expected_fee_minor, status, diff_type "
             f"FROM {qualified('core', 'recon_internal', lake.prefix)}",
             SETTINGS.trino_url,
         )
@@ -1532,7 +1502,7 @@ def test_second_run_without_new_input_merges_zero_rows(recon_env) -> None:
     prev = _run_recon_build(lake, target_dir, as_of="2026-04-06")
 
     core_ns = lake.namespaces[2]
-    tables = ("recon_capture_event", "recon_internal", "recon_file_line")
+    tables = ("money_event", "recon_internal", "recon_file_line")
     snaps_before = {
         tbl: trino.query(
             f'SELECT snapshot_id, summary FROM iceberg.{core_ns}."{tbl}$snapshots" '

@@ -28,8 +28,8 @@ WITH run_info AS (
 
 current_rows AS (
   SELECT
-    CAST('capture_event' AS varchar) AS subject,
-    ri.connector || '|' || ri.connector_transaction_id AS subject_key,
+    CAST('money_event' AS varchar) AS subject,
+    ri.connector || '|' || ri.event_type || '|' || ri.external_ref AS subject_key,
     ri.status,
     ri.diff_type,
     run_info.as_of,

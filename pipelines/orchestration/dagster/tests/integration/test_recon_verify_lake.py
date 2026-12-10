@@ -323,7 +323,7 @@ def test_recon_verify_job_passes_when_matching_and_fails_on_drift(
     assert ok_eval.check_name == "recon_incremental_matches_full_refresh"
     assert ok_eval.passed is True
     assert ok_eval.metadata["diff_rows_by_table"].value == {
-        "recon_capture_event": 0,
+        "money_event": 0,
         "recon_internal": 0,
         "recon_file_line": 0,
     }
@@ -333,7 +333,7 @@ def test_recon_verify_job_passes_when_matching_and_fails_on_drift(
     recon_internal_tbl = qualified("core", "recon_internal", lake_fixture.prefix)
     trino.execute(
         f"UPDATE {recon_internal_tbl} SET status = 'missing_in_file' "
-        "WHERE connector_transaction_id = 'tx_verify_1'",
+        "WHERE external_ref = 'tx_verify_1'",
         SETTINGS.trino_url,
     )
 
