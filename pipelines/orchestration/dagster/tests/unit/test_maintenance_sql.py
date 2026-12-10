@@ -121,3 +121,25 @@ def test_watermark_committed_at_sql():
         watermark_committed_at_sql("payment_intent", "test_x_")
         == 'SELECT max(raw_committed_at) FROM iceberg.test_x_events."payment_intent"'
     )
+
+
+def test_optimize_sql_core_recon_tables():
+    """Spec 2026-12-10 Lát A §9: current and previous month, on each table's partition column."""
+    day = date(2026, 1, 15)
+    assert optimize_sql("core", "money_event", day) == (
+        'ALTER TABLE iceberg.core."money_event" EXECUTE optimize '
+        "WHERE event_date_vn >= DATE '2025-12-01'"
+    )
+    assert optimize_sql("core", "recon_internal", date(2026, 5, 1)).endswith(
+        "WHERE due_date >= DATE '2026-04-01'"
+    )
+    assert optimize_sql("core", "recon_file_line", day).endswith(
+        "WHERE settlement_date >= DATE '2025-12-01'"
+    )
+    assert optimize_sql("core", "recon_status_history", day).endswith(
+        "WHERE computed_at >= TIMESTAMP '2025-12-01 00:00:00 UTC'"
+    )
+    with pytest.raises(ValueError):
+        optimize_sql("core", "settlement_line", day)
+    with pytest.raises(ValueError):
+        optimize_sql("mart", "money_event", day)

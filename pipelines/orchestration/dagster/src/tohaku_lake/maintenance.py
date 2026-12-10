@@ -33,6 +33,17 @@ SNAPSHOT_RETENTION = "7d"
 RAW_RETENTION_FLOOR_HOURS = 168
 RAW_RETENTION_CAP_HOURS = 720
 
+# Recon tables of core that merge every run, so each run leaves small files (spec 2026-12-10
+# Lát A §9): table -> its month() partition column. Only the current and previous month are
+# compacted; older months are not rewritten by recon any more.
+CORE_RECON_PARTITIONS: dict[str, str] = {
+    "money_event": "event_date_vn",
+    "recon_internal": "due_date",
+    "recon_file_line": "settlement_date",
+    "recon_status_history": "computed_at",
+}
+_TIMESTAMP_PARTITIONS = frozenset({"computed_at"})
+
 _DURATION = re.compile(r"\d+(\.\d+)?(ms|s|m|h|d)")
 
 
@@ -49,7 +60,8 @@ def _midnight(day: date) -> datetime:
 
 def optimize_sql(layer: str, table: str, before_day: date, prefix: str = "") -> str:
     """Compact the partitions strictly before ``before_day``: ``kafka_ts`` (day partition of the
-    sink, with zone) for ``raw``, ``source_ts`` (timestamp without zone, UTC) for ``events``."""
+    sink, with zone) for ``raw``, ``source_ts`` (timestamp without zone, UTC) for ``events``.
+    For the ``core`` recon tables: the month of ``before_day`` and the month before it."""
     target = qualified(layer, table, prefix)
     if layer == "raw":
         return (
@@ -63,7 +75,16 @@ def optimize_sql(layer: str, table: str, before_day: date, prefix: str = "") -> 
             f"ALTER TABLE {target} EXECUTE optimize "
             f"WHERE source_ts < TIMESTAMP '{before_day.isoformat()} 00:00:00'"
         )
-    raise ValueError(f"no optimize for layer {layer!r}")
+    if layer == "core" and table in CORE_RECON_PARTITIONS:
+        column = CORE_RECON_PARTITIONS[table]
+        prev = date(before_day.year - (before_day.month == 1), (before_day.month - 2) % 12 + 1, 1)
+        bound = (
+            _utc_literal(_midnight(prev))
+            if column in _TIMESTAMP_PARTITIONS
+            else f"DATE '{prev.isoformat()}'"
+        )
+        return f"ALTER TABLE {target} EXECUTE optimize WHERE {column} >= {bound}"
+    raise ValueError(f"no optimize for layer {layer!r} table {table!r}")
 
 
 def expire_sql(layer: str, table: str, retention: str, prefix: str = "") -> list[str]:
@@ -176,6 +197,7 @@ def maintenance_tables(context: OpExecutionContext, config: MaintenanceConfig, l
                     metadata={"expire_retention_hours": int(retention[:-1])},
                 )
     _maintain_landing_raw(context, lake, config.snapshot_retention, failures)
+    _maintain_core_recon(context, lake, day, config.snapshot_retention, failures)
     if failures:
         raise MaintenanceFailed("; ".join(failures))
 
@@ -195,6 +217,23 @@ def _maintain_landing_raw(
             )
         except Exception as error:  # noqa: BLE001
             failures.append(f"raw.{table}: expire: {error}")
+            context.log.error(failures[-1])
+
+
+def _maintain_core_recon(
+    context: OpExecutionContext, lake: LakeResource, day: date, retention: str, failures: list[str]
+) -> None:
+    existing = _existing_tables(lake, "core")
+    for table in CORE_RECON_PARTITIONS:
+        if table not in existing:
+            continue
+        sqls = [optimize_sql("core", table, day, lake.schema_prefix)]
+        sqls += expire_sql("core", table, retention, lake.schema_prefix)
+        try:
+            trino.execute_all(sqls, lake.trino_url, max_run_time=MAINTENANCE_MAX_RUN_TIME)
+            context.log.info(f"core.{table}: optimized and expired ({retention})")
+        except Exception as error:  # noqa: BLE001 - e.g. a commit conflict with a recon run
+            failures.append(f"core.{table}: {error}")
             context.log.error(failures[-1])
 
 
