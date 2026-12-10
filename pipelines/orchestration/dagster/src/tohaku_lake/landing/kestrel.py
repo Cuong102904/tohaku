@@ -98,24 +98,25 @@ def parse_kestrel(name: str, path: Path) -> StreamedFile:
 
     rows = bad = payouts = 0
     net_sum = Decimal(0)
-    unverifiable = last_is_payout = False
+    last_is_payout = False
     payout_net = Decimal(0)
     for line in iter_csv_lines(path, HEADER):
         rows += 1
-        bad += _is_bad(line.fields)
-        last_is_payout = len(line.fields) == len(HEADER) and line.fields[_TYPE] == PAYOUT
+        is_bad = _is_bad(line.fields)
+        bad += is_bad
+        last_is_payout = not is_bad and line.fields[_TYPE] == PAYOUT
+        if is_bad:
+            continue  # the payout total covers well-formed lines only
         net = _net(line.fields)
         if last_is_payout:
             payouts += 1
             # The payout total sits in Net Debit (a negative total may come as Net Credit).
-            payout_net = -net if net is not None else payout_net
-        elif net is not None:
+            payout_net = -net
+        else:
             net_sum += net
-        # A line whose net cannot be read makes the balance unverifiable; dbt re-checks it.
-        unverifiable |= net is None
     if not is_part:
         if payouts != 1 or not last_is_payout:
             raise RejectedFile("truncated", f"expected one trailing {PAYOUT} line, got {payouts}")
-        if not unverifiable and payout_net != net_sum:
+        if payout_net != net_sum:
             raise RejectedFile("truncated", f"{PAYOUT} {payout_net} != sum of net {net_sum}")
     return StreamedFile(path, HEADER, rows, bad)

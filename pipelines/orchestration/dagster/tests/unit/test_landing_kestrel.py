@@ -112,9 +112,9 @@ def test_bad_rows_kept_verbatim_and_counted(tmp_path: Path) -> None:
         both_fees,
         ["only", "three", "fields"],
         _line("Settled", credit="12x"),  # unreadable amount
-        _line(PAYOUT, debit="200"),
+        _line(PAYOUT, debit="100"),
     ]
-    # Bad lines make the balance unverifiable (dbt re-checks) instead of rejecting the whole file.
+    # The payout covers well-formed lines only (the simulator writer leaves bad lines out of it).
     parsed = parse_kestrel(NAME, _write(tmp_path, rows))
     lines = list(parsed.lines())
     assert parsed.bad_row_count == 3 and parsed.row_count == len(lines) == 5
