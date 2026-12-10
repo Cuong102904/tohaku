@@ -91,8 +91,9 @@ WHERE NOT b.batch_complete
 
 
 {% test ic_plus_plus_components_sum(model) %}
--- IC++ rows: total = interchange + scheme fee + markup; BLENDED rows carry no components
--- (spec 2026-12-10 Lát A §3.3).
+-- IC++ rows: total = interchange + scheme fee + markup; BLENDED rows carry no interchange or
+-- scheme fee (spec 2026-12-10 Lát A §3.3). A BLENDED row may carry markup_pct: Heron's markup
+-- schedule (Lát B).
 SELECT connector, card_scheme, currency, effective_from, pricing_model
 FROM {{ model }}
 WHERE (
@@ -104,7 +105,7 @@ WHERE (
   )
   OR (
     pricing_model = 'BLENDED'
-    AND (interchange_pct IS NOT NULL OR scheme_fee_pct IS NOT NULL OR markup_pct IS NOT NULL)
+    AND (interchange_pct IS NOT NULL OR scheme_fee_pct IS NOT NULL)
   )
 {% endtest %}
 

@@ -276,36 +276,55 @@ def _assert_settlement_expected(
 ) -> dict[Key, str]:
     """Per-key status of ``recon_internal`` against ``settlement_expected.csv.gz`` at ``as_of``."""
     as_of_date = date.fromisoformat(as_of)
+    rows_actual = trino.query(
+        f"SELECT event_type, external_ref, status, diff_type, due_date "
+        f"FROM {qualified('core', 'recon_internal', lake.prefix)} WHERE connector = '{connector}'",
+        SETTINGS.trino_url,
+    )
+    contract_due = {(r[0], r[1]): r[4] for r in rows_actual}
     actual = {
         (et, ref): (status, diff_type)
-        for et, ref, status, diff_type in trino.query(
-            f"SELECT event_type, external_ref, status, diff_type "
-            f"FROM {qualified('core', 'recon_internal', lake.prefix)} WHERE connector = '{connector}'",
-            SETTINGS.trino_url,
-        )
+        for et, ref, status, diff_type, _ in rows_actual
         if event_types is None or et in event_types
     }
 
-    expected_status: dict[Key, str] = {}
+    # D3 lines (scenarios.csv) carry their late delivery date as due_date; recon judges them
+    # against the contract due date (recon_internal.due_date; money_event tests check that date).
+    late: set[Key] = set()
+    scenarios = answers / "scenarios.csv"
+    if scenarios.exists():
+        with scenarios.open(encoding="utf-8") as handle:
+            late = {
+                (r["event_type"], r["external_ref"])
+                for r in csv.DictReader(handle)
+                if r["scenario"] == "D3"
+            }
     with gzip.open(answers / "settlement_expected.csv.gz", "rt", encoding="utf-8") as handle:
-        for row in csv.DictReader(handle):
-            key = (row["event_type"], row["external_ref"])
-            if event_types is not None and key[0] not in event_types:
-                continue
-            due_d = date.fromisoformat(row["due_date"])
-            fname = row["file_name"]
-            visible = bool(fname) and _vn_date_from_iso(row["delivered_at_utc"]) <= as_of_date
-            if visible:
-                exp = (
-                    "matched_with_diff"
-                    if breaks_by_key.get(key) in ("amount_diff", "fee_diff")
-                    else "matched"
-                )
-            elif as_of_date <= due_d:
-                exp = "pending"
-            else:
-                exp = "missing_in_file"
-            expected_status[key] = exp
+        rows = list(csv.DictReader(handle))
+
+    expected_status: dict[Key, str] = {}
+    for row in rows:
+        key = (row["event_type"], row["external_ref"])
+        if event_types is not None and key[0] not in event_types:
+            continue
+        due_d = (
+            contract_due[key]
+            if key in late and key in contract_due
+            else date.fromisoformat(row["due_date"])
+        )
+        fname = row["file_name"]
+        visible = bool(fname) and _vn_date_from_iso(row["delivered_at_utc"]) <= as_of_date
+        if visible:
+            exp = (
+                "matched_with_diff"
+                if breaks_by_key.get(key) in ("amount_diff", "fee_diff")
+                else "matched"
+            )
+        elif as_of_date <= due_d:
+            exp = "pending"
+        else:
+            exp = "missing_in_file"
+        expected_status[key] = exp
 
     assert set(actual) == set(expected_status), (
         f"as_of={as_of} key mismatch: only_actual={sorted(set(actual) - set(expected_status))[:5]}, "
