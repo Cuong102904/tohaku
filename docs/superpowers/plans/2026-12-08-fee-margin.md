@@ -10,6 +10,28 @@
 
 **Spec:** [2026-12-08-fee-margin-design.md](../specs/2026-12-08-fee-margin-design.md)
 
+## Định nghĩa hoàn thành (Definition of Done)
+
+Task S9 "phí và biên" xong khi cả 4 KPI của `docs/02` §7 có mart chạy được, test pass trên stack thật và khớp đáp án của simulator. Chia hai lát; mỗi lát có tiêu chí riêng.
+
+**S9a (PR #17), xong khi:**
+
+| # | Tiêu chí | Bằng chứng | Trạng thái |
+|---|---|---|---|
+| A1 | KPI-FEE-02: `marts.fee_cost` đủ 5 `cost_status`, thay ước tính bằng phí thật khi file về | `test_dbt_fee.py` 8 passed | Đạt |
+| A2 | KPI-FEE-04: `marts.fee_variance` chỉ giữ chênh lệch trên ngưỡng | `test_dbt_fee.py` | Đạt |
+| A3 | Idempotent: cùng đầu vào và `as_of` cho cùng kết quả; dòng không còn đủ điều kiện biến mất | `test_dbt_fee.py` | Đạt |
+| A4 | Không phá S6 | recon test 22 + 19 passed | Đạt |
+| A5 | Dagster: `recon_fee_dbt_job`, lỗi mart không chặn watermark S6 | unit Dagster 384 passed | Đạt |
+| A6 | **Khớp đáp án độc lập của simulator** (`fee_expected.csv`) trên dữ liệu `tohaku-sim settle` | Task 6.3 | **Chưa** (cần Postgres OLTP và migration Hyperswitch) |
+| A7 | `dbt test --select marts` với `ci_guards` và `assert_source3_dq` | Task 6.5, 0.2 | **Chưa** |
+| A8 | Đo tải thật, chốt full-recompute hay incremental | Task 0.3 | **Chưa** (cần số attempt/ngày từ chủ repo) |
+| A9 | Chủ repo xác nhận tách lát và sửa `docs/05` | Task 0.1 | **Chưa** |
+
+S9a chỉ được đổi `IN PROGRESS` thành `DONE` trong `docs/STATUS.md` khi A6 đến A9 đạt.
+
+**S9b, xong khi:** KPI-FEE-01 (`fee_revenue`) và KPI-FEE-03 (`fee_margin_daily`, biên và biên % trên GMV) có mart, test D4/D5 khớp `fee_expected.csv`, và vùng thẻ đến từ SMT (decision 012). Chưa bắt đầu; phụ thuộc S2 (đang BLOCKED). Cho tới lúc đó, KPI-FEE-01 và FEE-03 chưa có.
+
 ## Global Constraints
 
 - Không import giữa `simulator/` và `pipelines/`; giao tiếp qua file.
