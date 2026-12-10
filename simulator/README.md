@@ -112,6 +112,21 @@ Theo `docs/03` §3.2 (`OQ-03-04`), danh sách T-code thật của PayPal chưa k
 | `landing/reference/business_calendar/business_calendar_<yyyymmdd>.csv` | Lịch ngày làm việc VN phủ `2025-10-01` → `2026-12-31` (`date, is_business_day, holiday_name, data_origin`). |
 | `answers/recon_breaks.csv`, `answers/file_events.csv`, `answers/settlement_expected.csv.gz` | Đáp án đối soát và sự kiện file cho bộ test kiểm tra; nền tảng dữ liệu không đọc thư mục này. |
 
+### Vector làm tròn phí Kestrel (Lát A §5.2, Lát B §5.1)
+
+Thứ tự: tổng, interchange, scheme mỗi thành phần tính chính xác ở tiền tệ giao dịch, nhân `Exchange Rate` của dòng (USD, tính từ cent), làm tròn half-up; `markup = tổng − interchange − scheme` (phí cố định và phần lẻ dồn vào đây). Test `test_kestrel_sdr.py` và macro dbt dùng cùng bảng.
+
+| Dòng | Gross | `Exchange Rate` | Tổng | Interchange | Scheme | Markup |
+|---|---|---|---|---|---|---|
+| Visa credit, DOMESTIC, VND | 1.000.000 | không | 20.200 | 15.500 | 1.200 | 3.500 |
+| như trên, `fee_downgrade` (interchange × 1,5) | 1.000.000 | không | 27.950 | 23.250 | 1.200 | 3.500 |
+| Visa debit, DOMESTIC, VND | 33.333 | không | 1.090 | 450 | 40 | 600 |
+| Visa credit, INTERNATIONAL, USD (`fx_fee_pct` 0,50 vào markup) | 10.000 cent | 25000,0000 | 85.500 VND | 38.750 | 24.250 | 22.500 |
+
+### Hợp đồng file Kestrel (`landing/kestrel/`)
+
+`settlement_detail_report_<YYYY-MM-DD>.csv` (ngày quyết toán; ngày chia phần thêm `_part<N>` trước `.csv`), CSV phẩy, header 29 cột của `docs/03` §3.2, không có dòng tổng. Số tiền là số nguyên minor unit; cột net luôn VND; `Creation Date` dạng `YYYY-MM-DDTHH:MM:SSZ` (UTC). Mỗi ngày quyết toán là một `Batch Number` (đếm tăng theo ngày có file, dùng chung cho các phần); `MerchantPayout` ở cuối phần cuối, `Gross Debit` = `Net Debit` = Σ net các dòng khác.
+
 ## Test
 
 ```bash
