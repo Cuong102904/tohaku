@@ -343,3 +343,21 @@ def test_fx_streak_samples_respects_business_calendar() -> None:
     assert _values(samples, "tohaku_lake_fx_last_run_source") == {
         (("source", "carry_forward"),): 1.0
     }
+
+
+def test_metrics_emits_bank_batch_missing(instance):
+    _run_job(
+        instance,
+        "lake_checks_job",
+        events=[
+            AssetCheckEvaluation(
+                asset_key=AssetKey(["core", "recon_bank_batch"]),
+                check_name="bank_batch_missing",
+                passed=False,
+                severity=AssetCheckSeverity.WARN,
+                metadata={"missing_in_bank": 2},
+            )
+        ],
+    )
+    samples = collect(instance, NOW)
+    assert _values(samples, "tohaku_bank_batch_missing") == {(): 2.0}

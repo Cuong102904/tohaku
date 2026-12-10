@@ -48,6 +48,7 @@ LANDING_CHECK_SPECS: tuple[tuple[str, str], ...] = (
 )
 RECON_CHECK_SPECS: tuple[tuple[str, str, str], ...] = (
     ("recon_incremental_matches_full_refresh", "core", "recon_internal"),
+    ("bank_batch_missing", "core", "recon_bank_batch"),
 )
 CHECK_NAMES = (
     CDC_CHECK_NAMES
@@ -337,6 +338,28 @@ def _recon_verify_samples(instance) -> list[Sample]:
     ]
 
 
+def _bank_batch_samples(instance) -> list[Sample]:
+    """tohaku_bank_batch_missing: batches in missing_in_bank, from the latest bank_batch_missing check
+    (left out when the check never ran or the table does not exist yet)."""
+    from dagster import AssetCheckKey
+
+    records = instance.event_log_storage.get_asset_check_execution_history(
+        AssetCheckKey(AssetKey(["core", "recon_bank_batch"]), "bank_batch_missing"),
+        limit=1,
+        status={
+            AssetCheckExecutionRecordStatus.SUCCEEDED,
+            AssetCheckExecutionRecordStatus.FAILED,
+        },
+    )
+    if not records or not records[0].event:
+        return []
+    evaluation = records[0].event.dagster_event.event_specific_data
+    entry = (getattr(evaluation, "metadata", None) or {}).get("missing_in_bank")
+    if entry is None:
+        return []
+    return [Sample("tohaku_bank_batch_missing", {}, float(entry.value))]
+
+
 def collect(instance, now: datetime, backup_dir: Path | None = None) -> list[Sample]:
     try:
         last_success = _dbt_last_success(instance)
@@ -348,6 +371,7 @@ def collect(instance, now: datetime, backup_dir: Path | None = None) -> list[Sam
             + _retention_samples(instance)
             + _landing_samples(instance, now)
             + _recon_verify_samples(instance)
+            + _bank_batch_samples(instance)
             + _fx_samples(instance)
         )
     except Exception:  # noqa: BLE001 - an unreadable instance is itself the metric

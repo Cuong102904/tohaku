@@ -80,9 +80,10 @@ def test_all_checks_registered():
         "landing_fresh_bank_statement",
         "landing_fresh_fraud_reports",
         "landing_fresh_reference",
+        "bank_batch_missing",
         "recon_incremental_matches_full_refresh",
     }
-    assert len(ALL_CHECKS) == 15
+    assert len(ALL_CHECKS) == 16
 
 
 def test_unknown_table_is_rejected():

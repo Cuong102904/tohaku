@@ -578,6 +578,30 @@ def _landing_fresh_check(contract: SourceContract):
     return landing_fresh
 
 
+def bank_batch_missing_sql(prefix: str = "") -> str:
+    """Batches past their due date with no statement line (core.recon_bank_batch)."""
+    table = qualified("core", "recon_bank_batch", prefix)
+    return f"SELECT count(*) FROM {table} WHERE status = 'missing_in_bank'"
+
+
+@asset_check(
+    asset=AssetKey(["core", "recon_bank_batch"]),
+    name="bank_batch_missing",
+    description="no payout batch is missing_in_bank (feeds tohaku_bank_batch_missing)",
+)
+def bank_batch_missing(context: AssetCheckExecutionContext, lake: LakeResource) -> AssetCheckResult:
+    if "recon_bank_batch" not in _existing(lake, "core"):
+        return AssetCheckResult(
+            passed=True, metadata={"note": "core.recon_bank_batch does not exist yet"}
+        )
+    missing = int(trino.query(bank_batch_missing_sql(lake.schema_prefix), lake.trino_url)[0][0])
+    return AssetCheckResult(
+        passed=missing == 0,
+        severity=AssetCheckSeverity.WARN,
+        metadata={"missing_in_bank": missing},
+    )
+
+
 LANDING_FRESH_CHECKS = [_landing_fresh_check(c) for c in CONTRACTS]
 
 
@@ -591,5 +615,6 @@ ALL_CHECKS = [
     raw_schema_matches_type_map,
     landing_no_rejected_24h,
     *LANDING_FRESH_CHECKS,
+    bank_batch_missing,
     recon_incremental_matches_full_refresh,
 ]

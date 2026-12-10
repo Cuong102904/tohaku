@@ -367,6 +367,56 @@ models:
       - name: as_of
         data_tests: [not_null]
 
+  - name: bank_statement_line
+    description: "Dòng sao kê ngân hàng hiện hành (file mới nhất theo tên, khử trùng theo file_hash và line_no), số tiền đổi về minor, description tách thành batch_refs/batch_ids theo counterparty; dòng không đọc được ghép theo số tiền (matched_by_amount nếu duy nhất, ngược lại unidentified)."
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "file_name || '|' || cast(line_no as varchar)"
+          config:
+            enabled: "{{ var('ci_guards', false) | as_bool }}"
+    columns:
+      - name: file_name
+        data_tests: [not_null]
+      - name: line_no
+        data_tests: [not_null]
+      - name: amount_minor
+        data_tests: [not_null]
+      - name: counterparty
+        data_tests: [not_null]
+      - name: ref_status
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["identified", "matched_by_amount", "unidentified"]
+
+  - name: recon_bank_batch
+    description: "Đối soát từng batch có payout dương với sao kê ngân hàng (spec Lát B §7.4); dựng lại mỗi run, diff_minor = số tiền sao kê trừ payout kỳ vọng."
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "connector || '|' || batch_id || '|' || currency"
+          config:
+            enabled: "{{ var('ci_guards', false) | as_bool }}"
+    columns:
+      - name: connector
+        data_tests: [not_null]
+      - name: batch_id
+        data_tests: [not_null]
+      - name: currency
+        data_tests: [not_null]
+      - name: payout_minor
+        data_tests: [not_null]
+      - name: status
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["matched", "amount_diff", "merged", "matched_by_amount", "pending", "missing_in_bank"]
+      - name: as_of
+        data_tests: [not_null]
+
   - name: recon_status_history
     description: "Lịch sử thay đổi trạng thái đối soát (chỉ ghi thêm, không DELETE): mỗi dòng ghi nhận một lần status hoặc diff_type của một khoá thay đổi tại một as_of."
     data_tests:
@@ -381,7 +431,7 @@ models:
           - not_null
           - accepted_values:
               arguments:
-                values: ["money_event", "file_line"]
+                values: ["money_event", "file_line", "bank_batch"]
       - name: subject_key
         data_tests: [not_null]
       - name: status
@@ -389,7 +439,7 @@ models:
           - not_null
           - accepted_values:
               arguments:
-                values: ["matched", "matched_with_diff", "pending", "missing_in_file", "missing_internal", "duplicate", "not_applicable"]
+                values: ["matched", "matched_with_diff", "pending", "missing_in_file", "missing_internal", "duplicate", "not_applicable", "amount_diff", "merged", "missing_in_bank", "matched_by_amount"]
       - name: diff_type
         data_tests:
           - accepted_values:
