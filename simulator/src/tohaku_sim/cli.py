@@ -9,6 +9,7 @@ import shutil
 import sys
 import time
 from datetime import date, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import psycopg
@@ -23,6 +24,13 @@ from tohaku_sim.ledger.money_events import LEDGER_DIR, LedgerWriter, read_days
 from tohaku_sim.rng import Domain, rng_for
 from tohaku_sim.settle.faults import apply_d3, build_files
 from tohaku_sim.settle.fraud import build_fraud_files, collect_payments, label_all
+from tohaku_sim.settle.heron import (
+    build_heron_files,
+    onboarded_by_merchant,
+    plan_heron,
+    write_heron_answers,
+)
+from tohaku_sim.settle.kestrel import build_kestrel_files, plan_kestrel, write_kestrel_answers
 from tohaku_sim.settle.plan import (
     assert_no_test_merchant_ibis,
     first_event_date,
@@ -45,8 +53,17 @@ from tohaku_sim.writers.answers import (
     write_run_identity,
     write_settle_answers,
 )
+from tohaku_sim.writers.bank_statement import (
+    BANK_DIR,
+    batches_from_specs,
+    plan_bank_statement,
+    write_bank_answers,
+    write_bank_statement,
+)
 from tohaku_sim.writers.fraud_report import FRAUD_DIR, write_fraud_files
+from tohaku_sim.writers.heron_itemized import render_heron
 from tohaku_sim.writers.ibis_stl import render_stl, stl_file_name
+from tohaku_sim.writers.kestrel_sdr import render_sdr
 from tohaku_sim.writers.landing import export_reference, export_source3_reference, write_atomic
 from tohaku_sim.writers.postgres import (
     PostgresSink,
@@ -97,8 +114,14 @@ def _parser() -> argparse.ArgumentParser:
     settle.add_argument("--answers-dir", type=Path, default=Path(".data/answers"))
     settle.add_argument("--landing-dir", type=Path, default=Path(".data/landing"))
     settle.add_argument("--seed", type=int, default=42)
+    settle.add_argument("--connectors", default=",".join(("ibis", "kestrel", "heron")),
+                        help="comma-separated connectors to (re)write; the bank statement is always rebuilt from all")
+    settle.add_argument("--cache-dir", type=Path, default=Path(".data/vendor"),
+                        help="cache of the Vietcombank USD rates used for Kestrel fees")
     settle.add_argument("--truncate", action="store_true",
-                        help="delete landing/ibis, landing/fraud_reports and answers/settle/ibis first (landing/reference is kept)")
+                        help="first delete landing/<connector> and answers/settle/<connector> of the chosen connectors, "
+                             "landing/bank_statement and answers/settle/bank (and landing/fraud_reports with ibis); "
+                             "landing/reference, answers/fraud and answers/money_events are kept")
     settle.add_argument("--all-deliveries", action="store_true",
                         help="keep every delivery under ibis/dNNNN_<kind>/ so colliding filenames are not overwritten")
 
@@ -299,53 +322,110 @@ def _trace(args: argparse.Namespace) -> int:
     return 1 if "MISMATCH" in report else 0
 
 
+CONNECTORS = ("ibis", "kestrel", "heron")
+_VCB_LOOKBACK_DAYS = 10  # rates exist only on business days; a holiday borrows an earlier rate
+
+
+def _fetch_vcb_rates(events, cache_dir: Path) -> dict[date, Decimal]:
+    """VCB USD transfer rate per event date; no network call when there is no USD event."""
+    days = [ev.event_date_vn for ev in events if ev.currency == "USD"]
+    if not days:
+        return {}
+    rows = backfill_vcb_rates(min(days) - timedelta(days=_VCB_LOOKBACK_DAYS), max(days) + timedelta(days=1),
+                              cache_dir / "fx_rate")
+    return {r.rate_date: r.rate for r in rows}
+
+
+def _plan_connector(connector: str, args: argparse.Namespace, onboarded: dict[str, date]) -> tuple:
+    """``(planned, specs, breaks, file_events, extra)``; extra is the D3 index list (Ibis) or KestrelFiles."""
+    events = read_ledger_events(args.answers_dir, connector)
+    if connector == "ibis":
+        rng = rng_for(args.seed, Domain.SETTLE)
+        planned, d3_late = apply_d3(plan_settlement(events), rng)
+        return (planned, *build_files(planned, rng, protected=d3_late), d3_late)
+    if connector == "kestrel":
+        planned = plan_kestrel(events, _fetch_vcb_rates(events, args.cache_dir), onboarded)
+        files = build_kestrel_files(planned, onboarded, rng_for(args.seed, Domain.SETTLE, 2))
+        return planned, files.specs, files.breaks, files.file_events, files
+    planned = plan_heron(events, onboarded)
+    return (planned, *build_heron_files(planned, rng_for(args.seed, Domain.SETTLE, 3)), None)
+
+
+def _deliver(out_dir: Path, specs, name_of, render, all_deliveries: bool) -> None:
+    for seq, spec in enumerate(specs, start=1):
+        fname = name_of(spec)
+        target = out_dir / f"d{seq:04d}_{spec.kind}" / fname if all_deliveries else out_dir / fname
+        write_atomic(target, render(spec), spec.delivered_at)
+
+
 def _settle(args: argparse.Namespace) -> int:
     """Settlement files and answers from the money ledger only; never opens the OLTP (decisions/012)."""
     cfg = load_config(args.config)
-    assert_no_test_merchant_ibis(cfg)
-    ibis_dir = args.landing_dir / "ibis"
+    connectors = [c.strip() for c in args.connectors.split(",") if c.strip()]
+    unknown = sorted(set(connectors) - set(CONNECTORS))
+    if unknown or not connectors:
+        print(f"--connectors must be a non-empty subset of {','.join(CONNECTORS)}; got {args.connectors!r}",
+              file=sys.stderr)
+        return 2
+    connectors = [c for c in CONNECTORS if c in connectors]
+    if "ibis" in connectors:
+        assert_no_test_merchant_ibis(cfg)
     fraud_dir = args.landing_dir / FRAUD_DIR
-    for out_dir in (ibis_dir, fraud_dir):
+    bank_dir = args.landing_dir / BANK_DIR
+    owned = [args.landing_dir / c for c in connectors] + ([fraud_dir] if "ibis" in connectors else []) + [bank_dir]
+    for out_dir in owned:
         if not args.truncate and out_dir.exists() and any(p.is_file() for p in out_dir.rglob("*")):
             print(f"{out_dir} is not empty; rerun with --truncate to regenerate", file=sys.stderr)
             return 2
 
-    events = read_ledger_events(args.answers_dir, "ibis")
-    rng = rng_for(args.seed, Domain.SETTLE)
-    planned, d3_late = apply_d3(plan_settlement(events), rng)
-    specs, breaks, file_events = build_files(planned, rng, protected=d3_late)
+    # Every connector is planned (the bank statement needs all three); only the chosen ones are written.
+    results = {c: _plan_connector(c, args, onboarded_by_merchant(cfg)) for c in CONNECTORS}
 
     if args.truncate:
-        shutil.rmtree(ibis_dir, ignore_errors=True)
-        shutil.rmtree(settle_answers_dir(args.answers_dir, "ibis"), ignore_errors=True)
-        shutil.rmtree(fraud_dir, ignore_errors=True)
+        for c in connectors:
+            shutil.rmtree(args.landing_dir / c, ignore_errors=True)
+            shutil.rmtree(settle_answers_dir(args.answers_dir, c), ignore_errors=True)
+        shutil.rmtree(bank_dir, ignore_errors=True)
+        shutil.rmtree(settle_answers_dir(args.answers_dir, "bank"), ignore_errors=True)
+        if "ibis" in connectors:
+            shutil.rmtree(fraud_dir, ignore_errors=True)
 
-    ref_as_of = first_event_date(planned) or cfg.window_start
+    ref_as_of = first_event_date(results["ibis"][0]) or cfg.window_start
     ref_paths = export_reference(args.landing_dir, ref_as_of)
 
-    ibis_dir.mkdir(parents=True, exist_ok=True)
-    for seq, spec in enumerate(specs, start=1):
-        data = render_stl(
-            spec.settlement_date,
-            spec.part,
-            spec.lines,
-            truncate_after=spec.truncate_after,
-        )
-        fname = stl_file_name(spec.settlement_date, spec.part)
-        target = ibis_dir / f"d{seq:04d}_{spec.kind}" / fname if args.all_deliveries else ibis_dir / fname
-        write_atomic(target, data, spec.delivered_at)
+    summary = []
+    for c in connectors:
+        planned, specs, breaks, file_events, extra = results[c]
+        out = args.landing_dir / c
+        out.mkdir(parents=True, exist_ok=True)
+        if c == "ibis":
+            _deliver(out, specs, lambda s: stl_file_name(s.settlement_date, s.part),
+                     lambda s: render_stl(s.settlement_date, s.part, s.lines, truncate_after=s.truncate_after),
+                     args.all_deliveries)
+            write_settle_answers(args.answers_dir, breaks, file_events, specs, planned, d3_late=sorted(extra))
+        elif c == "kestrel":
+            _deliver(out, specs, lambda s, files=extra: files.file_name(s.settlement_date, s.part),
+                     lambda s: render_sdr(s.lines, truncate_after=s.truncate_after), args.all_deliveries)
+            write_kestrel_answers(args.answers_dir, planned, extra)
+        else:
+            _deliver(out, specs, lambda s: s.file_name, lambda s: render_heron(s.lines).encode("utf-8"),
+                     args.all_deliveries)
+            write_heron_answers(args.answers_dir, planned, specs, breaks, file_events)
+        summary.append(f"{c}: {len(planned)} money events, {len(specs)} deliveries, {len(breaks)} breaks")
 
-    write_settle_answers(args.answers_dir, breaks, file_events, specs, planned, d3_late=sorted(d3_late))
+    batches = [b for c in CONNECTORS for b in batches_from_specs(c, results[c][1])]
+    bank = plan_bank_statement(batches, rng_for(args.seed, Domain.SETTLE, 4))
+    write_bank_statement(args.landing_dir, bank.lines)
+    write_bank_answers(args.answers_dir, bank)
+    summary.append(f"bank: {len(bank.lines)} statement lines, {len(bank.breaks)} breaks")
 
-    labels = label_all(collect_payments(read_days(args.answers_dir)), cfg.fraud, args.seed)
-    fraud_files = build_fraud_files(labels, args.seed)
-    write_fraud_files(args.landing_dir, fraud_files, all_deliveries=args.all_deliveries)
-    write_fraud_answers(args.answers_dir, labels, fraud_files)
-    print(
-        f"settle ibis: {len(planned)} money events, {len(specs)} deliveries, "
-        f"{len(breaks)} breaks, {len(d3_late)} D3 late lines, {len(ref_paths)} reference files; "
-        f"fraud: {sum(lab.has_report for lab in labels)} reports in {len(fraud_files)} deliveries"
-    )
+    if "ibis" in connectors:
+        labels = label_all(collect_payments(read_days(args.answers_dir)), cfg.fraud, args.seed)
+        fraud_files = build_fraud_files(labels, args.seed)
+        write_fraud_files(args.landing_dir, fraud_files, all_deliveries=args.all_deliveries)
+        write_fraud_answers(args.answers_dir, labels, fraud_files)
+        summary.append(f"fraud: {sum(lab.has_report for lab in labels)} reports in {len(fraud_files)} deliveries")
+    print("settle " + "; ".join(summary) + f"; {len(ref_paths)} reference files")
     return 0
 
 

@@ -264,7 +264,7 @@ def test_settle_twice_same_bytes(pg_dsn, tmp_path):
     assert _backfill(pg_dsn, answers, "--from", "2026-03-16", "--to", "2026-03-30", "--truncate") == 0
     run_info_before = (answers / "run_info.csv").read_bytes()
 
-    assert main(["settle", "--dsn", pg_dsn, "--landing-dir", str(landing), "--answers-dir", str(answers)]) == 0
+    assert main(["settle", "--landing-dir", str(landing), "--answers-dir", str(answers)]) == 0
     first_landing = _tree_digests(landing)
     first_mtimes = {
         str(p.relative_to(landing)): p.stat().st_mtime
@@ -272,7 +272,7 @@ def test_settle_twice_same_bytes(pg_dsn, tmp_path):
         if p.is_file()
     }
     first_settle_answers = {
-        name: (answers / name).read_bytes()
+        name: (answers / "settle" / "ibis" / name).read_bytes()
         for name in ("recon_breaks.csv", "file_events.csv", "settlement_expected.csv.gz")
     }
     assert first_landing
@@ -280,7 +280,7 @@ def test_settle_twice_same_bytes(pg_dsn, tmp_path):
     assert any(k.startswith("reference/connector_cost/") for k in first_landing)
     assert any(k.startswith("reference/business_calendar/") for k in first_landing)
 
-    assert main(["settle", "--dsn", pg_dsn, "--landing-dir", str(landing), "--answers-dir", str(answers),
+    assert main(["settle", "--landing-dir", str(landing), "--answers-dir", str(answers),
                  "--truncate"]) == 0
     assert _tree_digests(landing) == first_landing
     assert {
@@ -290,18 +290,18 @@ def test_settle_twice_same_bytes(pg_dsn, tmp_path):
     } == first_mtimes
     assert (answers / "run_info.csv").read_bytes() == run_info_before
     for name, before_bytes in first_settle_answers.items():
-        assert (answers / name).read_bytes() == before_bytes
+        assert (answers / "settle" / "ibis" / name).read_bytes() == before_bytes
 
 
 def test_settle_refuses_without_truncate(pg_dsn, tmp_path, capsys):
     answers = tmp_path / "answers"
     landing = tmp_path / "landing"
     assert _backfill(pg_dsn, answers, "--from", "2025-10-13", "--to", "2025-10-15", "--truncate") == 0
-    assert main(["settle", "--dsn", pg_dsn, "--landing-dir", str(landing), "--answers-dir", str(answers)]) == 0
+    assert main(["settle", "--landing-dir", str(landing), "--answers-dir", str(answers)]) == 0
     capsys.readouterr()
     before = _tree_digests(landing)
 
-    assert main(["settle", "--dsn", pg_dsn, "--landing-dir", str(landing), "--answers-dir", str(answers)]) == 2
+    assert main(["settle", "--landing-dir", str(landing), "--answers-dir", str(answers)]) == 2
     assert "--truncate" in capsys.readouterr().err
     assert _tree_digests(landing) == before
 
@@ -310,18 +310,18 @@ def test_settled_footers_match_bodies(pg_dsn, tmp_path):
     import csv
 
     from tohaku_sim.rng import Domain, rng_for
-    from tohaku_sim.settle.faults import build_files
-    from tohaku_sim.settle.plan import plan_settlement, read_ibis_captures
+    from tohaku_sim.settle.faults import apply_d3, build_files
+    from tohaku_sim.settle.plan import plan_settlement, read_ledger_events
     from tohaku_sim.writers.ibis_stl import render_stl, stl_file_name
 
     answers = tmp_path / "answers"
     landing = tmp_path / "landing"
     assert _backfill(pg_dsn, answers, "--from", "2026-03-16", "--to", "2026-03-30", "--truncate") == 0
-    assert main(["settle", "--dsn", pg_dsn, "--landing-dir", str(landing), "--answers-dir", str(answers)]) == 0
+    assert main(["settle", "--landing-dir", str(landing), "--answers-dir", str(answers)]) == 0
 
-    with psycopg.connect(pg_dsn) as conn:
-        planned = plan_settlement(read_ibis_captures(conn))
-    specs, _, _ = build_files(planned, rng_for(SEED, Domain.SETTLE))
+    rng = rng_for(SEED, Domain.SETTLE)
+    planned, d3_late = apply_d3(plan_settlement(read_ledger_events(answers, "ibis")), rng)
+    specs, _, _ = build_files(planned, rng, protected=d3_late)
 
     # Re-render every `normal` FileSpec and verify its footer totals and counts match its body.
     normal_specs = [s for s in specs if s.kind == "normal"]
@@ -348,3 +348,28 @@ def test_settled_footers_match_bodies(pg_dsn, tmp_path):
             spec.settlement_date, spec.part, spec.lines, truncate_after=spec.truncate_after
         )
 
+
+
+def test_settle_three_connectors_and_bank_statement(pg_dsn, tmp_path, monkeypatch):
+    import csv
+
+    from tohaku_sim import cli
+
+    monkeypatch.setattr(cli, "_fetch_vcb_rates", lambda events, cache_dir: {
+        d: __import__("decimal").Decimal("25000") for d in {e.event_date_vn for e in events}
+    })
+    answers, landing = tmp_path / "answers", tmp_path / "landing"
+    assert _backfill(pg_dsn, answers, "--from", "2026-03-16", "--to", "2026-03-30", "--truncate") == 0
+    args = ["settle", "--landing-dir", str(landing), "--answers-dir", str(answers)]
+    assert main(args) == 0
+    for c in ("ibis", "kestrel", "heron"):
+        assert any((landing / c).iterdir()), c
+        assert (answers / "settle" / c / "settlement_expected.csv.gz").is_file()
+    assert list((landing / "bank_statement").glob("bank_statement_*.csv"))
+    with open(answers / "settle" / "bank" / "bank_expected.csv", newline="") as f:
+        assert {r["connector"] for r in csv.DictReader(f)} <= {"ibis", "kestrel", "heron"}
+
+    before = _tree_digests(landing)
+    assert main([*args, "--connectors", "kestrel", "--truncate"]) == 0
+    assert _tree_digests(landing) == before
+    assert (answers / "money_events").is_dir() and (answers / "run_info.csv").is_file()

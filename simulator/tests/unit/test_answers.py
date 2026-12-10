@@ -97,3 +97,23 @@ def test_run_identity_roundtrip(tmp_path):
     assert read_run_identity(tmp_path) is None
     write_run_identity(tmp_path, 42, "abc", date(2025, 10, 13))
     assert read_run_identity(tmp_path) == {"seed": 42, "config_hash": "abc", "run_from": "2025-10-13"}
+
+
+def test_write_heron_answers_into_its_own_folder(tmp_path):
+    from tests.unit.test_heron_itemized import _build
+    from tohaku_sim.settle.heron import write_heron_answers
+
+    planned, specs, breaks, events = _build()
+    out = write_heron_answers(tmp_path, planned, specs, breaks, events)
+    assert out == tmp_path / "settle" / "heron"
+    assert {p.name for p in out.iterdir()} == {
+        "recon_breaks.csv", "file_events.csv", "settlement_expected.csv.gz", "scenarios.csv",
+    }
+    assert not (tmp_path / "settle" / "heron.tmp").exists()
+    with gzip.open(out / "settlement_expected.csv.gz", "rt", encoding="utf-8", newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == len(planned) and {r["schema_version"] for r in rows} == {"2"}
+    assert {r["event_type"] for r in rows} <= {"settled", "refund", "chargeback", "chargeback_fee", "chargeback_reversal"}
+    assert any(r["file_name"].startswith("payout_reconciliation_itemized_") for r in rows)
+    with open(out / "recon_breaks.csv", newline="", encoding="utf-8") as f:
+        assert {r["connector"] for r in csv.DictReader(f)} == {"heron"}
