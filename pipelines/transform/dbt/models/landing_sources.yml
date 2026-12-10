@@ -10,6 +10,12 @@ sources:
         description: "Các dòng SB nguyên văn từ file settlement STL của Ibis."
       - name: fraud_report_line
         description: "Các dòng dữ liệu nguyên văn của file fraud report hằng ngày (docs/05 §7.4)."
+      - name: kestrel_sdr_line
+        description: "Các dòng dữ liệu nguyên văn của file Kestrel Settlement Detail Report (docs/03 §3.2)."
+      - name: heron_itemized_line
+        description: "Các dòng dữ liệu nguyên văn của file Heron itemized payout reconciliation (docs/03 §3.2)."
+      - name: bank_statement_line
+        description: "Các dòng nguyên văn của sao kê ngân hàng hằng ngày (docs/05 §7.4)."
       - name: ref_connector_cost
         description: "Ảnh chụp thô của bảng biểu phí connector_cost nạp từ landing."
       - name: ref_business_calendar
