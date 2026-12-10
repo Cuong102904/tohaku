@@ -28,7 +28,7 @@ _IBIS_RATE_SPECS: tuple[tuple[str, str, str, int, int], ...] = (
 )
 
 # Kestrel (IC++) and Heron (blended) schedules, spec 2026-12-10 Kestrel/Heron §4. Values are simulated
-# inside the docs/03 §4.3 ranges. Assumptions: interchange by funding (DEBIT 1.35, CREDIT 1.55); scheme fee
+# inside the docs/03 §4.3 ranges. Assumptions: interchange by funding (debit 1.35, credit 1.55); scheme fee
 # per network; INTERNATIONAL adds a 0.85 cross-border scheme fee (range 0.6-1.15); Kestrel markup 0.30
 # (range 0.10-0.60); Kestrel USD rows carry fx_fee_pct 0.50; Heron markup 0.60, +0.10 from 2026-03-01.
 _KESTREL_SETTLEMENT_DELAY_DAYS = 1
@@ -39,7 +39,7 @@ _HERON_CHARGEBACK_USD = 15
 _KESTREL_MARKUP = Decimal("0.30")
 _KESTREL_USD_FX_FEE = Decimal("0.50")
 _CROSS_BORDER_SCHEME_FEE = Decimal("0.85")
-_INTERCHANGE = {"DEBIT": Decimal("1.35"), "CREDIT": Decimal("1.55")}
+_INTERCHANGE = {"debit": Decimal("1.35"), "credit": Decimal("1.55")}
 _SCHEME_FEE = {"Napas": Decimal("0.08"), "Visa": Decimal("0.12"), "Mastercard": Decimal("0.12"), "JCB": Decimal("0.15")}
 _KESTREL_FIXED = {"VND": 500, "USD": 10}
 _HERON_BASE = {"DOMESTIC": Decimal("1.70"), "INTERNATIONAL": Decimal("2.40")}  # before markup

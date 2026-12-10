@@ -117,7 +117,7 @@ def test_ic_plus_plus_components_sum_to_the_total_when_present():
 
 
 _REGIONS = (None, "DOMESTIC", "INTERNATIONAL")
-_FUNDINGS = ("CREDIT", "DEBIT")  # simulator card_type, upper-cased as in payment_method_data
+_FUNDINGS = ("credit", "debit")  # OLTP payment_method_type = simulator card_type, lowercase
 
 
 @pytest.mark.parametrize("connector", ["kestrel", "heron"])
@@ -130,7 +130,7 @@ def test_every_generated_combination_matches_exactly_one_row(connector, on):
 
 def test_international_is_more_expensive_than_domestic_and_null_region_prices_as_domestic():
     for connector in ("kestrel", "heron"):
-        kw = {"card_funding": "CREDIT"}
+        kw = {"card_funding": "credit"}
         dom = match_cost(connector, "Visa", "VND", date(2026, 6, 1), region_type="DOMESTIC", **kw)
         null = match_cost(connector, "Visa", "VND", date(2026, 6, 1), region_type=None, **kw)
         intl = match_cost(connector, "Visa", "VND", date(2026, 6, 1), region_type="INTERNATIONAL", **kw)
