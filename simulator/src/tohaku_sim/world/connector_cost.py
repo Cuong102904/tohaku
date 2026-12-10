@@ -27,6 +27,28 @@ _IBIS_RATE_SPECS: tuple[tuple[str, str, str, int, int], ...] = (
     ("JCB", "2.45", "2.60", 1500, 30),
 )
 
+# Kestrel (IC++) and Heron (blended) schedules, spec 2026-12-10 Kestrel/Heron §4. Values are simulated
+# inside the docs/03 §4.3 ranges. Assumptions: interchange by funding (DEBIT 1.35, CREDIT 1.55); scheme fee
+# per network; INTERNATIONAL adds a 0.85 cross-border scheme fee (range 0.6-1.15); Kestrel markup 0.30
+# (range 0.10-0.60); Kestrel USD rows carry fx_fee_pct 0.50; Heron markup 0.60, +0.10 from 2026-03-01.
+_KESTREL_SETTLEMENT_DELAY_DAYS = 1
+_HERON_SETTLEMENT_DELAY_DAYS = 2
+_HERON_MARKUP_CHANGE_DATE = date(2026, 3, 1)
+_KESTREL_CHARGEBACK_USD = 10
+_HERON_CHARGEBACK_USD = 15
+_KESTREL_MARKUP = Decimal("0.30")
+_KESTREL_USD_FX_FEE = Decimal("0.50")
+_CROSS_BORDER_SCHEME_FEE = Decimal("0.85")
+_INTERCHANGE = {"DEBIT": Decimal("1.35"), "CREDIT": Decimal("1.55")}
+_SCHEME_FEE = {"Napas": Decimal("0.08"), "Visa": Decimal("0.12"), "Mastercard": Decimal("0.12"), "JCB": Decimal("0.15")}
+_KESTREL_FIXED = {"VND": 500, "USD": 10}
+_HERON_BASE = {"DOMESTIC": Decimal("1.70"), "INTERNATIONAL": Decimal("2.40")}  # before markup
+_HERON_MARKUP = Decimal("0.60")
+_HERON_MARKUP_STEP = Decimal("0.10")
+_HERON_FIXED = {"VND": 1000, "USD": 20}
+# region None = wildcard (Lát A: region_type may be NULL) and prices like DOMESTIC.
+_REGIONS: tuple[tuple[str | None, bool], ...] = ((None, False), ("INTERNATIONAL", True))
+
 
 @dataclass(frozen=True)
 class CostRow:
@@ -94,8 +116,69 @@ def _build_ibis_cost() -> tuple[CostRow, ...]:
     return tuple(rows)
 
 
+def _build_kestrel_cost() -> tuple[CostRow, ...]:
+    rows: list[CostRow] = []
+    for scheme, scheme_fee in _SCHEME_FEE.items():
+        for region, cross_border in _REGIONS:
+            scheme_pct = scheme_fee + (_CROSS_BORDER_SCHEME_FEE if cross_border else Decimal(0))
+            for funding, interchange in _INTERCHANGE.items():
+                for currency, fixed in _KESTREL_FIXED.items():
+                    rows.append(
+                        CostRow(
+                            connector="kestrel",
+                            card_scheme=scheme,
+                            expected_fee_pct=interchange + scheme_pct + _KESTREL_MARKUP,
+                            expected_fixed_fee_minor=fixed,
+                            currency=currency,
+                            settlement_delay_days=_KESTREL_SETTLEMENT_DELAY_DAYS,
+                            effective_from=_EFFECTIVE_START,
+                            effective_to=None,
+                            region_type=region,
+                            card_funding=funding,
+                            pricing_model="IC_PLUS_PLUS",
+                            interchange_pct=interchange,
+                            scheme_fee_pct=scheme_pct,
+                            markup_pct=_KESTREL_MARKUP,
+                            fx_fee_pct=_KESTREL_USD_FX_FEE if currency == "USD" else Decimal("0"),
+                            chargeback_fee_minor=_chargeback_fee(currency, _KESTREL_CHARGEBACK_USD),
+                        )
+                    )
+    return tuple(rows)
+
+
+def _build_heron_cost() -> tuple[CostRow, ...]:
+    rows: list[CostRow] = []
+    for scheme in _SCHEME_FEE:
+        for region, cross_border in _REGIONS:
+            base = _HERON_BASE["INTERNATIONAL" if cross_border else "DOMESTIC"]
+            for currency, fixed in _HERON_FIXED.items():
+                for start, end, markup in (
+                    (_EFFECTIVE_START, _HERON_MARKUP_CHANGE_DATE, _HERON_MARKUP),
+                    (_HERON_MARKUP_CHANGE_DATE, None, _HERON_MARKUP + _HERON_MARKUP_STEP),
+                ):
+                    rows.append(
+                        CostRow(
+                            connector="heron",
+                            card_scheme=scheme,
+                            expected_fee_pct=base + markup,
+                            expected_fixed_fee_minor=fixed,
+                            currency=currency,
+                            settlement_delay_days=_HERON_SETTLEMENT_DELAY_DAYS,
+                            effective_from=start,
+                            effective_to=end,
+                            region_type=region,
+                            markup_pct=markup,
+                            chargeback_fee_minor=_chargeback_fee(currency, _HERON_CHARGEBACK_USD),
+                            day_cutoff_tz="UTC",
+                        )
+                    )
+    return tuple(rows)
+
+
 IBIS_COST: tuple[CostRow, ...] = _build_ibis_cost()
-CONNECTOR_COST: tuple[CostRow, ...] = IBIS_COST
+KESTREL_COST: tuple[CostRow, ...] = _build_kestrel_cost()
+HERON_COST: tuple[CostRow, ...] = _build_heron_cost()
+CONNECTOR_COST: tuple[CostRow, ...] = IBIS_COST + KESTREL_COST + HERON_COST
 
 
 def match_cost(

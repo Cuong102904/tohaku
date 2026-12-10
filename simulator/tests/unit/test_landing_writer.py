@@ -10,7 +10,7 @@ import pytest
 
 from tohaku_sim.clock import VN_TZ
 from tohaku_sim.rng import Domain, rng_for
-from tohaku_sim.world.connector_cost import IBIS_COST
+from tohaku_sim.world.connector_cost import CONNECTOR_COST, IBIS_COST
 from tohaku_sim.writers.landing import CONNECTOR_COST_COLUMNS, export_reference, write_atomic
 
 
@@ -54,6 +54,8 @@ def test_reference_csv_columns(tmp_path: Path) -> None:
 
     assert tuple(cost_header) == CONNECTOR_COST_COLUMNS
     assert cost_header[-1] == "data_origin"
+    assert len(cost_rows) == len(CONNECTOR_COST)
+    cost_rows = [r for r in cost_rows if r[0] == "ibis"]
     assert len(cost_rows) == len(IBIS_COST)
     by_scheme = {r[1]: dict(zip(cost_header, r, strict=True)) for r in cost_rows}
     assert by_scheme["Visa"]["data_origin"] == "reference_pattern"
