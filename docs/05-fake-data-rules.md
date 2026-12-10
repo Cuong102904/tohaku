@@ -366,6 +366,8 @@ Trạng thái attempt khi bị từ chối: `failure` (85%) hoặc `authorizatio
 | Giờ giao | 06:00 sáng (giờ VN) ngày quyết toán, vào `landing/<connector>/` |
 | File chia nhiều phần | Một số ngày (§10.2), file được chia thành 2 phần. Kestrel và Heron thêm hậu tố `_part<N>`. Ibis dùng số thứ tự ở giữa tên: `STL-<yyyymmdd>.<NN>.002.CSV` với `NN` = 01, 02 (quy ước của ta) |
 
+**[bổ sung 2026-12-10]** Heron dùng **một `automatic_payout_id` cho mỗi ngày quyết toán và mỗi tiền tệ**, trả về tài khoản PSP, thay cho "mỗi merchant mỗi ngày" ở bảng trên (payout theo merchant chỉ đúng khi acquirer trả thẳng cho merchant, và khi đó tiền không về tài khoản PSP). Chi tiết: `decisions/013`.
+
 ### 7.4 [bổ sung] Nguồn bổ sung: fraud report và sao kê ngân hàng
 
 Hai nguồn này không có trong OLTP và không có trong file settlement. Chúng được sinh để có dữ liệu cho chỉ số giám sát của card scheme và cho đối soát ba bên. KPI cho hai nguồn này **chưa có** trong `02`, làm ở giai đoạn sau. Nhãn: **giả lập**.
@@ -389,6 +391,8 @@ Hai nguồn này không có trong OLTP và không có trong file settlement. Ch�
 | Cột | `statement_date`, `value_date`, `amount` (VND), `currency`, `counterparty` (tên connector), `description` (chứa mã batch) |
 | Thời điểm | Ngày quyết toán + 0 hoặc 1 ngày làm việc |
 | Lỗi cài | Mỗi năm: 3 khoản bị **trừ phí chuyển khoản** 11.000đ; 2 khoản **không về**; 2 lần **hai batch gộp làm một** khoản; 5 khoản có `description` **bị cắt** còn 12 ký tự đầu, làm mã batch không đọc được. Ghi vào đáp án `bank_breaks` (§14) |
+
+**[bổ sung 2026-12-10]** Một dòng sao kê cho mỗi `(connector, batch, tiền tệ)` có payout dương, kể cả USD (cột `amount` theo đơn vị lớn của tiền tệ, không chỉ VND); khoảng 750–900 dòng mỗi năm. Batch có payout không dương không có dòng sao kê. Chi tiết: `decisions/013`.
 
 ---
 
