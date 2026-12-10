@@ -924,6 +924,8 @@ def test_as_of_required_and_reference_tables_and_ci_guards(lake_env) -> None:
         "test",
         "--select",
         "connector_cost",
+        "--indirect-selection",
+        "eager",
         variables={"as_of": "2026-04-10", "ci_guards": True},
         check=False,
     )

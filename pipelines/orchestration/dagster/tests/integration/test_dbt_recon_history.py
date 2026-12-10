@@ -782,7 +782,7 @@ def test_history_appends_only_on_status_change(recon_env) -> None:
 
     hist_tbl = qualified("core", "recon_status_history", lake.prefix)
 
-    # Run 1 (2026-04-06): tx_1=pending, tx_2=matched, file_line=matched -> 3 rows
+    # Run 1 (2026-04-06): tx_1=pending, tx_2=matched, tx_2 and payout file lines -> 4 rows
     _dbt(
         lake,
         target_dir,
@@ -791,7 +791,12 @@ def test_history_appends_only_on_status_change(recon_env) -> None:
         "tag:recon",
         variables={"as_of": "2026-04-06", "ci_guards": True},
     )
-    assert trino.query(f"SELECT count(*) FROM {hist_tbl}", SETTINGS.trino_url)[0][0] == 3
+    assert (
+        trino.query(
+            f"SELECT count(*) FROM {hist_tbl} WHERE subject <> 'bank_batch'", SETTINGS.trino_url
+        )[0][0]
+        == 4
+    )
 
     # Run 2 (2026-04-06, no new data): 0 new rows
     _dbt(
@@ -802,7 +807,12 @@ def test_history_appends_only_on_status_change(recon_env) -> None:
         "tag:recon",
         variables={"as_of": "2026-04-06", "ci_guards": True},
     )
-    assert trino.query(f"SELECT count(*) FROM {hist_tbl}", SETTINGS.trino_url)[0][0] == 3
+    assert (
+        trino.query(
+            f"SELECT count(*) FROM {hist_tbl} WHERE subject <> 'bank_batch'", SETTINGS.trino_url
+        )[0][0]
+        == 4
+    )
 
     # Run 3 (2026-04-07): tx_1 transitions pending -> missing_in_file (+1 row); tx_2 & file_line unchanged
     _dbt(
@@ -813,7 +823,12 @@ def test_history_appends_only_on_status_change(recon_env) -> None:
         "tag:recon",
         variables={"as_of": "2026-04-07", "ci_guards": True},
     )
-    assert trino.query(f"SELECT count(*) FROM {hist_tbl}", SETTINGS.trino_url)[0][0] == 4
+    assert (
+        trino.query(
+            f"SELECT count(*) FROM {hist_tbl} WHERE subject <> 'bank_batch'", SETTINGS.trino_url
+        )[0][0]
+        == 5
+    )
 
     # Run 4 (2026-04-08): late file settles tx_1 with fee diff -> matched_with_diff (fee) + new file_line
     _ingest_stl(

@@ -11,10 +11,11 @@ seed-paths: ["seeds"]
 target-path: "target"
 clean-targets: ["target", "dbt_packages"]
 
-# A test runs only when every model it reads is selected: a partial build (tag:recon, one model in
-# a test) must not pull in tests of models it did not build.
+# A test runs only when every model it reads is selected or upstream of the selection: a partial
+# build (tag:recon) must not pull in tests of models it did not build, but keeps guards that also
+# read its staging inputs.
 flags:
-  indirect_selection: cautious
+  indirect_selection: buildable
 
 on-run-end:
   - "{{ record_recon_run(results) }}"
