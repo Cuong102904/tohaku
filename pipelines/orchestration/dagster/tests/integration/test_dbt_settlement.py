@@ -1108,7 +1108,7 @@ KESTREL_QUERY = (
     "FROM {table} ORDER BY line_no"
 )
 SELECT_ALL_SETTLEMENT = (
-    "build", "--select", "stg_kestrel_settlement_line", "stg_heron_settlement_line",
+    "build", "--select", "stg_ibis_settlement_line", "stg_kestrel_settlement_line", "stg_heron_settlement_line",
     "settlement_line", "settlement_line_rejected", "settlement_batch", "business_calendar",
 )  # fmt: skip
 
@@ -1338,7 +1338,7 @@ def test_kestrel_heron_models_two_runs_same_result(lake_env) -> None:
         }  # fmt: skip
 
     # The staging models are views: materialise them in the core schema for the comparison.
-    run = ("run", "--select", "stg_kestrel_settlement_line", "stg_heron_settlement_line",
+    run = ("run", "--select", "stg_ibis_settlement_line", "stg_kestrel_settlement_line", "stg_heron_settlement_line",
            "settlement_line", "settlement_batch", "business_calendar")  # fmt: skip
     _dbt(lake, target_dir, *run, variables={"as_of": "2026-04-10"})
     first = snapshot()
