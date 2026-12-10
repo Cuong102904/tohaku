@@ -10,6 +10,7 @@ import shutil
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import Any
 
 from tohaku_sim import __version__
 from tohaku_sim.behavior.arrivals import Arrival
@@ -191,6 +192,13 @@ def _active_file_specs(specs: Sequence[FileSpec]) -> list[FileSpec]:
     return active
 
 
+def _stl_line_key(line: Any) -> tuple[str, str] | None:
+    """``(event_type, external_ref)`` of an Ibis or Kestrel line; payout and malformed lines settle nothing."""
+    if line.raw_override is not None or line.event == "payout":
+        return None
+    return line.event, line.transaction_id
+
+
 def settle_answers_dir(answers_dir: Path, connector: str) -> Path:
     """``answers/settle/<connector>/`` (spec 2026-12-10 Lát A §3.1)."""
     return answers_dir / "settle" / connector
@@ -208,12 +216,14 @@ def write_settle_answers(
     scenario: str = "D3",
     file_name_fn: Callable[[date, int], str] = stl_file_name,
     extra_csv: Mapping[str, tuple[Sequence[str], Sequence[Sequence[str]]]] | None = None,
+    line_key_fn: Callable[[Any], tuple[str, str] | None] = _stl_line_key,
 ) -> Path:
     """Write settlement answers of one connector into ``answers/settle/<connector>/``.
 
     Files: ``recon_breaks.csv``, ``file_events.csv``, ``settlement_expected.csv.gz``,
     ``scenarios.csv`` (``d3_late`` indices tagged ``scenario``), plus ``extra_csv`` files given as
-    ``name -> (header, rows)``; ``file_name_fn`` names a file from ``(date, part)``. Written into a temporary folder then swapped in, so a reader never sees a
+    ``name -> (header, rows)``; ``file_name_fn`` names a file from ``(date, part)``; ``line_key_fn`` maps a
+    file line to ``(event_type, external_ref)`` or None for lines that settle nothing. Written into a temporary folder then swapped in, so a reader never sees a
     half-written set.
     """
     final = settle_answers_dir(answers_dir, connector)
@@ -275,9 +285,9 @@ def write_settle_answers(
         fname = file_name_fn(spec.settlement_date, spec.part)
         delivered_str = _format_utc_iso(spec.delivered_at)
         for line in spec.lines:
-            if line.raw_override is not None or line.event == "payout":
-                continue
-            settled_location.setdefault((line.event, line.transaction_id), (fname, delivered_str))
+            key = line_key_fn(line)
+            if key is not None:
+                settled_location.setdefault(key, (fname, delivered_str))
 
     with (
         gzip.GzipFile(tmp / "settlement_expected.csv.gz", "wb", mtime=0) as gz,

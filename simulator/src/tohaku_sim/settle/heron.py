@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 
 import numpy as np
 
@@ -29,6 +30,7 @@ from tohaku_sim.world.calendar import add_business_days
 from tohaku_sim.world.connector_cost import cost_for, fee_minor, match_cost
 from tohaku_sim.world.connectors import connector_transaction_id
 from tohaku_sim.world.merchant_ref import build_merchant_profiles
+from tohaku_sim.writers.answers import write_settle_answers
 from tohaku_sim.writers.heron_itemized import (
     REPORTING_CATEGORIES,
     HeronLine,
@@ -316,3 +318,22 @@ def build_heron_files(
 
 
 REVERSE = {v: k for k, v in REPORTING_CATEGORIES.items()}
+
+
+def _heron_line_key(line: HeronLine) -> tuple[str, str] | None:
+    return None if line.raw_override is not None else (REVERSE[line.category], line.source_id)
+
+
+def write_heron_answers(
+    answers_dir: Path,
+    planned: Sequence[Planned],
+    specs: Sequence[HeronFileSpec],
+    breaks: Sequence[Break],
+    file_events: Sequence[FileEvent],
+) -> Path:
+    """``answers/settle/heron/`` (schema v2); ``categories`` map back to money event types via ``REVERSE``."""
+    names = {(s.settlement_date, s.part): s.file_name for s in specs}
+    return write_settle_answers(
+        answers_dir, breaks, file_events, specs, planned,
+        connector="heron", d3_late=(), file_name_fn=lambda d, p: names[(d, p)], line_key_fn=_heron_line_key,
+    )

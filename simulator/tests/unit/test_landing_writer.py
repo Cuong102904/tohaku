@@ -95,13 +95,13 @@ def test_settle_rng_domain_distinct_from_backfill() -> None:
     assert settle_draws == list(rng_for(42, Domain.SETTLE).random(5))
 
 
-def _ledger_events(n: int, days: int) -> list:
+def _ledger_events(n: int, days: int, connector: str = "ibis") -> list:
     from tohaku_sim.settle.plan import LedgerEvent
 
     return [
         LedgerEvent(
             event_type="settled",
-            connector="ibis",
+            connector=connector,
             external_ref=f"IBIS{i:013d}",
             parent_ref=f"IBIS{i:013d}",
             merchant_id="m_01",
@@ -109,6 +109,8 @@ def _ledger_events(n: int, days: int) -> list:
             amount_minor=100_000 + i * 1_000,
             currency="VND",
             event_at_utc=datetime(2026, 3, 16 + (i % days), 4, 0, tzinfo=UTC),
+            card_funding="credit",
+            issuer_country="VN",
         )
         for i in range(n)
     ]
@@ -123,7 +125,7 @@ def test_settle_cli_needs_no_dsn_and_never_opens_postgres(monkeypatch: pytest.Mo
 
     monkeypatch.delenv("TOHAKU_OLTP_DSN", raising=False)
     monkeypatch.setattr(cli.psycopg, "connect", _no_postgres)
-    monkeypatch.setattr(cli, "read_ledger_events", lambda answers_dir, connector: _ledger_events(25, 5))
+    monkeypatch.setattr(cli, "read_ledger_events", lambda answers_dir, connector: _ledger_events(25, 5, connector))
     monkeypatch.setattr(cli, "read_days", lambda answers_dir: iter(()))  # no fraud input
     assert cli.main(["settle", "--landing-dir", str(tmp_path / "landing"), "--answers-dir", str(tmp_path / "a")]) == 0
 
@@ -132,7 +134,7 @@ def test_settle_cli_truncate_and_refuse(monkeypatch: pytest.MonkeyPatch, tmp_pat
     from tohaku_sim import cli
 
     monkeypatch.setattr(cli.psycopg, "connect", _no_postgres)
-    monkeypatch.setattr(cli, "read_ledger_events", lambda answers_dir, connector: _ledger_events(25, 5))
+    monkeypatch.setattr(cli, "read_ledger_events", lambda answers_dir, connector: _ledger_events(25, 5, connector))
     monkeypatch.setattr(cli, "read_days", lambda answers_dir: iter(()))  # no fraud input
 
     landing = tmp_path / "landing"
@@ -171,7 +173,7 @@ def test_settle_cli_all_deliveries_keeps_colliding_files(
 ) -> None:
     from tohaku_sim import cli
 
-    monkeypatch.setattr(cli, "read_ledger_events", lambda answers_dir, connector: _ledger_events(60, 10))
+    monkeypatch.setattr(cli, "read_ledger_events", lambda answers_dir, connector: _ledger_events(60, 10, connector))
 
     monkeypatch.setattr(cli, "read_days", lambda answers_dir: iter(()))  # no fraud input
 
@@ -187,3 +189,43 @@ def test_settle_cli_all_deliveries_keeps_colliding_files(
     names = [p.name for p in delivered_files]
     assert len(names) > len(set(names))
 
+
+
+def test_settle_cli_connectors_subset_and_truncate_scope(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from tohaku_sim import cli
+
+    monkeypatch.setattr(cli, "read_ledger_events", lambda answers_dir, connector: _ledger_events(60, 10, connector))
+    monkeypatch.setattr(cli, "read_days", lambda answers_dir: iter(()))
+    landing, answers = tmp_path / "landing", tmp_path / "answers"
+    base = ["settle", "--landing-dir", str(landing), "--answers-dir", str(answers)]
+
+    assert cli.main(base) == 0
+    for c in ("ibis", "kestrel", "heron"):
+        assert any((landing / c).iterdir()) and (answers / "settle" / c / "recon_breaks.csv").is_file()
+    assert list((landing / "bank_statement").glob("bank_statement_*.csv"))
+    assert (answers / "settle" / "bank" / "bank_expected.csv").is_file()
+
+    def digest(root: Path) -> dict:
+        return {str(p): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+    heron_files, ibis_files = digest(landing / "heron"), digest(landing / "ibis")
+    heron_ans, ibis_ans = digest(answers / "settle" / "heron"), digest(answers / "settle" / "ibis")
+    bank = digest(landing / "bank_statement")
+    kept = answers / "fraud" / "keep.csv"
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    kept.write_text("x", encoding="utf-8")
+    ref = landing / "reference" / "fx_rate" / "keep.csv"
+    ref.parent.mkdir(parents=True, exist_ok=True)
+    ref.write_text("x", encoding="utf-8")
+    (answers / "settle" / "kestrel" / "stale.csv").write_text("x", encoding="utf-8")
+    (landing / "bank_statement" / "stale.csv").write_text("x", encoding="utf-8")
+
+    assert cli.main([*base, "--connectors", "kestrel", "--truncate"]) == 0
+    assert not (answers / "settle" / "kestrel" / "stale.csv").exists()
+    assert not (landing / "bank_statement" / "stale.csv").exists()
+    assert digest(landing / "heron") == heron_files and digest(landing / "ibis") == ibis_files
+    assert digest(answers / "settle" / "heron") == heron_ans and digest(answers / "settle" / "ibis") == ibis_ans
+    assert digest(landing / "bank_statement") == bank  # same seed, same ledger: same statement
+    assert kept.is_file() and ref.is_file()
+
+    assert cli.main([*base, "--connectors", "nope"]) == 2
