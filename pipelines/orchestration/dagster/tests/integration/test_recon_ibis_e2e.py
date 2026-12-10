@@ -307,11 +307,11 @@ def _assert_settlement_expected(
         key = (row["event_type"], row["external_ref"])
         if event_types is not None and key[0] not in event_types:
             continue
-        due_d = (
-            contract_due[key]
-            if key in late and key in contract_due
-            else date.fromisoformat(row["due_date"])
-        )
+        due_d = date.fromisoformat(row["due_date"])
+        if key in late and key in contract_due:
+            # A D3 line is late by definition: its contract due date precedes its delivery date.
+            assert contract_due[key] < due_d, (key, contract_due[key], due_d)
+            due_d = contract_due[key]
         fname = row["file_name"]
         visible = bool(fname) and _vn_date_from_iso(row["delivered_at_utc"]) <= as_of_date
         if visible:
