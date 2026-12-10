@@ -1,4 +1,4 @@
-# 011 — Chi phí Ibis không phụ thuộc vùng thẻ (nợ kỹ thuật)
+# 012 — Chi phí Ibis không phụ thuộc vùng thẻ (nợ kỹ thuật)
 
 - **Trạng thái:** Đề xuất (2026-12-08), chờ chủ repo xác nhận cuối cùng
 - **Ngày:** 2026-12-08

@@ -18,7 +18,7 @@ phi = g * p / 100 + f        (Decimal, chưa làm tròn)
 
 - **Doanh thu MDR** dùng `p = blended_pct`, `f = fixed_fee_minor` của biểu phí merchant có hiệu lực tại ngày capture (`effective_from <= ngày < effective_to`, khoá nối gồm cả `currency`).
 - **Phụ phí FX:** `g * fx_surcharge_pct / 100` được cộng vào doanh thu **chỉ khi `currency <> 'VND'`**. Phụ phí gắn với việc đổi tiền, không gắn với thẻ quốc tế; phần phí thẻ quốc tế đã nằm trong `blended_pct`.
-- **Chi phí connector** dùng `p = expected_fee_pct`, `f = expected_fixed_fee_minor` của `connector_cost` có hiệu lực. Chi phí Ibis hiện **không phụ thuộc vùng thẻ** (xem `decisions/011`).
+- **Chi phí connector** dùng `p = expected_fee_pct`, `f = expected_fixed_fee_minor` của `connector_cost` có hiệu lực. Chi phí Ibis hiện **không phụ thuộc vùng thẻ** (xem `decisions/012`).
 - Khi attempt đã có trong file settlement, chi phí là `fee_total_minor` của file (`cost_basis = actual`); chưa có thì dùng chi phí kỳ vọng (`cost_basis = estimated`).
 - Refund không hoàn MDR (A6) trừ khi `refund_mdr_returned = true`; lát này chưa xử lý trường hợp `true`.
 

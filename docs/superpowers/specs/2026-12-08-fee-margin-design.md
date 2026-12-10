@@ -91,7 +91,7 @@ Trước khi code, viết `docs/06-fee-margin-rules.md` (tiếng Việt): công 
 ## 8. Quyết định (đã chốt theo rà soát của chủ repo, 2026-12-08)
 
 1. **Nguồn vùng thẻ:** không sửa migration Hyperswitch, nên không tính ở nguồn. Cũng không tính được ở bước chuẩn hoá trong lake vì `payment_method_data` bị loại từ trước. Chỉ còn một đường: **SMT trong Kafka Connect** lấy `card_issuing_country` (mã alpha-2) từ `payment_method_data` rồi bỏ ngay JSON. Không dùng cờ boolean `is_international`; `region_type` suy ra ở `core` (`'VN'` là `DOMESTIC`, còn lại `INTERNATIONAL`).
-   - Decision 011 phải chứng minh JSON không lọt vào Kafka, DLQ hay log; privacy canary phải phủ đúng đường này; `reconcile` phải tính lại được cùng giá trị.
+   - Decision 013 (SMT) phải chứng minh JSON không lọt vào Kafka, DLQ hay log; privacy canary phải phủ đúng đường này; `reconcile` phải tính lại được cùng giá trị.
    - Trước khi làm, rà 487 cột của `column-policy.yaml` xem `payment_attempt` có cột scalar mang thông tin quốc gia phát hành không (đã thấy `merchant_country_code`, `business_country`, `address.country`, nhưng đây là quốc gia merchant/billing, không phải nơi phát hành thẻ).
    - Dữ liệu lịch sử cần snapshot lại sau khi thêm SMT.
    - Dự án chưa có SMT nào ở `pipelines/ingestion/debezium` (đã grep), nên đây là hạng mục mới có chi phí thật, không phải sửa nhỏ.

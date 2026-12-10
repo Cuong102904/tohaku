@@ -23,14 +23,14 @@ Task S9 "phí và biên" xong khi cả 4 KPI của `docs/02` §7 có mart chạy
 | A3 | Idempotent: cùng đầu vào và `as_of` cho cùng kết quả; dòng không còn đủ điều kiện biến mất | `test_dbt_fee.py` | Đạt |
 | A4 | Không phá S6 | recon test 22 + 19 passed | Đạt |
 | A5 | Dagster: `recon_fee_dbt_job`, lỗi mart không chặn watermark S6 | unit Dagster 384 passed | Đạt |
-| A6 | **Khớp đáp án độc lập của simulator** (`fee_expected.csv`) trên dữ liệu `tohaku-sim settle` | Task 6.3 | **Chưa** (cần Postgres OLTP và migration Hyperswitch) |
-| A7 | `dbt test --select marts` với `ci_guards` và `assert_source3_dq` | Task 6.5, 0.2 | **Chưa** |
+| A6 | **Khớp đáp án độc lập của simulator** (`fee_expected.csv`, `recon_breaks.csv`) trên dữ liệu `tohaku-sim settle` | `test_dbt_fee_answers.py` 1 passed | Đạt (2026-12-10) |
+| A7 | `dbt test --select marts` với `ci_guards` (6.5); `assert_source3_dq` của S8 (0.2) | `test_dbt_fee.py` 8 passed | 6.5 đạt; `assert_source3_dq` **chưa** (cần dữ liệu nguồn 3 đầy đủ, thuộc verify S8) |
 | A8 | Đo tải thật, chốt full-recompute hay incremental | Task 0.3 | **Chưa** (cần số attempt/ngày từ chủ repo) |
-| A9 | Chủ repo xác nhận tách lát và sửa `docs/05` | Task 0.1 | **Chưa** |
+| A9 | Chủ repo xác nhận tách lát và sửa `docs/05` | Task 0.1 | Đạt (2026-12-10) |
 
-S9a chỉ được đổi `IN PROGRESS` thành `DONE` trong `docs/STATUS.md` khi A6 đến A9 đạt.
+S9a chỉ được đổi `IN PROGRESS` thành `DONE` trong `docs/STATUS.md` khi A6 đến A8 đạt.
 
-**S9b, xong khi:** KPI-FEE-01 (`fee_revenue`) và KPI-FEE-03 (`fee_margin_daily`, biên và biên % trên GMV) có mart, test D4/D5 khớp `fee_expected.csv`, và vùng thẻ đến từ SMT (decision 012). Chưa bắt đầu; phụ thuộc S2 (đang BLOCKED). Cho tới lúc đó, KPI-FEE-01 và FEE-03 chưa có.
+**S9b, xong khi:** KPI-FEE-01 (`fee_revenue`) và KPI-FEE-03 (`fee_margin_daily`, biên và biên % trên GMV) có mart, test D4/D5 khớp `fee_expected.csv`, và vùng thẻ đến từ SMT (decision 013). Chưa bắt đầu; phụ thuộc S2 (đang BLOCKED). Cho tới lúc đó, KPI-FEE-01 và FEE-03 chưa có.
 
 ## Global Constraints
 
@@ -53,7 +53,7 @@ S9a chỉ được đổi `IN PROGRESS` thành `DONE` trong `docs/STATUS.md` khi
 
 ## Task 0: Cổng (làm trước mọi task)
 
-- [ ] **0.1** Chủ repo xác nhận spec §8.7 (tách lát) và §8.8 (sửa `docs/05` theo code). Chưa xác nhận thì dừng; Task 1.2 và Task 2 đã làm trước nên đánh dấu "chờ 0.1", làm lại nếu chủ repo chọn hướng khác (vd. chi phí phụ thuộc vùng).
+- [x] **0.1** (chủ repo đồng ý cả hai, 2026-12-10) Chủ repo xác nhận spec §8.7 (tách lát) và §8.8 (sửa `docs/05` theo code). Chưa xác nhận thì dừng; Task 1.2 và Task 2 đã làm trước nên đánh dấu "chờ 0.1", làm lại nếu chủ repo chọn hướng khác (vd. chi phí phụ thuộc vùng).
 - [ ] **0.2** (S6 đã chạy xanh 2026-12-09, xem STATUS; còn `dbt test ... assert_source3_dq` của S8 và S3/S4) Chạy lại verify S6, S8 và các phần S9a dùng, ghi vào `docs/STATUS.md`. **Task 3 trở đi chỉ bắt đầu khi xanh**:
   - `uv run --project pipelines/orchestration/dagster pytest pipelines/orchestration/dagster/tests/integration/test_dbt_recon.py pipelines/orchestration/dagster/tests/integration/test_recon_ibis_e2e.py pipelines/orchestration/dagster/tests/integration/test_dbt_recon_history.py pipelines/orchestration/dagster/tests/integration/test_dbt_settlement.py pipelines/orchestration/dagster/tests/integration/test_recon_verify_lake.py -q` (kỳ vọng: `N passed`, 0 failed)
   - `dbt test --select fx_rate mcc merchant_profile merchant_pricing assert_source3_dq --vars '{"ci_guards": true}'` (kỳ vọng: 0 error)
@@ -63,16 +63,16 @@ S9a chỉ được đổi `IN PROGRESS` thành `DONE` trong `docs/STATUS.md` khi
 ## Task 1: Quy ước và nợ kỹ thuật
 
 - [x] **1.1** Viết `docs/06-fee-margin-rules.md` (tiếng Việt): công thức MDR và chi phí, làm tròn, quy đổi FX, `fx_surcharge_pct`, hạt attempt, `cost_status`. Thứ tự làm tròn đã chốt ở `docs/06` §3: chi phí làm tròn half-up mỗi attempt (`round_half_up(g*p/100) + f`, số nguyên); doanh thu và phụ phí FX giữ decimal, cộng theo dòng ngày rồi làm tròn một lần. Simulator và mart cùng làm theo văn bản này, không copy logic của nhau.
-- [ ] **1.2** (viết sẵn, chưa xác nhận 0.1; file đã có trong worktree) `docs/decisions/011-...md` (kiểm `git branch -a` và các worktree chắc số 011 chưa dùng): chi phí Ibis không phụ thuộc vùng, là nợ kỹ thuật, xem lại ở lát IC++; `docs/05` đã sửa theo code. Số 012 dành cho SMT ở S9b.
+- [x] **1.2** `docs/decisions/012-ibis-cost-region-independent.md` (011 đã dùng ở nhánh `feat/cdc-slice-2-impl` của S2, nên lấy 012): chi phí Ibis không phụ thuộc vùng, là nợ kỹ thuật, xem lại ở lát IC++; `docs/05` đã sửa theo code. Số 013 dành cho SMT ở S9b.
 - [x] **1.3** `simulator/tests/unit/test_fee_d5.py` kiểm **cấu hình kịch bản** của simulator (dấu biên từng nhóm thẻ trước/sau 2026-01-01 và 2026-04-01). Đây không phải đáp án độc lập cho mart; đáp án độc lập là `fee_expected.csv` (Task 2). Bảng kết quả theo tỷ trọng thẻ (đọc từ config) còn thiếu: thêm vào spec §6 khi làm D5 ở S9b.
 
-## Task 2: Simulator ghi đáp án chi phí (đã cài trong worktree, chờ 0.1 và chưa chạy lại lệnh dưới để tick)
+## Task 2: Simulator ghi đáp án chi phí
 
 **Files:** `simulator/src/tohaku_sim/writers/answers.py`, `cli.py` (`_SETTLE_ANSWER_FILES`), `simulator/tests/unit/test_settle_faults.py`, `simulator/README.md`.
 
-- [ ] **2.1** `settle` ghi `fee_expected.csv` (cột `date_vn, merchant_id, connector, card_network, currency, gmv_minor, expected_cost_minor, file_cost_minor, file_attempts`, chỉ Ibis), tổng khớp phép tính `Decimal` độc lập theo `docs/06`. Test: `uv run --project simulator pytest simulator/tests/unit/test_settle_faults.py -q -k fee_expected` (kỳ vọng `1 passed`).
-- [ ] **2.2** Chỉ `expected_cost_minor` là đáp án có giá trị kiểm cách tính. `file_cost_minor` là phí đã nằm trong file nên với dòng `actual` so với nó gần như tautology: dùng nó chỉ để kiểm `fee_variance`.
-- [ ] **2.3** `uv run --project simulator pytest simulator/tests/unit -q` và `scripts/check-gates.sh` xanh.
+- [x] **2.1** `settle` ghi `fee_expected.csv` (cột `date_vn, merchant_id, connector, card_network, currency, gmv_minor, expected_cost_minor, file_cost_minor, file_attempts`, chỉ Ibis), tổng khớp phép tính `Decimal` độc lập theo `docs/06`. Test: `uv run --project simulator pytest simulator/tests/unit/test_settle_faults.py -q -k fee_expected` (kỳ vọng `1 passed`).
+- [x] **2.2** Chỉ `expected_cost_minor` là đáp án có giá trị kiểm cách tính. `file_cost_minor` là phí đã nằm trong file nên với dòng `actual` so với nó gần như tautology: dùng nó chỉ để kiểm `fee_variance`.
+- [x] **2.3** `uv run --project simulator pytest simulator/tests/unit -q` và `scripts/check-gates.sh` xanh.
 
 ## Task 3: Namespace `marts` và hạ tầng
 
@@ -106,18 +106,18 @@ S9a chỉ được đổi `IN PROGRESS` thành `DONE` trong `docs/STATUS.md` khi
 
 - [x] **6.1** `fee_dbt` là asset riêng (tag `fee`) (`@dbt_assets(select="marts")`, translator key `marts/<model>`, pool, run tags, `dbt_vars` có `as_of`), chạy **sau** `recon_dbt` thành công: ưu tiên đặt cùng một job, bước sau chỉ chạy khi bước trước thành công (đơn giản hơn); chỉ dùng `run_status_sensor` (repo chưa có, grep trong `src` không ra) nếu cần tách lịch; lịch ngày STOPPED. Không gộp vào build recon: một test hay lỗi SQL của mart sẽ làm hỏng lần chạy và chặn `record_recon_run` (watermark S6), tức mart làm hỏng recon. Mỗi model có `-- depends_on: {{ ref('recon_run_input') }}`. Xác nhận trước: `recon_dbt` đang dùng lệnh dbt nào và `record_recon_run` chạy lúc nào (`assets_dbt.py`).
 - [x] **6.2** Test unit trong `test_dbt_schedule.py` (`uv run --project pipelines/orchestration/dagster pytest pipelines/orchestration/dagster/tests/unit/test_dbt_schedule.py -q`, kỳ vọng `N passed`): select gồm `marts`, key `marts/...`, và `fee_dbt` không chạy khi `recon_dbt` lỗi (kiểm chính cơ chế sensor).
-- [ ] **6.3** `test_dbt_fee_answers.py`: chạy `tohaku-sim settle` cấu hình nhỏ, nạp, chạy dbt, so từng dòng `fee_cost` gộp theo ngày với `expected_cost_minor` của `fee_expected.csv` (sai số 0). Đối chiếu `fee_variance` tổng với `file_cost_minor − expected_cost_minor` của đáp án (kiểm lỗi cài sẵn ở mức tích hợp). Test FX riêng với tỷ giá cố định (đáp án chỉ ở tiền tệ gốc).
+- [x] **6.3** (2026-12-10: 1 passed trên stack đầy đủ + Postgres OLTP như CI; so theo từng tiền tệ gốc; test FX dời sang S9b (Task 9.1) vì `fee_cost` chưa quy đổi VND) `test_dbt_fee_answers.py`: chạy `tohaku-sim settle` cấu hình nhỏ, nạp, chạy dbt, so từng dòng `fee_cost` gộp theo ngày với `expected_cost_minor` của `fee_expected.csv` (sai số 0). Đối chiếu `fee_variance` tổng với `file_cost_minor − expected_cost_minor` của đáp án (kiểm lỗi cài sẵn ở mức tích hợp). Test FX riêng với tỷ giá cố định (đáp án chỉ ở tiền tệ gốc).
 - [x] **6.4** Tài liệu mart ở `pipelines/transform/dbt/README.md` (cột, dấu, giới hạn: Ibis, blended, bỏ `partial_charged` và attempt rollback, chưa phí refund/chargeback). Cập nhật `docs/STATUS.md` dòng S9a với lệnh đã chạy thật.
-- [ ] **6.5** `dbt test --select marts --vars '{"ci_guards": true}'` và toàn bộ gates xanh; ghi output vào PR.
+- [x] **6.5** (chạy trong `test_cost_status_of_each_case`) `dbt test --select marts --vars '{"ci_guards": true}'` và toàn bộ gates xanh; ghi output vào PR.
 
 # S9b — cần vùng thẻ (sau S9a)
 
-> **Phụ thuộc và phạm vi nghiệm thu:** SMT (Task 7) sửa ingestion của S2, đang `BLOCKED` ở `docs/STATUS.md` (CDC-01..14 cần nguồn thật). S9b chỉ nghiệm thu ở mức fixture; KPI-FEE-01 và KPI-FEE-03 trên nguồn thật `BLOCKED` cùng S2. Trước khi chốt decision 012 phải tra tài liệu chính thức Kafka Connect/Debezium (SMT trích trường từ JSON-string, chạy với Avro + Schema Registry, JSON không lọt vào Kafka/DLQ/log) và dán link vào decision.
+> **Phụ thuộc và phạm vi nghiệm thu:** SMT (Task 7) sửa ingestion của S2, đang `BLOCKED` ở `docs/STATUS.md` (CDC-01..14 cần nguồn thật). S9b chỉ nghiệm thu ở mức fixture; KPI-FEE-01 và KPI-FEE-03 trên nguồn thật `BLOCKED` cùng S2. Trước khi chốt decision 013 phải tra tài liệu chính thức Kafka Connect/Debezium (SMT trích trường từ JSON-string, chạy với Avro + Schema Registry, JSON không lọt vào Kafka/DLQ/log) và dán link vào decision.
 
-## Task 7: Decision 012 và SMT (một PR ingestion riêng, merge trước phần còn lại của S9b)
+## Task 7: Decision 013 và SMT (một PR ingestion riêng, merge trước phần còn lại của S9b)
 
 - [ ] **7.1** Rà 487 cột `column-policy.yaml` tìm cột quốc gia phát hành có sẵn (đã thấy chỉ có quốc gia merchant/billing, không đúng nghĩa); ghi kết quả vào decision.
-- [ ] **7.2** `docs/decisions/012-...md`: SMT Kafka Connect trích mã alpha-2 từ `payment_method_data` (đường JSON chính xác `card.card_issuing_country_code` như simulator ghi) rồi bỏ JSON; chứng minh JSON không lọt vào Kafka, DLQ, log. Thiếu trường thì giá trị NULL và `pricing_status = 'missing_region'`.
+- [ ] **7.2** `docs/decisions/013-...md`: SMT Kafka Connect trích mã alpha-2 từ `payment_method_data` (đường JSON chính xác `card.card_issuing_country_code` như simulator ghi) rồi bỏ JSON; chứng minh JSON không lọt vào Kafka, DLQ, log. Thiếu trường thì giá trị NULL và `pricing_status = 'missing_region'`.
 - [ ] **7.3** Cài SMT, `column-policy.yaml`, Avro và fixture, type map; mở rộng privacy canary đúng đường SMT; `reconcile` tính lại cùng giá trị; snapshot lại dữ liệu lịch sử. Gates: test CDC (`test-stack.sh unit`) và test PII.
 
 ## Task 8: `fee_revenue`

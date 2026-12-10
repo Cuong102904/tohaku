@@ -168,6 +168,15 @@ def test_cost_status_of_each_case(recon_env) -> None:  # noqa: F811
         ("tx_other", "m_1", date(2026, 4, 1), None, None, None, "no_cost_source"),
         ("tx_pending", "m_1", date(2026, 4, 1), expected, None, expected, "estimated_pending"),
     ]  # tx_test is gone: its merchant is is_test
+    # Plan task 6.5: the mart schema tests pass with the production guards on.
+    _dbt(
+        lake,
+        target,
+        "test",
+        "--select",
+        "marts",
+        variables={"as_of": "2026-04-03", "ci_guards": True},
+    )
 
 
 def test_pending_becomes_missing_in_file_after_due_date_with_same_inputs(recon_env) -> None:  # noqa: F811
