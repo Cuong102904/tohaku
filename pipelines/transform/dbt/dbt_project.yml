@@ -65,6 +65,15 @@ models:
       merchant_pricing:
         +materialized: table
         +on_table_exists: replace
+    marts:
+      # Fee and margin marts (spec 2026-12-08-fee-margin). Rebuilt in full on every run, like
+      # connector_cost; incremental only after the load measurement in the plan (Task 0.3).
+      # Tag `fee`, never `recon`: recon_dbt selects tag:recon, and a mart failure must not block
+      # record_recon_run (the S6 watermark).
+      +schema: marts
+      +materialized: table
+      +on_table_exists: replace
+      +tags: ['fee']
 
 seeds:
   tohaku_lake:

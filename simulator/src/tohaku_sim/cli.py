@@ -103,7 +103,7 @@ def _parser() -> argparse.ArgumentParser:
 # Answer files of a previous run; removed so an interrupted run never leaves them beside a partial index.
 # run_identity.json stays: a resume after a crash needs it.
 _STALE_ANSWER_FILES = ("run_info.csv", "expected_stats.json", "demo_orders.csv", "summary.md", "event_counts.csv")
-_SETTLE_ANSWER_FILES = ("recon_breaks.csv", "file_events.csv", "settlement_expected.csv.gz")
+_SETTLE_ANSWER_FILES = ("recon_breaks.csv", "file_events.csv", "settlement_expected.csv.gz", "fee_expected.csv")
 
 
 def _backfill(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:

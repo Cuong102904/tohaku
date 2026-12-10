@@ -149,3 +149,72 @@ def test_manifest_older_than_a_model_is_stale(tmp_path):
     model, manifest = _project(tmp_path)
     os.utime(model, (3_000, 3_000))
     assert manifest_is_stale(tmp_path, manifest)
+
+
+def test_fee_marts_are_their_own_asset_and_not_part_of_recon_dbt():
+    from tohaku_lake.assets_dbt import fee_dbt, recon_dbt
+
+    fee_keys = {key.to_user_string() for key in fee_dbt.keys}
+    assert fee_keys == {"marts/fee_cost", "marts/fee_variance"}
+    # recon_dbt selects tag:recon; a mart failure must never block record_recon_run
+    assert not any(key.path[0] == "marts" for key in recon_dbt.keys)
+
+
+def test_fee_marts_have_no_automation_condition():
+    from tohaku_lake.assets_dbt import fee_dbt
+
+    assert all(spec.automation_condition is None for spec in fee_dbt.specs)
+
+
+def test_recon_fee_job_runs_recon_first_and_carries_the_recon_tags():
+    from tohaku_lake.assets_dbt import RECON_DBT_RUN_TAGS, recon_fee_dbt_job
+    from tohaku_lake.definitions import recon_dbt_daily
+
+    assert dict(recon_fee_dbt_job.tags) == RECON_DBT_RUN_TAGS
+    assert recon_dbt_daily.job_name == "recon_fee_dbt_job"
+    from tohaku_lake.definitions import defs
+
+    resolved = defs.resolve_job_def("recon_fee_dbt_job")
+    graph_assets = {key.to_user_string() for key in resolved.asset_layer.executable_asset_keys}
+    assert {"core/recon_internal", "marts/fee_cost", "marts/fee_variance"} <= graph_assets
+
+
+def test_fee_dbt_reads_the_as_of_of_the_latest_recon_run(monkeypatch):
+    from datetime import date
+
+    from tohaku_lake import assets_dbt
+    from tohaku_lake.resources import LakeResource
+
+    lake = LakeResource(
+        trino_url="http://unused",
+        kafka_bootstrap="x",
+        topic_prefix="p",
+        sink_connector="s",
+        schema_prefix="test_x_",
+    )
+    seen = []
+    monkeypatch.setattr(
+        assets_dbt.trino, "query", lambda sql, url: seen.append(sql) or [(date(2026, 4, 6),)]
+    )
+    assert assets_dbt.recon_as_of(lake) == "2026-04-06"
+    assert "test_x_core.recon_run_input" in seen[0]
+
+
+def test_fee_dbt_refuses_a_recon_run_that_was_not_committed(monkeypatch):
+    import pytest
+
+    from tohaku_lake import assets_dbt
+    from tohaku_lake.resources import LakeResource
+
+    lake = LakeResource(
+        trino_url="http://unused",
+        kafka_bootstrap="x",
+        topic_prefix="p",
+        sink_connector="s",
+        schema_prefix="test_x_",
+    )
+    seen = []
+    monkeypatch.setattr(assets_dbt.trino, "query", lambda sql, url: seen.append(sql) or [(None,)])
+    with pytest.raises(RuntimeError, match="recon_run"):
+        assets_dbt.recon_as_of(lake)
+    assert "test_x_core.recon_run r ON r.run_id = i.run_id" in seen[0]
