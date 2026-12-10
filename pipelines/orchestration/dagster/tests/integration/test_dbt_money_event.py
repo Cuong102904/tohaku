@@ -19,12 +19,12 @@ from integration.test_dbt_recon import (
     _dbt,
     _ingest_stl,
     _run_recon_build,
-    _sb_line,
     _seed_refs,
     _sql_literal,
     _trino_ts_utc_literal,
     _write_file,
 )
+from integration.test_dbt_settlement import _sb_line
 from support.lake import LakeFixture
 from support.runid import new_run_id
 
@@ -426,7 +426,7 @@ def test_warn_tests_unit_x100_and_manual_multiple_without_captures(env) -> None:
     assert "gross_median_within_ratio_settlement_line" in out
     assert "manual_multiple_charged_has_captures_money_event" in out
     clean_out = _dbt(
-        lake, target, "test", "--select", "settlement_line", variables={"as_of": "2026-04-06"}
+        lake, target, "build", "--select", "settlement_line", variables={"as_of": "2026-04-06"}
     )
     assert "WARN 1 gross_median_within_ratio" not in clean_out
 

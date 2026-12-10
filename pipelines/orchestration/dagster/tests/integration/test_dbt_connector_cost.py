@@ -44,7 +44,8 @@ def test_connector_cost_v2_two_runs_same_result(lake_env) -> None:  # noqa: F811
     ingest_file(catalog, lake.raw_namespace, root, kestrel, datetime(2026, 4, 2, 23, 1, tzinfo=UTC))
 
     table = qualified("core", "connector_cost", lake.prefix)
-    build = ("build", "--select", "connector_cost")
+    # cautious: tests that also need money_event (not built here) stay out.
+    build = ("build", "--select", "connector_cost", "--indirect-selection", "cautious")
     _dbt(lake, target_dir, *build, variables={"as_of": "2026-04-10"})
     first = _rows(table)
     _dbt(lake, target_dir, *build, variables={"as_of": "2026-04-10"})
