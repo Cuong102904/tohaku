@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import hashlib
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from pyiceberg.catalog import Catalog
 
 from . import store
 from .common import RejectedFile
+from .fraud_report import parse_fraud_report
 from .ibis import parse_ibis
 from .reference import EXPECTED_HEADERS, ReferenceKind, parse_reference
 
@@ -42,37 +44,52 @@ def _hash_file(path: Path) -> str:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
-def _classify_path(
-    root: Path, path: Path
-) -> tuple[str, Literal["settlement", "reference"], str | None]:
+class LineSource(NamedTuple):
+    """A landing folder whose files are kept line by line in one ``raw`` table."""
+
+    kind: str
+    connector: str | None
+    table: str
+    parse: Callable[[str, bytes], Any]  # result has ``lines`` / ``sb_rows`` and ``bad_row_count``
+
+
+# Dispatch table (spec 2026-12-10 Lát A §4.1). ``reference/<kind>/`` is handled apart because its
+# connector (``ref_<kind>``, kept for the S8 models) and table come from the sub-folder.
+LINE_SOURCES: dict[str, LineSource] = {
+    "ibis": LineSource("settlement", "ibis", "ibis_stl_line", parse_ibis),
+    "fraud_reports": LineSource("fraud_report", None, "fraud_report_line", parse_fraud_report),
+}
+REFERENCE_DIR = "reference"
+UNKNOWN_KIND = "unknown"
+
+
+def _classify_path(root: Path, path: Path) -> tuple[str | None, str, str | None]:
+    """Return ``(connector, kind, ref_kind)``; an unlisted folder gives kind ``unknown``."""
     try:
         rel = path.relative_to(root)
     except ValueError:
         rel = path.resolve().relative_to(root.resolve())
 
     parts = rel.parts
-    if parts and parts[0] == "ibis":
-        return "ibis", "settlement", None
-    if len(parts) >= 3 and parts[0] == "reference":
+    if parts and parts[0] in LINE_SOURCES:
+        src = LINE_SOURCES[parts[0]]
+        return src.connector, src.kind, None
+    if len(parts) >= 3 and parts[0] == REFERENCE_DIR:
         return f"ref_{parts[1]}", "reference", parts[1]
-    raise ValueError(f"path {path} is not under ibis/ or reference/*/ of {root}")
+    return None, UNKNOWN_KIND, None
 
 
 def _iter_landing_candidates(root: Path) -> list[Path]:
-    candidates: list[Path] = []
-    ibis_dir = root / "ibis"
-    if ibis_dir.is_dir():
-        candidates.extend(
-            p for p in ibis_dir.rglob("*") if p.is_file() and not p.name.endswith(".tmp")
-        )
-    ref_root = root / "reference"
-    if ref_root.is_dir():
-        for subdir in ref_root.iterdir():
-            if subdir.is_dir():
-                candidates.extend(
-                    p for p in subdir.rglob("*") if p.is_file() and not p.name.endswith(".tmp")
-                )
-    return candidates
+    """Every file under each first-level folder of ``root`` (excluding ``*.tmp``)."""
+    if not root.is_dir():
+        return []
+    return [
+        p
+        for sub in root.iterdir()
+        if sub.is_dir()
+        for p in sub.rglob("*")
+        if p.is_file() and not p.name.endswith(".tmp")
+    ]
 
 
 def _seen_index(
@@ -105,7 +122,7 @@ def pending_files(
     seen: set[tuple[str, str, datetime]],
     known_hashes: dict[tuple[str, int, int], str] | None = None,
 ) -> list[tuple[Path, str]]:
-    """Find files under ``ibis/`` and ``reference/*/`` (excluding ``*.tmp``) not yet in ``seen``.
+    """Find files under every landing folder (excluding ``*.tmp``) not yet in ``seen``.
 
     Reuses ``known_hashes[(relative_path, mtime_ns, size_bytes)]`` without reading file bytes
     when present; computes sha256 only for new or modified files and returns ``(path, sha256)``
@@ -139,7 +156,7 @@ def pending_files(
 def _landing_record(
     *,
     file_name: str,
-    connector: str,
+    connector: str | None,
     kind: str,
     file_hash: str,
     size_bytes: int,
@@ -169,28 +186,32 @@ def _parse_payload(
     *,
     file_name: str,
     file_hash: str,
-    kind: Literal["settlement", "reference"],
+    kind: str,
     ref_kind: str | None,
     data: bytes,
     delivered_at: datetime,
     ingested_at: datetime,
     min_rows_by_kind: dict[str, int] | None = None,
 ) -> tuple[str, list[dict[str, Any]], int]:
-    if kind == "settlement":
-        parsed = parse_ibis(file_name, data)
+    if kind == UNKNOWN_KIND:
+        raise RejectedFile("unknown_source", f"{file_name!r} is not under a known landing folder")
+    line_source = next((s for s in LINE_SOURCES.values() if s.kind == kind), None)
+    if line_source is not None:
+        parsed = line_source.parse(file_name, data)
+        lines = getattr(parsed, "lines", None) or getattr(parsed, "sb_rows", ())
         rows = [
             {
                 "file_hash": file_hash,
                 "file_name": file_name,
-                "line_no": sb.line_no,
-                "raw_line": sb.raw_line,
-                "field_count": len(sb.fields),
-                "fields": list(sb.fields),
+                "line_no": line.line_no,
+                "raw_line": line.raw_line,
+                "field_count": len(line.fields),
+                "fields": list(line.fields),
                 "ingested_at": ingested_at,
             }
-            for sb in parsed.sb_rows
+            for line in lines
         ]
-        return "ibis_stl_line", rows, parsed.bad_row_count
+        return line_source.table, rows, parsed.bad_row_count
 
     if ref_kind not in EXPECTED_HEADERS:
         raise RejectedFile("bad_name", f"unknown reference kind {ref_kind!r}")

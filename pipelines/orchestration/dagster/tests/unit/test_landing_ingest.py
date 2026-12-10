@@ -128,6 +128,7 @@ def test_raw_tables_excluded_from_cdc_source_tables() -> None:
     assert RAW_TABLES == (
         "landing_file",
         "ibis_stl_line",
+        "fraud_report_line",
         "ref_connector_cost",
         "ref_business_calendar",
         "ref_fx_rate",
@@ -400,7 +401,9 @@ def test_poison_file_does_not_block_next(tmp_path: Path, monkeypatch: pytest.Mon
             raise RuntimeError("unexpected parser crash")
         return real_parse_ibis(name, data)
 
-    monkeypatch.setattr(ingest, "parse_ibis", flaky_parse)
+    monkeypatch.setitem(
+        ingest.LINE_SOURCES, "ibis", ingest.LINE_SOURCES["ibis"]._replace(parse=flaky_parse)
+    )
 
     seen, _ = load_seen_files(catalog, ns)
     pending = pending_files(root, seen)
@@ -679,3 +682,64 @@ def test_source3_ingest_sets_ref_connector_and_truncation_guard(tmp_path: Path) 
     )
     assert ingest_file(catalog, ns, root, f1, now, seen_rows=shared_seen).status == "loaded"
     assert ingest_file(catalog, ns, root, f2, now, seen_rows=shared_seen).status == "duplicate"
+
+
+FRAUD_HEADER = (
+    b"report_id,connector,connector_transaction_id,card_network,report_date,transaction_date,"
+    b"fraud_type,amount,currency\n"
+)
+
+
+def test_unknown_folder_rejected_and_next_file_still_loads(tmp_path: Path) -> None:
+    catalog = _temp_catalog(tmp_path)
+    ns = "raw"
+    ensure_tables(catalog, ns)
+    root = tmp_path / "landing"
+    delivered = datetime(2026, 4, 1, 6, 0, tzinfo=UTC)
+    now = datetime(2026, 4, 1, 6, 5, tzinfo=UTC)
+    stray = _write_landing_file(root / "mystery" / "x.csv", b"a,b\n1,2\n", delivered)
+    fraud = _write_landing_file(
+        root / "fraud_reports" / "fraud_report_2026-04-01.csv",
+        FRAUD_HEADER + b"frr_1,ibis,ctx_1,Visa,2026-04-01,2026-03-20,lost_stolen,150000,VND\n",
+        delivered + timedelta(seconds=1),
+    )
+    assert {p.name for p, _ in pending_files(root, set())} == {"x.csv", fraud.name}
+
+    seen: list[dict] = []
+    res = ingest_file(catalog, ns, root, stray, now, seen_rows=seen)
+    assert (res.status, res.reason) == ("rejected", "unknown_source")
+    assert ingest_file(catalog, ns, root, fraud, now, seen_rows=seen).status == "loaded"
+    by_name = {r["file_name"]: r for r in _table_rows(catalog, ns, "landing_file")}
+    assert by_name["x.csv"]["connector"] is None and by_name["x.csv"]["kind"] == "unknown"
+    assert (by_name[fraud.name]["connector"], by_name[fraud.name]["kind"]) == (None, "fraud_report")
+    (line,) = _table_rows(catalog, ns, "fraud_report_line")
+    assert line["line_no"] == 2 and line["fields"][0] == "frr_1" and line["field_count"] == 9
+
+
+def test_fraud_report_header_and_bad_rows(tmp_path: Path) -> None:
+    catalog = _temp_catalog(tmp_path)
+    ns = "raw"
+    ensure_tables(catalog, ns)
+    root = tmp_path / "landing"
+    delivered = datetime(2026, 4, 2, 6, 0, tzinfo=UTC)
+    now = datetime(2026, 4, 2, 6, 5, tzinfo=UTC)
+    wrong = _write_landing_file(
+        root / "fraud_reports" / "fraud_report_2026-04-02.csv",
+        b"report_id,connector\nfrr_1,ibis\n",
+        delivered,
+    )
+    assert ingest_file(catalog, ns, root, wrong, now, seen_rows=[]).reason == "schema_mismatch"
+    bad = _write_landing_file(
+        root / "fraud_reports" / "fraud_report_2026-04-03.csv",
+        FRAUD_HEADER
+        + b"frr_1,ibis,ctx_1,Visa,2026-04-03,2026-03-20,lost_stolen,150000,VND\n"
+        + b"frr_2,ibis,ctx_2,Visa,2026-04-03,2026-03-20,lost_stolen,12x34,VND\n"
+        + b"frr_3,ibis,ctx_3,Visa,2026-04-03,2026-03-20,lost_stolen,150000\n",
+        delivered,
+    )
+    res = ingest_file(catalog, ns, root, bad, now, seen_rows=[])
+    assert (res.status, res.rows, res.bad_rows) == ("loaded", 3, 2)
+    raw = sorted(r["raw_line"] for r in _table_rows(catalog, ns, "fraud_report_line"))
+    assert raw[2].endswith(",150000")  # kept verbatim
+    misnamed = _write_landing_file(root / "fraud_reports" / "fraud.csv", FRAUD_HEADER, delivered)
+    assert ingest_file(catalog, ns, root, misnamed, now, seen_rows=[]).reason == "bad_name"

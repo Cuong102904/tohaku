@@ -107,7 +107,8 @@ def _summarize_landing_rows(
     rejected_by_connector: dict[str, int] = {}
     newest_ts_by_connector: dict[str, float] = {}
     for row in rows:
-        connector = str(row.get("connector") or "")
+        # Files without a connector (fraud reports, unknown folders) are labelled by kind.
+        connector = str(row.get("connector") or row.get("kind") or "")
         if not connector:
             continue
         rejected_by_connector.setdefault(connector, 0)

@@ -20,6 +20,7 @@ from .reference import EXPECTED_HEADERS
 RAW_TABLES: tuple[str, ...] = (
     "landing_file",
     "ibis_stl_line",
+    "fraud_report_line",
     "ref_connector_cost",
     "ref_business_calendar",
     "ref_fx_rate",
@@ -42,6 +43,24 @@ def _build_reference_schema(columns: tuple[str, ...]) -> Schema:
     return Schema(*fields)
 
 
+def _line_schema() -> Schema:
+    """Raw line table: one row per data line of a file, values kept as text (decisions/009)."""
+    return Schema(
+        NestedField(1, "file_hash", StringType(), required=False),
+        NestedField(2, "file_name", StringType(), required=False),
+        NestedField(3, "line_no", LongType(), required=False),
+        NestedField(4, "raw_line", StringType(), required=False),
+        NestedField(5, "field_count", LongType(), required=False),
+        NestedField(
+            6,
+            "fields",
+            ListType(element_id=8, element_type=StringType(), element_required=False),
+            required=False,
+        ),
+        NestedField(7, "ingested_at", TimestamptzType(), required=False),
+    )
+
+
 RAW_SCHEMAS: dict[str, Schema] = {
     "landing_file": Schema(
         NestedField(1, "file_name", StringType(), required=False),
@@ -56,20 +75,8 @@ RAW_SCHEMAS: dict[str, Schema] = {
         NestedField(10, "row_count", LongType(), required=False),
         NestedField(11, "bad_row_count", LongType(), required=False),
     ),
-    "ibis_stl_line": Schema(
-        NestedField(1, "file_hash", StringType(), required=False),
-        NestedField(2, "file_name", StringType(), required=False),
-        NestedField(3, "line_no", LongType(), required=False),
-        NestedField(4, "raw_line", StringType(), required=False),
-        NestedField(5, "field_count", LongType(), required=False),
-        NestedField(
-            6,
-            "fields",
-            ListType(element_id=8, element_type=StringType(), element_required=False),
-            required=False,
-        ),
-        NestedField(7, "ingested_at", TimestamptzType(), required=False),
-    ),
+    "ibis_stl_line": _line_schema(),
+    "fraud_report_line": _line_schema(),
     "ref_connector_cost": _build_reference_schema(EXPECTED_HEADERS["connector_cost"]),
     "ref_business_calendar": _build_reference_schema(EXPECTED_HEADERS["business_calendar"]),
     "ref_fx_rate": _build_reference_schema(EXPECTED_HEADERS["fx_rate"]),

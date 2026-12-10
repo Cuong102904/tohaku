@@ -8,6 +8,8 @@ sources:
         description: "Nhật ký file đã nạp từ landing (chỉ ghi thêm; trạng thái loaded, rejected, duplicate)."
       - name: ibis_stl_line
         description: "Các dòng SB nguyên văn từ file settlement STL của Ibis."
+      - name: fraud_report_line
+        description: "Các dòng dữ liệu nguyên văn của file fraud report hằng ngày (docs/05 §7.4)."
       - name: ref_connector_cost
         description: "Ảnh chụp thô của bảng biểu phí connector_cost nạp từ landing."
       - name: ref_business_calendar
