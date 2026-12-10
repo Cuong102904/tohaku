@@ -243,4 +243,7 @@ Compaction bảng `core` theo Lát A §9. **Bảng `raw` của landing** (`ibis_
 
 ## Findings khi xây
 
-(để trống, builder ghi)
+- **BLOCKED (2026-12-10): spike Debezium 3.3.2 và mọi kiểm `test-stack.sh source`.** Không có `TOHAKU_SOURCE_HANDOFF_FILE`, nên chưa chạy converter với `pgoutput` ở snapshot, streaming, incremental snapshot, và chưa kiểm được GIẢ ĐỊNH §3.1 (converter nhận cột `jsonb` qua SPI). Mới có JUnit và `mvn -B verify` (Docker `maven:3.9-eclipse-temurin-21`). Chưa được dùng converter ở môi trường thật trước khi spike đạt; nếu không đạt thì chuyển T3 qua một sửa spec.
+- Xác minh: `card_issuing_country_code` có trong `AdditionalCardInfo` ở Hyperswitch `1592793` (`crates/api_models/src/payments.rs:4231`, cạnh `card_issuing_country` ở dòng 4230), nên không cần bảng ánh xạ tên → mã.
+- Converter tự lọc theo `dataCollection()` và `name()` (chỉ `public.payment_attempt.payment_method_data`), ngoài `selector` của connector; đầu ra phải đúng hai chữ cái hoa, ngược lại NULL và tăng bộ đếm.
+- Tên thuộc tính `<tên>.selector` của Debezium 3.3 chưa kiểm trên worker thật (BLOCKED như trên).
