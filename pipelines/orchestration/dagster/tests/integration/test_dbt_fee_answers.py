@@ -38,10 +38,17 @@ from tohaku_lake.sources import qualified
 
 pytestmark = pytest.mark.lake
 
+# Cache of the real VCB rates and the MCC list (gitignored); the simulator fetches what is missing.
+_SIM_CACHE_DIR = Path(__file__).resolve().parents[5] / ".data" / "vendor"
 _THRESHOLD = 1  # default var fee_variance_threshold_minor
 
 
-def _load_world(dsn, producer, sink, lake, tmp_path: Path) -> Path:
+def _load_world(dsn, producer, sink, lake, tmp_path: Path, *, source3: bool = False) -> Path:
+    """Backfill + settle, stream the CDC tables, ingest landing files, build core.
+
+    ``source3`` adds the S8 reference files (``tohaku-sim reference``) and the merchant_account
+    stream, which the S8 data-quality test (plan task 0.2) needs on top of the S9a world.
+    """
     answers_dir = tmp_path / "answers"
     landing_dir = tmp_path / "landing"
     sim = _simulator_cmd()
@@ -76,6 +83,22 @@ def _load_world(dsn, producer, sink, lake, tmp_path: Path) -> Path:
         ],
         check=True,
     )
+    if source3:
+        subprocess.run(
+            [
+                *sim,
+                "reference",
+                "--dsn",
+                dsn,
+                "--landing-dir",
+                str(landing_dir),
+                "--cache-dir",
+                str(_SIM_CACHE_DIR),
+                "--answers-dir",
+                str(answers_dir),
+            ],
+            check=True,
+        )
     with psycopg2.connect(dsn) as conn:
         n_intent, lsn = _stream_oltp_table(
             conn,
@@ -101,6 +124,19 @@ def _load_world(dsn, producer, sink, lake, tmp_path: Path) -> Path:
             "modified_at, merchant_connector_id",
             start_lsn=lsn,
         )
+        n_merchant = 0
+        if source3:
+            n_merchant, _ = _stream_oltp_table(
+                conn,
+                producer,
+                "merchant_account",
+                ("merchant_id",),
+                "modified_at, merchant_id",
+                start_lsn=lsn + 1_000_000,
+            )
+    if source3:
+        assert n_merchant > 0, "the simulator must have written merchant_account rows"
+        sink.wait_commit("merchant_account", n_merchant, timeout_s=600)
     sink.wait_commit("payment_intent", n_intent, timeout_s=600)
     sink.wait_commit("payment_attempt", n_attempt, timeout_s=600)
     sink.wait_commit("merchant_connector_account", n_mca, timeout_s=600)
