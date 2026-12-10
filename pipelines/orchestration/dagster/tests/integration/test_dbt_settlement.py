@@ -54,6 +54,7 @@ def _sb_line(
     currency: str = "VND",
     fee: str = "200",
     completed_at: str = "2026-04-01T01:00:00Z",
+    parent_ref: str = "",
 ) -> str:
     buf = io.StringIO()
     writer = csv.writer(buf, quoting=csv.QUOTE_NONNUMERIC, lineterminator="")
@@ -62,8 +63,8 @@ def _sb_line(
             "SB",
             tx_id,
             "",
-            "",
-            "",
+            parent_ref,
+            "TXN" if parent_ref else "",
             event_code,
             "2026-04-01T00:00:00Z",
             completed_at,
@@ -870,7 +871,9 @@ def test_as_of_required_and_reference_tables_and_ci_guards(lake_env) -> None:
     # 5. SCD2 overlap test catches overlapping rows in connector_cost
     trino.execute(
         f"INSERT INTO {cost_tbl} VALUES "
-        "('ibis', 'Visa', NULL, NULL, DECIMAL '2.1000', 1000, 'VND', 3, DATE '2026-03-15', DATE '2026-04-10', 'simulated', TIMESTAMP '2026-04-21 00:00:00 UTC')",
+        "('ibis', 'Visa', NULL, NULL, 'BLENDED', DECIMAL '2.1000', NULL, NULL, NULL, 1000, DECIMAL '0', 0, "
+        "'VND', 3, 7, 'Asia/Ho_Chi_Minh', DATE '2026-03-15', DATE '2026-04-10', 'simulated', "
+        "TIMESTAMP '2026-04-21 00:00:00 UTC')",
         SETTINGS.trino_url,
     )
     overlap_out = _dbt(
@@ -927,3 +930,81 @@ def test_as_of_required_and_reference_tables_and_ci_guards(lake_env) -> None:
     assert "ibis_card_network_has_cost" in missing_cost_out and "FAIL 1" in missing_cost_out, (
         missing_cost_out
     )
+
+
+def test_settlement_line_v2_event_codes_rejected_and_two_runs(lake_env) -> None:
+    """Spec 2026-12-10 Lát A §5.1: code map, signs, refs, per-currency payout, rejected view."""
+    lake, catalog, root, target_dir = lake_env
+    delivered = datetime(2026, 4, 1, 23, 0, tzinfo=UTC)
+    _seed_reference_snapshots(catalog, lake.raw_namespace, root, delivered)
+    lines = [
+        _sb_line("ctx_1", gross="100000", fee="3250"),
+        _sb_line(
+            "rf_1", event_code="I0002", direction="DR", gross="40000", fee="0", parent_ref="ctx_1"
+        ),
+        _sb_line(
+            "dp_1", event_code="I0003", direction="DR", gross="50000", fee="0", parent_ref="ctx_1"
+        ),
+        _sb_line(
+            "dp_1", event_code="I0004", direction="DR", gross="0", fee="250000", parent_ref="ctx_1"
+        ),
+        _sb_line(
+            "dp_1", event_code="I0005", direction="CR", gross="50000", fee="0", parent_ref="ctx_1"
+        ),
+        _sb_line("ctx_usd", gross="1000", currency="USD", fee="30"),
+        _sb_line("odd_1", event_code="I9999", gross="10", fee="0"),
+        # VND net = 100000 - 3250 - 40000 - 50000 - 250000 + 50000 = -193250 (payout CR);
+        # USD net = 970; the unknown-code line is outside settlement_line, so not in payout.
+        _sb_line("", event_code="I0400", direction="CR", gross="193250", fee="0"),
+        _sb_line("", event_code="I0400", direction="DR", gross="970", currency="USD", fee="0"),
+    ]
+    stl = _make_stl(
+        batch_id="20260402",
+        part=1,
+        sb_raw_lines=lines,
+        sf=(100000 + 50000 + 1000 + 10 + 193250, 40000 + 50000 + 970, 3250 + 250000 + 30),
+    )
+    path = _write_file(root / "ibis" / "STL-20260402.01.002.CSV", stl, delivered)
+    ingest_file(catalog, lake.raw_namespace, root, path, delivered + timedelta(minutes=2))
+
+    build = (
+        "build",
+        "--select",
+        "+settlement_line",
+        "settlement_line_rejected",
+        "connector_cost",
+        "business_calendar",
+    )
+    out = _dbt(lake, target_dir, *build, variables={"as_of": "2026-04-10"})
+    assert "WARN" in out and "has_no_rows_settlement_line_rejected" in out
+    assert "batch_net_equals_payout" in out and "WARN 1 batch_net_equals_payout" not in out
+
+    table = qualified("core", "settlement_line", lake.prefix)
+    query = (
+        f"SELECT event_type, external_ref, parent_ref, gross_minor, fee_total_minor, net_minor, "
+        f"currency, fee_currency, net_currency, fee_interchange_minor, fx_rate FROM {table} ORDER BY line_no"
+    )
+    rows = trino.query(query, SETTINGS.trino_url)
+    assert [r[:6] for r in rows] == [
+        ("settled", "ctx_1", None, 100000, 3250, 96750),
+        ("refund", "rf_1", "ctx_1", -40000, 0, -40000),
+        ("chargeback", "dp_1", "ctx_1", -50000, 0, -50000),
+        ("chargeback_fee", "dp_1", "ctx_1", 0, 250000, -250000),
+        ("chargeback_reversal", "dp_1", "ctx_1", 50000, 0, 50000),
+        ("settled", "ctx_usd", None, 1000, 30, 970),
+        ("payout", None, None, 193250, 0, 193250),
+        ("payout", None, None, -970, 0, -970),
+    ]
+    assert all(r[6] == r[7] == r[8] and r[9] is None and r[10] is None for r in rows)
+
+    rejected = trino.query(
+        f"SELECT event_code, external_ref, reject_reason "
+        f"FROM {qualified('core', 'settlement_line_rejected', lake.prefix)}",
+        SETTINGS.trino_url,
+    )
+    assert rejected == [("I9999", "odd_1", "unknown_event_code")]
+    # No line lost: valid raw lines of the current batch = settlement_line + rejected.
+    assert len(rows) + len(rejected) == len(lines)
+
+    _dbt(lake, target_dir, *build, variables={"as_of": "2026-04-10"})
+    assert trino.query(query, SETTINGS.trino_url) == rows

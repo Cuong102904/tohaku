@@ -83,20 +83,11 @@ deduped_raw_lines AS (
 
 valid_lines AS (
   SELECT
-    file_hash,
-    line_no,
-    fields
-  FROM deduped_raw_lines
-  WHERE field_count = 21
-    AND cardinality(fields) = 21
-    AND element_at(fields, 5) IN ('I0001', 'I0400')
-    AND element_at(fields, 8) IN ('CR', 'DR')
-    AND element_at(fields, 10) IS NOT NULL
-    AND element_at(fields, 10) <> ''
-    AND regexp_like(element_at(fields, 9), '^[0-9]+$')
-    AND regexp_like(element_at(fields, 12), '^[0-9]+$')
-    AND TRY_CAST(element_at(fields, 9) AS bigint) IS NOT NULL
-    AND TRY_CAST(element_at(fields, 12) AS bigint) IS NOT NULL
+    l.file_hash,
+    l.line_no,
+    l.fields
+  FROM deduped_raw_lines l
+  WHERE {{ ibis_line_is_valid('l') }}
 ),
 
 part_after_part_one AS (
@@ -150,17 +141,18 @@ parsed AS (
     CAST(date_parse(f.batch_id, '%Y%m%d') AS date) AS settlement_date,
     f.batch_id,
     f.part,
-    CASE element_at(l.fields, 5)
-      WHEN 'I0001' THEN 'settled'
-      WHEN 'I0400' THEN 'payout'
-    END AS event_type,
+    element_at(l.fields, 5) AS event_code,
+    {{ ibis_event_type('element_at(l.fields, 5)') }} AS event_type,
     NULLIF(element_at(l.fields, 1), '') AS external_ref,
+    NULLIF(element_at(l.fields, 3), '') AS parent_ref,
+    -- Sign seen from the PSP balance at Ibis: CR adds, DR removes (a payout is negative).
     CASE element_at(l.fields, 8)
       WHEN 'CR' THEN CAST(element_at(l.fields, 9) AS bigint)
       WHEN 'DR' THEN -CAST(element_at(l.fields, 9) AS bigint)
     END AS gross_minor,
     element_at(l.fields, 10) AS currency,
     CAST(element_at(l.fields, 12) AS bigint) AS fee_total_minor,
+    COALESCE(NULLIF(element_at(l.fields, 13), ''), element_at(l.fields, 10)) AS fee_currency,
     f.file_name,
     l.line_no,
     f.delivered_at
@@ -169,6 +161,8 @@ parsed AS (
     ON l.file_hash = f.file_hash
 )
 
+-- Column order of settlement_line v2 (spec 2026-12-10 Lát A §5.1), plus event_code for the
+-- rejected view. Ibis has no fee components, merchant_ref, source_line_id or fx_rate.
 SELECT
   connector,
   settlement_date,
@@ -176,11 +170,21 @@ SELECT
   part,
   event_type,
   external_ref,
+  parent_ref,
+  CAST(NULL AS varchar) AS merchant_ref,
+  CAST(NULL AS varchar) AS source_line_id,
   gross_minor,
   currency,
   fee_total_minor,
+  CAST(NULL AS bigint) AS fee_interchange_minor,
+  CAST(NULL AS bigint) AS fee_scheme_minor,
+  CAST(NULL AS bigint) AS fee_markup_minor,
+  fee_currency,
   gross_minor - fee_total_minor AS net_minor,
+  currency AS net_currency,
+  CAST(NULL AS decimal(18, 8)) AS fx_rate,
   file_name,
   line_no,
-  delivered_at
+  delivered_at,
+  event_code
 FROM parsed
