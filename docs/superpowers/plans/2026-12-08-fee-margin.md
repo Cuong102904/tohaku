@@ -18,13 +18,13 @@ Task S9 "phí và biên" xong khi cả 4 KPI của `docs/02` §7 có mart chạy
 
 | # | Tiêu chí | Bằng chứng | Trạng thái |
 |---|---|---|---|
-| A1 | KPI-FEE-02: `marts.fee_cost` đủ 5 `cost_status`, thay ước tính bằng phí thật khi file về | `test_dbt_fee.py` 8 passed | Đạt |
+| A1 | KPI-FEE-02: `marts.fee_cost` đủ 5 `cost_status`, thay ước tính bằng phí thật khi file về | `test_dbt_fee.py` 9 passed (2026-12-10) | Đạt |
 | A2 | KPI-FEE-04: `marts.fee_variance` chỉ giữ chênh lệch trên ngưỡng | `test_dbt_fee.py` | Đạt |
 | A3 | Idempotent: cùng đầu vào và `as_of` cho cùng kết quả; dòng không còn đủ điều kiện biến mất | `test_dbt_fee.py` | Đạt |
 | A4 | Không phá S6 | recon test 22 + 19 passed | Đạt |
 | A5 | Dagster: `recon_fee_dbt_job`, lỗi mart không chặn watermark S6 | unit Dagster 384 passed | Đạt |
 | A6 | **Khớp đáp án độc lập của simulator** (`fee_expected.csv`, `recon_breaks.csv`) trên dữ liệu `tohaku-sim settle` | `test_dbt_fee_answers.py` 1 passed | Đạt (2026-12-10) |
-| A7 | `dbt test --select marts` với `ci_guards` (6.5); `assert_source3_dq` của S8 (0.2) | `test_dbt_fee.py` 8 passed | 6.5 đạt; `assert_source3_dq` **chưa** (cần dữ liệu nguồn 3 đầy đủ, thuộc verify S8) |
+| A7 | `dbt test --select marts` với `ci_guards` (6.5); `assert_source3_dq` của S8 (0.2) | `test_dbt_fee.py` 9 passed; `test_dbt_source3_dq.py` 1 passed | Đạt (2026-12-10) |
 | A8 | Đo tải, chốt full-recompute hay incremental | Task 0.3, spec §7.1 | Đạt: full-recompute chịu khoảng 1 triệu attempt ở Trino cỡ dev, 11 triệu ở 5 GB/node; giới hạn chung với S6 là `stg_payment_attempt` (task riêng) |
 | A9 | Chủ repo xác nhận tách lát và sửa `docs/05` | Task 0.1 | Đạt (2026-12-10) |
 
@@ -54,7 +54,7 @@ S9a chỉ được đổi `IN PROGRESS` thành `DONE` trong `docs/STATUS.md` khi
 ## Task 0: Cổng (làm trước mọi task)
 
 - [x] **0.1** (chủ repo đồng ý cả hai, 2026-12-10) Chủ repo xác nhận spec §8.7 (tách lát) và §8.8 (sửa `docs/05` theo code). Chưa xác nhận thì dừng; Task 1.2 và Task 2 đã làm trước nên đánh dấu "chờ 0.1", làm lại nếu chủ repo chọn hướng khác (vd. chi phí phụ thuộc vùng).
-- [ ] **0.2** (S6 đã chạy xanh 2026-12-09, xem STATUS; còn `dbt test ... assert_source3_dq` của S8 và S3/S4) Chạy lại verify S6, S8 và các phần S9a dùng, ghi vào `docs/STATUS.md`. **Task 3 trở đi chỉ bắt đầu khi xanh**:
+- [x] **0.2** (2026-12-10: S6 `test_dbt_recon.py` 22 passed; `assert_source3_dq` xanh trên dữ liệu simulator nạp thật bằng `test_dbt_source3_dq.py` 1 passed, 14 phút 51 giây, có đối chứng âm; `test_dbt_recon_history/settlement/recon_verify_lake/recon_ibis_e2e` không chạy lại vì không đổi model recon nào, kết quả 2026-12-09 còn nguyên. S3/S4 vẫn `UNVERIFIED`, không chạy: S9a phụ thuộc phần đó, xem STATUS) Chạy lại verify S6, S8 và các phần S9a dùng, ghi vào `docs/STATUS.md`. **Task 3 trở đi chỉ bắt đầu khi xanh**:
   - `uv run --project pipelines/orchestration/dagster pytest pipelines/orchestration/dagster/tests/integration/test_dbt_recon.py pipelines/orchestration/dagster/tests/integration/test_recon_ibis_e2e.py pipelines/orchestration/dagster/tests/integration/test_dbt_recon_history.py pipelines/orchestration/dagster/tests/integration/test_dbt_settlement.py pipelines/orchestration/dagster/tests/integration/test_recon_verify_lake.py -q` (kỳ vọng: `N passed`, 0 failed)
   - `dbt test --select fx_rate mcc merchant_profile merchant_pricing assert_source3_dq --vars '{"ci_guards": true}'` (kỳ vọng: 0 error)
   - S3 và S4 đang `UNVERIFIED` ở STATUS: chạy `lake-integration.yml` đầy đủ (hoặc ghi rõ lát S9 phụ thuộc phần chưa kiểm).
