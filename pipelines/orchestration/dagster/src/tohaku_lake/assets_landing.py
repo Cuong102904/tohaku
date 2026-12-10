@@ -30,6 +30,7 @@ from dagster import (
 from . import assets_dbt
 from .assets_dbt import SCHEDULE_STATUS
 from .landing import fx_rate_daily, ingest, store
+from .landing.contracts import source_of
 from .landing.ingest import load_seen_files, pending_files
 from .landing.store import RAW_TABLES, ensure_tables
 from .resources import LakeResource
@@ -122,6 +123,26 @@ def _summarize_landing_rows(
     return rejected_by_connector, newest_ts_by_connector
 
 
+def _summarize_by_source(
+    rows: list[dict[str, Any]],
+) -> tuple[dict[str, dict[str, int]], dict[str, float]]:
+    """Rejected counts by ``source -> reason`` and newest loaded timestamp by contract source."""
+    rejected: dict[str, dict[str, int]] = {}
+    newest: dict[str, float] = {}
+    for row in rows:
+        source = source_of(row.get("connector"), row.get("kind"))
+        if source is None:
+            continue
+        if row.get("status") == "rejected":
+            reasons = rejected.setdefault(source, {})
+            reason = str(row.get("reject_reason") or "unknown")
+            reasons[reason] = reasons.get(reason, 0) + 1
+        elif row.get("status") == "loaded" and row.get("delivered_at") is not None:
+            ts = store.require_aware_utc(row["delivered_at"], "delivered_at").timestamp()
+            newest[source] = max(newest.get(source, ts), ts)
+    return rejected, newest
+
+
 @multi_asset(specs=LANDING_SPECS, name="landing_ingest", pool=LANDING_POOL)
 def landing_ingest(
     context: AssetExecutionContext, lake: LakeResource
@@ -166,6 +187,8 @@ def landing_ingest(
     all_rows = store.read_landing_files(catalog, raw_ns)
     rejected_by_connector, newest_ts_by_connector = _summarize_landing_rows(all_rows)
 
+    rejected_by_source, newest_ts_by_source = _summarize_by_source(all_rows)
+
     for table in RAW_TABLES:
         metadata: dict[str, Any] = {
             "run_files_processed": len(results),
@@ -178,6 +201,8 @@ def landing_ingest(
             metadata["newest_loaded_timestamp_by_connector"] = MetadataValue.json(
                 newest_ts_by_connector
             )
+            metadata["rejected_files_by_source_reason"] = MetadataValue.json(rejected_by_source)
+            metadata["newest_loaded_timestamp_by_source"] = MetadataValue.json(newest_ts_by_source)
         yield MaterializeResult(asset_key=AssetKey(["raw", table]), metadata=metadata)
 
 
