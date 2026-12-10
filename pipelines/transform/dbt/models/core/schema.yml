@@ -99,6 +99,7 @@ models:
     description: "Biểu phí acquirer (SCD2) từ ảnh chụp mới nhất giao tới hết ngày as_of giờ VN."
     data_tests:
       - scd2_no_overlap
+      - ic_plus_plus_components_sum
       - ibis_card_network_has_cost:
           config:
             enabled: "{{ var('ci_guards', false) | as_bool }}"
@@ -110,12 +111,30 @@ models:
         data_tests: [not_null]
       - name: expected_fee_pct
         data_tests: [not_null]
+      - name: pricing_model
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['BLENDED', 'IC_PLUS_PLUS']
       - name: expected_fixed_fee_minor
+        data_tests: [not_null]
+      - name: fx_fee_pct
+        data_tests: [not_null]
+      - name: chargeback_fee_minor
         data_tests: [not_null]
       - name: currency
         data_tests: [not_null]
       - name: settlement_delay_days
         data_tests: [not_null]
+      - name: new_merchant_delay_days
+        data_tests: [not_null]
+      - name: day_cutoff_tz
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['Asia/Ho_Chi_Minh', 'UTC']
       - name: effective_from
         data_tests: [not_null]
       - name: data_origin

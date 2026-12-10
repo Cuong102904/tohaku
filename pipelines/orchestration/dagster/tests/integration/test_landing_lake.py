@@ -136,10 +136,10 @@ def test_tables_visible_to_trino(lake_run: LakeFixture, tmp_path: Path) -> None:
     _write_file(
         root / "reference" / "connector_cost" / "connector_cost_20260401.csv",
         (
-            b"connector,card_scheme,region_type,card_funding,expected_fee_pct,"
-            b"expected_fixed_fee_minor,currency,settlement_delay_days,effective_from,"
+            b"connector,card_scheme,region_type,card_funding,pricing_model,expected_fee_pct,interchange_pct,scheme_fee_pct,markup_pct,"
+            b"expected_fixed_fee_minor,fx_fee_pct,chargeback_fee_minor,currency,settlement_delay_days,new_merchant_delay_days,day_cutoff_tz,effective_from,"
             b"effective_to,data_origin\n"
-            b"ibis,Visa,,,1.8500,0,VND,3,2026-01-01,,reference_pattern\n"
+            b"ibis,Visa,,,BLENDED,1.8500,,,,0,0,0,VND,3,7,Asia/Ho_Chi_Minh,2026-01-01,,reference_pattern\n"
         ),
         t2,
     )
@@ -212,3 +212,78 @@ def test_tables_visible_to_trino(lake_run: LakeFixture, tmp_path: Path) -> None:
         settings.trino_url,
     )
     assert cal_rows == [("2026-04-30", "false", "Reunification Day")]
+
+
+def test_schema_evolution_adds_v2_connector_cost_columns(
+    lake_run: LakeFixture, tmp_path: Path
+) -> None:
+    """A raw.ref_connector_cost created with the v1 header gains the v2 columns (Lát A §3.3)."""
+    from pyiceberg.schema import Schema
+    from pyiceberg.types import NestedField, StringType, TimestamptzType
+
+    settings = Settings.from_env()
+    catalog = rest_catalog(settings=settings)
+    raw_ns = lake_run.raw_namespace
+    v1_columns = (
+        "connector",
+        "card_scheme",
+        "region_type",
+        "card_funding",
+        "expected_fee_pct",
+        "expected_fixed_fee_minor",
+        "currency",
+        "settlement_delay_days",
+        "effective_from",
+        "effective_to",
+        "data_origin",
+    )
+    v1_schema = Schema(
+        NestedField(1, "file_hash", StringType(), required=False),
+        NestedField(2, "delivered_at", TimestamptzType(), required=False),
+        NestedField(3, "ingested_at", TimestamptzType(), required=False),
+        *(
+            NestedField(i, c, StringType(), required=False)
+            for i, c in enumerate(v1_columns, start=4)
+        ),
+    )
+    catalog.create_namespace_if_not_exists(raw_ns)
+    v1_table = catalog.create_table(f"{raw_ns}.ref_connector_cost", schema=v1_schema)
+    import pyarrow as pa
+
+    old_row = {
+        "file_hash": "old",
+        "delivered_at": datetime(2026, 1, 1, tzinfo=UTC),
+        "ingested_at": datetime(2026, 1, 1, tzinfo=UTC),
+        **{c: "x" for c in v1_columns},
+    }
+    v1_table.append(pa.Table.from_pylist([old_row], schema=v1_table.schema().as_arrow()))
+
+    ensure_tables(catalog, raw_ns)
+    ensure_tables(catalog, raw_ns)  # idempotent: the second call changes nothing
+
+    root = tmp_path / "landing"
+    delivered = datetime(2026, 4, 1, 23, 0, tzinfo=UTC)
+    cost = _write_file(
+        root / "reference" / "connector_cost" / "connector_cost_20260401.csv",
+        (
+            b"connector,card_scheme,region_type,card_funding,pricing_model,expected_fee_pct,"
+            b"interchange_pct,scheme_fee_pct,markup_pct,expected_fixed_fee_minor,fx_fee_pct,"
+            b"chargeback_fee_minor,currency,settlement_delay_days,new_merchant_delay_days,"
+            b"day_cutoff_tz,effective_from,effective_to,data_origin\n"
+            b"ibis,Visa,,,BLENDED,2.1000,,,,1000,0,300000,VND,3,7,Asia/Ho_Chi_Minh,"
+            b"2025-10-01,,reference_pattern\n"
+        ),
+        delivered,
+    )
+    assert (
+        ingest_file(catalog, raw_ns, root, cost, delivered + timedelta(minutes=1)).status
+        == "loaded"
+    )
+
+    rows = trino.query(
+        f"SELECT file_hash, chargeback_fee_minor, day_cutoff_tz, pricing_model "
+        f"FROM {qualified('raw', 'ref_connector_cost', lake_run.prefix)} ORDER BY file_hash = 'old' DESC",
+        settings.trino_url,
+    )
+    assert tuple(rows[0]) == ("old", None, None, None)
+    assert tuple(rows[1][1:]) == ("300000", "Asia/Ho_Chi_Minh", "BLENDED")

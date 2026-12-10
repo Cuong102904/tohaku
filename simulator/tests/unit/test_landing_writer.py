@@ -11,7 +11,7 @@ import pytest
 from tohaku_sim.clock import VN_TZ
 from tohaku_sim.rng import Domain, rng_for
 from tohaku_sim.world.connector_cost import IBIS_COST
-from tohaku_sim.writers.landing import export_reference, write_atomic
+from tohaku_sim.writers.landing import CONNECTOR_COST_COLUMNS, export_reference, write_atomic
 
 
 def test_write_atomic_sets_mtime_and_leaves_no_tmp(tmp_path: Path) -> None:
@@ -52,25 +52,16 @@ def test_reference_csv_columns(tmp_path: Path) -> None:
         cost_header = next(reader)
         cost_rows = list(reader)
 
-    assert cost_header == [
-        "connector",
-        "card_scheme",
-        "region_type",
-        "card_funding",
-        "expected_fee_pct",
-        "expected_fixed_fee_minor",
-        "currency",
-        "settlement_delay_days",
-        "effective_from",
-        "effective_to",
-        "data_origin",
-    ]
+    assert tuple(cost_header) == CONNECTOR_COST_COLUMNS
+    assert cost_header[-1] == "data_origin"
     assert len(cost_rows) == len(IBIS_COST)
-    by_scheme = {r[1]: r for r in cost_rows}
-    assert by_scheme["Visa"][10] == "reference_pattern"
-    assert by_scheme["Mastercard"][10] == "reference_pattern"
-    assert by_scheme["Napas"][10] == "simulated"
-    assert by_scheme["JCB"][10] == "simulated"
+    by_scheme = {r[1]: dict(zip(cost_header, r, strict=True)) for r in cost_rows}
+    assert by_scheme["Visa"]["data_origin"] == "reference_pattern"
+    assert by_scheme["Mastercard"]["data_origin"] == "reference_pattern"
+    assert by_scheme["Napas"]["data_origin"] == "simulated"
+    assert by_scheme["JCB"]["data_origin"] == "simulated"
+    assert {r["pricing_model"] for r in by_scheme.values()} == {"BLENDED"}
+    assert {r["day_cutoff_tz"] for r in by_scheme.values()} == {"Asia/Ho_Chi_Minh"}
     assert all(r[2] == "" and r[3] == "" for r in cost_rows)
 
     with open(cal_path, newline="", encoding="utf-8") as f:
@@ -102,98 +93,81 @@ def test_settle_rng_domain_distinct_from_backfill() -> None:
     assert settle_draws == list(rng_for(42, Domain.SETTLE).random(5))
 
 
-def test_settle_cli_requires_dsn(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    from tohaku_sim.cli import main
+def _ledger_events(n: int, days: int) -> list:
+    from tohaku_sim.settle.plan import LedgerEvent
+
+    return [
+        LedgerEvent(
+            event_type="settled",
+            connector="ibis",
+            external_ref=f"IBIS{i:013d}",
+            parent_ref=f"IBIS{i:013d}",
+            merchant_id="m_01",
+            card_network="Visa",
+            amount_minor=100_000 + i * 1_000,
+            currency="VND",
+            event_at_utc=datetime(2026, 3, 16 + (i % days), 4, 0, tzinfo=UTC),
+        )
+        for i in range(n)
+    ]
+
+
+def _no_postgres(*_args, **_kwargs):
+    raise AssertionError("settle must not open the OLTP (decisions/012)")
+
+
+def test_settle_cli_needs_no_dsn_and_never_opens_postgres(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from tohaku_sim import cli
 
     monkeypatch.delenv("TOHAKU_OLTP_DSN", raising=False)
-    with pytest.raises(SystemExit) as exc:
-        main(["settle", "--landing-dir", str(tmp_path / "landing"), "--answers-dir", str(tmp_path / "answers")])
-    assert exc.value.code == 2
+    monkeypatch.setattr(cli.psycopg, "connect", _no_postgres)
+    monkeypatch.setattr(cli, "read_ledger_events", lambda answers_dir, connector: _ledger_events(25, 5))
+    assert cli.main(["settle", "--landing-dir", str(tmp_path / "landing"), "--answers-dir", str(tmp_path / "a")]) == 0
 
 
 def test_settle_cli_truncate_and_refuse(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys) -> None:
-    import contextlib
-
     from tohaku_sim import cli
-    from tohaku_sim.settle.plan import Capture
 
-    captures = [
-        Capture(
-            attempt_id=f"att_{i:03d}",
-            connector_transaction_id=f"IBIS{i:013d}",
-            merchant_id="m_01",
-            amount_minor=100_000 + i * 1_000,
-            currency="VND",
-            card_network="Visa",
-            captured_at_utc=datetime(2026, 3, 16 + (i % 5), 4, 0, tzinfo=UTC).replace(tzinfo=None),
-        )
-        for i in range(25)
-    ]
-
-    @contextlib.contextmanager
-    def _fake_connect(dsn: str):
-        yield object()
-
-    monkeypatch.setenv("TOHAKU_OLTP_DSN", "postgresql://fake/db")
-    monkeypatch.setattr(cli.psycopg, "connect", _fake_connect)
-    monkeypatch.setattr(cli, "read_ibis_captures", lambda conn: captures)
+    monkeypatch.setattr(cli.psycopg, "connect", _no_postgres)
+    monkeypatch.setattr(cli, "read_ledger_events", lambda answers_dir, connector: _ledger_events(25, 5))
 
     landing = tmp_path / "landing"
     answers = tmp_path / "answers"
     answers.mkdir(parents=True)
     (answers / "run_info.csv").write_text("seed,config_hash\n42,abc\n", encoding="utf-8")
-    # Stale reference file that should be cleared by --truncate
-    stale_ref = landing / "reference" / "connector_cost" / "connector_cost_19990101.csv"
-    stale_ref.parent.mkdir(parents=True)
-    stale_ref.write_text("stale", encoding="utf-8")
+    # A reference file of S8 that --truncate must keep (spec 2026-12-10 Lát A §3.1).
+    kept_ref = landing / "reference" / "fx_rate" / "fx_rate_20260101.csv"
+    kept_ref.parent.mkdir(parents=True)
+    kept_ref.write_text("keep", encoding="utf-8")
 
     assert cli.main(["settle", "--landing-dir", str(landing), "--answers-dir", str(answers)]) == 0
     assert list((landing / "ibis").glob("STL-*.CSV"))
     assert (landing / "reference" / "connector_cost" / "connector_cost_20260316.csv").is_file()
     assert (landing / "reference" / "business_calendar" / "business_calendar_20260316.csv").is_file()
-    assert (answers / "recon_breaks.csv").is_file()
-    assert (answers / "file_events.csv").is_file()
-    assert (answers / "settlement_expected.csv.gz").is_file()
+    settle_dir = answers / "settle" / "ibis"
+    for name in ("recon_breaks.csv", "file_events.csv", "settlement_expected.csv.gz", "scenarios.csv"):
+        assert (settle_dir / name).is_file()
 
     # Refuses without --truncate
     capsys.readouterr()
     assert cli.main(["settle", "--landing-dir", str(landing), "--answers-dir", str(answers)]) == 2
     assert "--truncate" in capsys.readouterr().err
 
-    # --truncate removes stale reference/ibis/settle answers, keeps run_info.csv
+    # --truncate rewrites landing/ibis and answers/settle/ibis only
+    stale = settle_dir / "stale.csv"
+    stale.write_text("x", encoding="utf-8")
     assert cli.main(["settle", "--landing-dir", str(landing), "--answers-dir", str(answers), "--truncate"]) == 0
-    assert not stale_ref.exists()
+    assert not stale.exists()
+    assert kept_ref.read_text(encoding="utf-8") == "keep"
     assert (answers / "run_info.csv").read_text(encoding="utf-8") == "seed,config_hash\n42,abc\n"
 
 
 def test_settle_cli_all_deliveries_keeps_colliding_files(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    import contextlib
-
     from tohaku_sim import cli
-    from tohaku_sim.settle.plan import Capture
 
-    captures = [
-        Capture(
-            attempt_id=f"att_{i:03d}",
-            connector_transaction_id=f"IBIS{i:013d}",
-            merchant_id="m_01",
-            amount_minor=100_000 + i * 1_000,
-            currency="VND",
-            card_network="Visa",
-            captured_at_utc=datetime(2026, 3, 16 + (i % 10), 4, 0, tzinfo=UTC).replace(tzinfo=None),
-        )
-        for i in range(60)
-    ]
-
-    @contextlib.contextmanager
-    def _fake_connect(dsn: str):
-        yield object()
-
-    monkeypatch.setenv("TOHAKU_OLTP_DSN", "postgresql://fake/db")
-    monkeypatch.setattr(cli.psycopg, "connect", _fake_connect)
-    monkeypatch.setattr(cli, "read_ibis_captures", lambda conn: captures)
+    monkeypatch.setattr(cli, "read_ledger_events", lambda answers_dir, connector: _ledger_events(60, 10))
 
     landing = tmp_path / "landing"
     answers = tmp_path / "answers"

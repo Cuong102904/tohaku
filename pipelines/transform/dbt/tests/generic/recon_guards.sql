@@ -75,3 +75,22 @@ GROUP BY connector, batch_id, currency
 HAVING SUM(CASE WHEN event_type = 'payout' THEN 1 ELSE 0 END) > 0
    AND SUM(net_minor) <> 0
 {% endtest %}
+
+
+{% test ic_plus_plus_components_sum(model) %}
+-- IC++ rows: total = interchange + scheme fee + markup; BLENDED rows carry no components
+-- (spec 2026-12-10 Lát A §3.3).
+SELECT connector, card_scheme, currency, effective_from, pricing_model
+FROM {{ model }}
+WHERE (
+    pricing_model = 'IC_PLUS_PLUS'
+    AND (
+      interchange_pct IS NULL OR scheme_fee_pct IS NULL OR markup_pct IS NULL
+      OR interchange_pct + scheme_fee_pct + markup_pct <> expected_fee_pct
+    )
+  )
+  OR (
+    pricing_model = 'BLENDED'
+    AND (interchange_pct IS NOT NULL OR scheme_fee_pct IS NOT NULL OR markup_pct IS NOT NULL)
+  )
+{% endtest %}

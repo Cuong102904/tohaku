@@ -21,12 +21,12 @@ from tohaku_sim.config import DEFAULT_CONFIG_PATH, load_config
 from tohaku_sim.engine import _NoopSink, build_world, run_backfill
 from tohaku_sim.ledger.money_events import LEDGER_DIR, LedgerWriter
 from tohaku_sim.rng import Domain, rng_for
-from tohaku_sim.settle.faults import build_files
+from tohaku_sim.settle.faults import apply_d3, build_files
 from tohaku_sim.settle.plan import (
     assert_no_test_merchant_ibis,
+    first_event_date,
     plan_settlement,
-    read_ibis_captures,
-    vn_date,
+    read_ledger_events,
 )
 from tohaku_sim.trace import db_final_states, find_order, format_trace, read_run_info, resimulate
 from tohaku_sim.world.fx_rate import backfill_vcb_rates
@@ -38,6 +38,7 @@ from tohaku_sim.writers.answers import (
     OrdersIndex,
     count_events,
     read_run_identity,
+    settle_answers_dir,
     write_answers,
     write_run_identity,
     write_settle_answers,
@@ -86,12 +87,15 @@ def _parser() -> argparse.ArgumentParser:
     count.add_argument("--from", dest="day_from", type=date.fromisoformat, required=True)
     count.add_argument("--to", dest="day_to", type=date.fromisoformat, required=True)
 
-    settle = sub.add_parser("settle", help="Generate Ibis STL files, reference CSVs, and settlement answers")
-    common(settle)
+    settle = sub.add_parser(
+        "settle", help="Generate Ibis STL files, reference CSVs, and settlement answers from the money ledger"
+    )
+    settle.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH)
+    settle.add_argument("--answers-dir", type=Path, default=Path(".data/answers"))
     settle.add_argument("--landing-dir", type=Path, default=Path(".data/landing"))
     settle.add_argument("--seed", type=int, default=42)
     settle.add_argument("--truncate", action="store_true",
-                        help="delete existing landing/ibis, landing/reference, and settle answers first")
+                        help="delete landing/ibis and answers/settle/ibis first (landing/reference is kept)")
     settle.add_argument("--all-deliveries", action="store_true",
                         help="keep every delivery under ibis/dNNNN_<kind>/ so colliding filenames are not overwritten")
 
@@ -113,7 +117,6 @@ def _parser() -> argparse.ArgumentParser:
 # Answer files of a previous run; removed so an interrupted run never leaves them beside a partial index.
 # run_identity.json stays: a resume after a crash needs it.
 _STALE_ANSWER_FILES = ("run_info.csv", "expected_stats.json", "demo_orders.csv", "summary.md", "event_counts.csv")
-_SETTLE_ANSWER_FILES = ("recon_breaks.csv", "file_events.csv", "settlement_expected.csv.gz")
 
 
 def _backfill(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
@@ -294,6 +297,7 @@ def _trace(args: argparse.Namespace) -> int:
 
 
 def _settle(args: argparse.Namespace) -> int:
+    """Settlement files and answers from the money ledger only; never opens the OLTP (decisions/012)."""
     cfg = load_config(args.config)
     assert_no_test_merchant_ibis(cfg)
     ibis_dir = args.landing_dir / "ibis"
@@ -301,23 +305,16 @@ def _settle(args: argparse.Namespace) -> int:
         print(f"{ibis_dir} is not empty; rerun with --truncate to regenerate", file=sys.stderr)
         return 2
 
-    with psycopg.connect(args.dsn) as conn:
-        captures = read_ibis_captures(conn)
-
-    planned = plan_settlement(captures)
-    specs, breaks, file_events = build_files(planned, rng_for(args.seed, Domain.SETTLE))
+    events = read_ledger_events(args.answers_dir, "ibis")
+    rng = rng_for(args.seed, Domain.SETTLE)
+    planned, d3_late = apply_d3(plan_settlement(events), rng)
+    specs, breaks, file_events = build_files(planned, rng, protected=d3_late)
 
     if args.truncate:
         shutil.rmtree(ibis_dir, ignore_errors=True)
-        shutil.rmtree(args.landing_dir / "reference", ignore_errors=True)
-        for name in _SETTLE_ANSWER_FILES:
-            (args.answers_dir / name).unlink(missing_ok=True)
+        shutil.rmtree(settle_answers_dir(args.answers_dir, "ibis"), ignore_errors=True)
 
-    ref_as_of = (
-        min(vn_date(c.captured_at_utc) for c in captures)
-        if captures
-        else cfg.window_start
-    )
+    ref_as_of = first_event_date(planned) or cfg.window_start
     ref_paths = export_reference(args.landing_dir, ref_as_of)
 
     ibis_dir.mkdir(parents=True, exist_ok=True)
@@ -332,10 +329,10 @@ def _settle(args: argparse.Namespace) -> int:
         target = ibis_dir / f"d{seq:04d}_{spec.kind}" / fname if args.all_deliveries else ibis_dir / fname
         write_atomic(target, data, spec.delivered_at)
 
-    write_settle_answers(args.answers_dir, breaks, file_events, specs, planned)
+    write_settle_answers(args.answers_dir, breaks, file_events, specs, planned, d3_late=sorted(d3_late))
     print(
-        f"settle ibis: {len(captures)} captures, {len(specs)} deliveries, "
-        f"{len(breaks)} breaks, {len(ref_paths)} reference files"
+        f"settle ibis: {len(planned)} money events, {len(specs)} deliveries, "
+        f"{len(breaks)} breaks, {len(d3_late)} D3 late lines, {len(ref_paths)} reference files"
     )
     return 0
 
@@ -362,12 +359,12 @@ def main(argv: list[str] | None = None) -> int:
         return _reference(args)
     if args.command == "money-log":
         return _money_log(args)
+    if args.command == "settle":
+        return _settle(args)
     if not args.dsn:
         parser.error("no database: pass --dsn or set TOHAKU_OLTP_DSN")
     if args.command == "backfill":
         return _backfill(args, parser)
-    if args.command == "settle":
-        return _settle(args)
     return _check(args)
 
 

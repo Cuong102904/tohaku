@@ -593,10 +593,10 @@ def test_reference_files_loaded_and_catalog_error_not_swallowed(
     cost_path = _write_landing_file(
         root / "reference" / "connector_cost" / "connector_cost_20260401.csv",
         (
-            b"connector,card_scheme,region_type,card_funding,expected_fee_pct,"
-            b"expected_fixed_fee_minor,currency,settlement_delay_days,effective_from,"
+            b"connector,card_scheme,region_type,card_funding,pricing_model,expected_fee_pct,interchange_pct,scheme_fee_pct,markup_pct,"
+            b"expected_fixed_fee_minor,fx_fee_pct,chargeback_fee_minor,currency,settlement_delay_days,new_merchant_delay_days,day_cutoff_tz,effective_from,"
             b"effective_to,data_origin\n"
-            b"ibis,Visa,,,1.8500,0,VND,3,2026-01-01,,reference_pattern\n"
+            b"ibis,Visa,,,BLENDED,1.8500,,,,0,0,0,VND,3,7,Asia/Ho_Chi_Minh,2026-01-01,,reference_pattern\n"
         ),
         delivered,
     )

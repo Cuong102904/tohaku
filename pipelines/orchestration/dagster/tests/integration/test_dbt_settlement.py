@@ -180,14 +180,14 @@ def _seed_reference_snapshots(
     cost_path = _write_file(
         landing_root / "reference" / "connector_cost" / "connector_cost_20260401.csv",
         (
-            b"connector,card_scheme,region_type,card_funding,expected_fee_pct,"
-            b"expected_fixed_fee_minor,currency,settlement_delay_days,effective_from,"
+            b"connector,card_scheme,region_type,card_funding,pricing_model,expected_fee_pct,interchange_pct,scheme_fee_pct,markup_pct,"
+            b"expected_fixed_fee_minor,fx_fee_pct,chargeback_fee_minor,currency,settlement_delay_days,new_merchant_delay_days,day_cutoff_tz,effective_from,"
             b"effective_to,data_origin\n"
-            b"ibis,Visa,,,2.1000,1000,VND,3,2025-10-01,2026-04-01,reference_pattern\n"
-            b"ibis,Visa,,,2.2500,1000,VND,3,2026-04-01,,reference_pattern\n"
-            b"ibis,Mastercard,,,2.3500,1000,VND,3,2026-04-01,,reference_pattern\n"
-            b"ibis,JCB,,,2.6000,1500,VND,3,2026-04-01,,simulated\n"
-            b"ibis,Napas,,,1.6500,500,VND,3,2026-04-01,,simulated\n"
+            b"ibis,Visa,,,BLENDED,2.1000,,,,1000,0,0,VND,3,7,Asia/Ho_Chi_Minh,2025-10-01,2026-04-01,reference_pattern\n"
+            b"ibis,Visa,,,BLENDED,2.2500,,,,1000,0,0,VND,3,7,Asia/Ho_Chi_Minh,2026-04-01,,reference_pattern\n"
+            b"ibis,Mastercard,,,BLENDED,2.3500,,,,1000,0,0,VND,3,7,Asia/Ho_Chi_Minh,2026-04-01,,reference_pattern\n"
+            b"ibis,JCB,,,BLENDED,2.6000,,,,1500,0,0,VND,3,7,Asia/Ho_Chi_Minh,2026-04-01,,simulated\n"
+            b"ibis,Napas,,,BLENDED,1.6500,,,,500,0,0,VND,3,7,Asia/Ho_Chi_Minh,2026-04-01,,simulated\n"
         ),
         delivered_at,
     )
@@ -792,10 +792,10 @@ def test_as_of_required_and_reference_tables_and_ci_guards(lake_env) -> None:
     cost_v2 = _write_file(
         root / "reference" / "connector_cost" / "connector_cost_20260421.csv",
         (
-            b"connector,card_scheme,region_type,card_funding,expected_fee_pct,"
-            b"expected_fixed_fee_minor,currency,settlement_delay_days,effective_from,"
+            b"connector,card_scheme,region_type,card_funding,pricing_model,expected_fee_pct,interchange_pct,scheme_fee_pct,markup_pct,"
+            b"expected_fixed_fee_minor,fx_fee_pct,chargeback_fee_minor,currency,settlement_delay_days,new_merchant_delay_days,day_cutoff_tz,effective_from,"
             b"effective_to,data_origin\n"
-            b"ibis,Visa,,,2.9900,1000,VND,3,2026-04-01,,reference_pattern\n"
+            b"ibis,Visa,,,BLENDED,2.9900,,,,1000,0,0,VND,3,7,Asia/Ho_Chi_Minh,2026-04-01,,reference_pattern\n"
         ),
         t_snap2,
     )

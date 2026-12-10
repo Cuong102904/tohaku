@@ -5,6 +5,8 @@ import csv
 import gzip
 import io
 import json
+import os
+import shutil
 from collections.abc import Sequence
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -187,22 +189,46 @@ def _active_file_specs(specs: Sequence[FileSpec]) -> list[FileSpec]:
     return active
 
 
+def settle_answers_dir(answers_dir: Path, connector: str) -> Path:
+    """``answers/settle/<connector>/`` (spec 2026-12-10 Lát A §3.1)."""
+    return answers_dir / "settle" / connector
+
+
 def write_settle_answers(
     answers_dir: Path,
     breaks: Sequence[Break],
     file_events: Sequence[FileEvent],
     specs: Sequence[FileSpec],
     planned: Sequence[Planned],
-) -> None:
-    """Write Ibis settlement ground-truth answers (`recon_breaks.csv`, `file_events.csv`, `settlement_expected.csv.gz`)."""
-    answers_dir.mkdir(parents=True, exist_ok=True)
+    *,
+    connector: str = "ibis",
+    d3_late: Sequence[int] = (),
+) -> Path:
+    """Write settlement answers of one connector into ``answers/settle/<connector>/``.
 
-    with open(answers_dir / "recon_breaks.csv", "w", newline="", encoding="utf-8") as f:
+    Files: ``recon_breaks.csv``, ``file_events.csv``, ``settlement_expected.csv.gz``,
+    ``scenarios.csv``. Written into a temporary folder then swapped in, so a reader never sees a
+    half-written set.
+    """
+    final = settle_answers_dir(answers_dir, connector)
+    tmp = final.with_name(final.name + ".tmp")
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    v = str(SCHEMA_VERSION)
+
+    def opt(value: object) -> str:
+        return "" if value is None else str(value)
+
+    with open(tmp / "recon_breaks.csv", "w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
         writer.writerow(
             [
+                "schema_version",
                 "connector",
                 "break_type",
+                "event_type",
+                "external_ref",
+                "parent_ref",
                 "connector_transaction_id",
                 "file_name",
                 "settlement_date",
@@ -215,57 +241,87 @@ def write_settle_answers(
         for b in breaks:
             writer.writerow(
                 [
-                    "ibis",
+                    v,
+                    connector,
                     b.break_type,
+                    b.event_type,
+                    b.external_ref or b.connector_transaction_id,
+                    b.connector_transaction_id,
                     b.connector_transaction_id,
                     b.file_name or "",
                     b.settlement_date.isoformat() if b.settlement_date is not None else "",
-                    "" if b.expected_gross_minor is None else str(b.expected_gross_minor),
-                    "" if b.file_gross_minor is None else str(b.file_gross_minor),
-                    "" if b.expected_fee_minor is None else str(b.expected_fee_minor),
-                    "" if b.file_fee_minor is None else str(b.file_fee_minor),
+                    opt(b.expected_gross_minor),
+                    opt(b.file_gross_minor),
+                    opt(b.expected_fee_minor),
+                    opt(b.file_fee_minor),
                 ]
             )
 
-    with open(answers_dir / "file_events.csv", "w", newline="", encoding="utf-8") as f:
+    with open(tmp / "file_events.csv", "w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
-        writer.writerow(["file_name", "kind", "expected_outcome", "quarantined_rows"])
+        writer.writerow(["schema_version", "file_name", "kind", "expected_outcome", "quarantined_rows"])
         for fe in file_events:
-            writer.writerow([fe.file_name, fe.kind, fe.expected_outcome, str(fe.quarantined_rows)])
+            writer.writerow([v, fe.file_name, fe.kind, fe.expected_outcome, str(fe.quarantined_rows)])
 
     active_specs = _active_file_specs(specs)
-    settled_location: dict[str, tuple[str, str]] = {}
+    settled_location: dict[tuple[str, str], tuple[str, str]] = {}
     for spec in active_specs:
         fname = stl_file_name(spec.settlement_date, spec.part)
         delivered_str = _format_utc_iso(spec.delivered_at)
         for line in spec.lines:
-            if line.raw_override is not None or line.event != "payment":
+            if line.raw_override is not None or line.event == "payout":
                 continue
-            settled_location.setdefault(line.transaction_id, (fname, delivered_str))
+            settled_location.setdefault((line.event, line.transaction_id), (fname, delivered_str))
 
     with (
-        gzip.GzipFile(answers_dir / "settlement_expected.csv.gz", "wb", mtime=0) as gz,
+        gzip.GzipFile(tmp / "settlement_expected.csv.gz", "wb", mtime=0) as gz,
         io.TextIOWrapper(gz, encoding="utf-8", newline="") as f,
     ):
         writer = csv.writer(f)
         writer.writerow(
             [
+                "schema_version",
+                "event_type",
+                "external_ref",
+                "parent_ref",
                 "connector_transaction_id",
                 "vn_event_date",
                 "due_date",
+                "gross_minor",
+                "fee_minor",
+                "currency",
                 "file_name",
                 "delivered_at_utc",
             ]
         )
         for p in planned:
-            tid = p.capture.connector_transaction_id
-            fname, delivered_str = settled_location.get(tid, ("", ""))
+            fname, delivered_str = settled_location.get((p.event_type, p.external_ref), ("", ""))
             writer.writerow(
                 [
-                    tid,
-                    vn_date(p.capture.captured_at_utc).isoformat(),
+                    v,
+                    p.event_type,
+                    p.external_ref,
+                    p.parent_ref,
+                    p.parent_ref,
+                    vn_date(p.event_at_utc).isoformat(),
                     p.due_date.isoformat(),
+                    str(p.gross_minor),
+                    str(p.fee_minor),
+                    p.currency,
                     fname,
                     delivered_str,
                 ]
             )
+
+    with open(tmp / "scenarios.csv", "w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(["schema_version", "scenario", "event_type", "external_ref", "vn_event_date", "due_date"])
+        for idx in sorted(d3_late):
+            p = planned[idx]
+            writer.writerow(
+                [v, "D3", p.event_type, p.external_ref, vn_date(p.event_at_utc).isoformat(), p.due_date.isoformat()]
+            )
+
+    shutil.rmtree(final, ignore_errors=True)
+    os.replace(tmp, final)
+    return final

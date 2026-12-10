@@ -201,11 +201,11 @@ def _insert_attempt(
 
 def _default_connector_cost_csv() -> bytes:
     lines = [
-        "connector,card_scheme,region_type,card_funding,expected_fee_pct,"
-        "expected_fixed_fee_minor,currency,settlement_delay_days,effective_from,"
+        "connector,card_scheme,region_type,card_funding,pricing_model,expected_fee_pct,interchange_pct,scheme_fee_pct,markup_pct,"
+        "expected_fixed_fee_minor,fx_fee_pct,chargeback_fee_minor,currency,settlement_delay_days,new_merchant_delay_days,day_cutoff_tz,effective_from,"
         "effective_to,data_origin",
-        "ibis,Visa,,,2.1000,1000,VND,3,2025-10-01,2026-04-01,reference_pattern",
-        "ibis,Visa,,,2.2500,1000,VND,3,2026-04-01,,reference_pattern",
+        "ibis,Visa,,,BLENDED,2.1000,,,,1000,0,0,VND,3,7,Asia/Ho_Chi_Minh,2025-10-01,2026-04-01,reference_pattern",
+        "ibis,Visa,,,BLENDED,2.2500,,,,1000,0,0,VND,3,7,Asia/Ho_Chi_Minh,2026-04-01,,reference_pattern",
     ]
     return ("\n".join(lines) + "\n").encode("utf-8")
 

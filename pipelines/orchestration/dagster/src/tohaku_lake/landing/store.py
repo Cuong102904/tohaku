@@ -170,12 +170,20 @@ def require_aware_utc(dt: datetime, label: str) -> datetime:
 
 
 def ensure_tables(catalog: Catalog, namespace: str) -> None:
-    """Idempotently ensure ``namespace`` and all ``RAW_TABLES`` exist in Iceberg."""
+    """Idempotently ensure ``namespace`` and all ``RAW_TABLES`` exist with their declared columns.
+
+    An existing table gains the declared columns it lacks (``union_by_name``: add only, never
+    drop or retype; https://py.iceberg.apache.org/api/#schema-evolution). Rows written before
+    keep NULL in the new columns; ``raw`` stays append-only (decisions/009).
+    """
     catalog.create_namespace_if_not_exists(namespace)
     for table_name in RAW_TABLES:
-        catalog.create_table_if_not_exists(
-            f"{namespace}.{table_name}", schema=RAW_SCHEMAS[table_name]
-        )
+        declared = RAW_SCHEMAS[table_name]
+        table = catalog.create_table_if_not_exists(f"{namespace}.{table_name}", schema=declared)
+        current = {f.name for f in table.schema().fields}
+        if any(f.name not in current for f in declared.fields):
+            with table.update_schema() as update:
+                update.union_by_name(declared)
 
 
 def append_rows(
@@ -199,7 +207,15 @@ def append_rows(
         normalized.append(item)
 
     table = catalog.load_table(f"{namespace}.{table_name}")
-    arrow_table = pa.Table.from_pylist(normalized, schema=table.schema().as_arrow())
+    schema = table.schema()
+    known = {f.name for f in schema.fields}
+    extra = sorted({k for item in normalized for k in item} - known)
+    if extra:
+        # from_pylist would drop these silently; the table must be evolved first (ensure_tables).
+        raise ValueError(
+            f"{namespace}.{table_name} has no column(s) {extra}; run ensure_tables first"
+        )
+    arrow_table = pa.Table.from_pylist(normalized, schema=schema.as_arrow())
     table.append(arrow_table)
 
 

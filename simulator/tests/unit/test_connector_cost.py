@@ -67,3 +67,49 @@ def test_fee_minor_adds_fixed_fee():
 def test_fee_minor_rejects_negative_gross():
     with pytest.raises(ValueError, match="non-negative"):
         fee_minor(-1, IBIS_COST[0])
+
+
+# ---- v2 tariff matching (spec 2026-12-10 Lát A §3.3) ---------------------------------------
+
+from tohaku_sim.world.connector_cost import TariffMatchError, match_cost  # noqa: E402
+
+_BASE = CostRow(
+    connector="kestrel", card_scheme="Visa", expected_fee_pct=Decimal("2.00"), expected_fixed_fee_minor=0,
+    currency="VND", settlement_delay_days=1, effective_from=date(2026, 1, 1), effective_to=None,
+)
+
+
+def test_specific_row_beats_wildcard():
+    wildcard = _BASE
+    domestic = replace(_BASE, region_type="DOMESTIC", expected_fee_pct=Decimal("1.50"))
+    rows = (wildcard, domestic)
+    on = date(2026, 2, 1)
+    assert match_cost("kestrel", "Visa", "VND", on, region_type="DOMESTIC", rows=rows) is domestic
+    assert match_cost("kestrel", "Visa", "VND", on, region_type="INTERNATIONAL", rows=rows) is wildcard
+    assert match_cost("kestrel", "Visa", "VND", on, rows=rows) is wildcard
+
+
+def test_equally_specific_rows_are_an_error():
+    rows = (replace(_BASE, region_type="DOMESTIC"), replace(_BASE, card_funding="credit"))
+    with pytest.raises(TariffMatchError, match="equally specific"):
+        match_cost("kestrel", "Visa", "VND", date(2026, 2, 1), region_type="DOMESTIC", card_funding="credit",
+                   rows=rows)
+
+
+def test_no_active_row_is_an_error():
+    with pytest.raises(TariffMatchError):
+        match_cost("kestrel", "Visa", "VND", date(2025, 12, 31), rows=(_BASE,))
+
+
+def test_ibis_rows_are_blended_wildcards_with_a_chargeback_fee():
+    for row in IBIS_COST:
+        assert row.pricing_model == "BLENDED"
+        assert row.region_type is None and row.card_funding is None
+        assert row.day_cutoff_tz == "Asia/Ho_Chi_Minh"
+        assert row.chargeback_fee_minor == (1200 if row.currency == "USD" else 300_000)
+
+
+def test_ic_plus_plus_components_sum_to_the_total_when_present():
+    for row in IBIS_COST:
+        if row.pricing_model == "IC_PLUS_PLUS":
+            assert row.interchange_pct + row.scheme_fee_pct + row.markup_pct == row.expected_fee_pct
