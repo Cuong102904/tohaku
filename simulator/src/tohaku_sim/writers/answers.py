@@ -21,6 +21,8 @@ from tohaku_sim.engine import RunStats
 from tohaku_sim.ledger.events import Event
 from tohaku_sim.ledger.money_events import SCHEMA_VERSION
 from tohaku_sim.settle.faults import Break, FileEvent, FileSpec
+from tohaku_sim.settle.fraud import HEADER as FRAUD_HEADER
+from tohaku_sim.settle.fraud import FraudFile, FraudLabel, expected_reports, fraud_file_events
 from tohaku_sim.settle.plan import Planned, vn_date
 from tohaku_sim.world.cards import CardWorld
 from tohaku_sim.writers.ibis_stl import stl_file_name
@@ -322,6 +324,36 @@ def write_settle_answers(
                 [v, "D3", p.event_type, p.external_ref, vn_date(p.event_at_utc).isoformat(), p.due_date.isoformat()]
             )
 
+    shutil.rmtree(final, ignore_errors=True)
+    os.replace(tmp, final)
+    return final
+
+
+def write_fraud_answers(answers_dir: Path, labels: Sequence[FraudLabel], files: Sequence[FraudFile]) -> Path:
+    """``answers/fraud/``: ``fraud_labels.csv``, ``fraud_reports_expected.csv``, ``file_events.csv`` (spec Lát A §3.5).
+
+    Written into a temporary folder then swapped in, like the settle answers.
+    """
+    final = answers_dir / "fraud"
+    tmp = final.with_name(final.name + ".tmp")
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    v = str(SCHEMA_VERSION)
+    with open(tmp / "fraud_labels.csv", "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["schema_version", "payment_id", "merchant_id", "fraud_kind", "has_dispute", "has_report",
+                    "report_id", "note"])
+        for lab in sorted(labels, key=lambda lab: lab.payment.payment_id):
+            w.writerow([v, lab.payment.payment_id, lab.payment.merchant_id, "minimal",
+                        str(lab.has_dispute).lower(), str(lab.has_report).lower(), lab.report_id, lab.note])
+    with open(tmp / "fraud_reports_expected.csv", "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["schema_version", *FRAUD_HEADER])
+        w.writerows([v, *row] for row in expected_reports(labels))
+    with open(tmp / "file_events.csv", "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["schema_version", "file_name", "kind", "expected_outcome", "quarantined_rows"])
+        w.writerows([v, name, kind, outcome, str(bad)] for name, kind, outcome, bad in fraud_file_events(files))
     shutil.rmtree(final, ignore_errors=True)
     os.replace(tmp, final)
     return final

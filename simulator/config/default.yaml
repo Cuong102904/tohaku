@@ -193,6 +193,11 @@ disputes:                           # §6
   challenged_resolve_days: [30, 75]
   blocklist_feedback_delay_days: [1, 3]
 
+fraud:                              # spec 2026-12-10 Lát A §3.5, decisions/012
+  p_nd: 0.0002686                   # 0.3 * 0.0008925 / (1 - 0.003): 30% of reports without dispute
+  disputed_report_share: 0.70
+  report_delay_days: [5, 60]
+
 anomalies:                          # §4.7-4.8 (per-attempt / per-captured-order probabilities)
   integrity_failure_rate: 0.000045662100456621   # ~50 / 1_095_000
   double_charge_rate: 0.0004566210045662101      # ~500 / 1_095_000

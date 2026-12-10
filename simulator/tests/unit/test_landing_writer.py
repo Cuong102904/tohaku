@@ -122,6 +122,7 @@ def test_settle_cli_needs_no_dsn_and_never_opens_postgres(monkeypatch: pytest.Mo
     monkeypatch.delenv("TOHAKU_OLTP_DSN", raising=False)
     monkeypatch.setattr(cli.psycopg, "connect", _no_postgres)
     monkeypatch.setattr(cli, "read_ledger_events", lambda answers_dir, connector: _ledger_events(25, 5))
+    monkeypatch.setattr(cli, "read_days", lambda answers_dir: iter(()))  # no fraud input
     assert cli.main(["settle", "--landing-dir", str(tmp_path / "landing"), "--answers-dir", str(tmp_path / "a")]) == 0
 
 
@@ -130,6 +131,7 @@ def test_settle_cli_truncate_and_refuse(monkeypatch: pytest.MonkeyPatch, tmp_pat
 
     monkeypatch.setattr(cli.psycopg, "connect", _no_postgres)
     monkeypatch.setattr(cli, "read_ledger_events", lambda answers_dir, connector: _ledger_events(25, 5))
+    monkeypatch.setattr(cli, "read_days", lambda answers_dir: iter(()))  # no fraud input
 
     landing = tmp_path / "landing"
     answers = tmp_path / "answers"
@@ -168,6 +170,8 @@ def test_settle_cli_all_deliveries_keeps_colliding_files(
     from tohaku_sim import cli
 
     monkeypatch.setattr(cli, "read_ledger_events", lambda answers_dir, connector: _ledger_events(60, 10))
+
+    monkeypatch.setattr(cli, "read_days", lambda answers_dir: iter(()))  # no fraud input
 
     landing = tmp_path / "landing"
     answers = tmp_path / "answers"

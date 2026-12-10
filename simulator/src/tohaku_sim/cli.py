@@ -19,9 +19,10 @@ from tohaku_sim.checks.summary import build_summary
 from tohaku_sim.clock import vn_datetime
 from tohaku_sim.config import DEFAULT_CONFIG_PATH, load_config
 from tohaku_sim.engine import _NoopSink, build_world, run_backfill
-from tohaku_sim.ledger.money_events import LEDGER_DIR, LedgerWriter
+from tohaku_sim.ledger.money_events import LEDGER_DIR, LedgerWriter, read_days
 from tohaku_sim.rng import Domain, rng_for
 from tohaku_sim.settle.faults import apply_d3, build_files
+from tohaku_sim.settle.fraud import build_fraud_files, collect_payments, label_all
 from tohaku_sim.settle.plan import (
     assert_no_test_merchant_ibis,
     first_event_date,
@@ -40,9 +41,11 @@ from tohaku_sim.writers.answers import (
     read_run_identity,
     settle_answers_dir,
     write_answers,
+    write_fraud_answers,
     write_run_identity,
     write_settle_answers,
 )
+from tohaku_sim.writers.fraud_report import FRAUD_DIR, write_fraud_files
 from tohaku_sim.writers.ibis_stl import render_stl, stl_file_name
 from tohaku_sim.writers.landing import export_reference, export_source3_reference, write_atomic
 from tohaku_sim.writers.postgres import (
@@ -95,7 +98,7 @@ def _parser() -> argparse.ArgumentParser:
     settle.add_argument("--landing-dir", type=Path, default=Path(".data/landing"))
     settle.add_argument("--seed", type=int, default=42)
     settle.add_argument("--truncate", action="store_true",
-                        help="delete landing/ibis and answers/settle/ibis first (landing/reference is kept)")
+                        help="delete landing/ibis, landing/fraud_reports and answers/settle/ibis first (landing/reference is kept)")
     settle.add_argument("--all-deliveries", action="store_true",
                         help="keep every delivery under ibis/dNNNN_<kind>/ so colliding filenames are not overwritten")
 
@@ -301,9 +304,11 @@ def _settle(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     assert_no_test_merchant_ibis(cfg)
     ibis_dir = args.landing_dir / "ibis"
-    if not args.truncate and ibis_dir.exists() and any(p.is_file() for p in ibis_dir.rglob("*")):
-        print(f"{ibis_dir} is not empty; rerun with --truncate to regenerate", file=sys.stderr)
-        return 2
+    fraud_dir = args.landing_dir / FRAUD_DIR
+    for out_dir in (ibis_dir, fraud_dir):
+        if not args.truncate and out_dir.exists() and any(p.is_file() for p in out_dir.rglob("*")):
+            print(f"{out_dir} is not empty; rerun with --truncate to regenerate", file=sys.stderr)
+            return 2
 
     events = read_ledger_events(args.answers_dir, "ibis")
     rng = rng_for(args.seed, Domain.SETTLE)
@@ -313,6 +318,7 @@ def _settle(args: argparse.Namespace) -> int:
     if args.truncate:
         shutil.rmtree(ibis_dir, ignore_errors=True)
         shutil.rmtree(settle_answers_dir(args.answers_dir, "ibis"), ignore_errors=True)
+        shutil.rmtree(fraud_dir, ignore_errors=True)
 
     ref_as_of = first_event_date(planned) or cfg.window_start
     ref_paths = export_reference(args.landing_dir, ref_as_of)
@@ -330,9 +336,15 @@ def _settle(args: argparse.Namespace) -> int:
         write_atomic(target, data, spec.delivered_at)
 
     write_settle_answers(args.answers_dir, breaks, file_events, specs, planned, d3_late=sorted(d3_late))
+
+    labels = label_all(collect_payments(read_days(args.answers_dir)), cfg.fraud, args.seed)
+    fraud_files = build_fraud_files(labels, args.seed)
+    write_fraud_files(args.landing_dir, fraud_files, all_deliveries=args.all_deliveries)
+    write_fraud_answers(args.answers_dir, labels, fraud_files)
     print(
         f"settle ibis: {len(planned)} money events, {len(specs)} deliveries, "
-        f"{len(breaks)} breaks, {len(d3_late)} D3 late lines, {len(ref_paths)} reference files"
+        f"{len(breaks)} breaks, {len(d3_late)} D3 late lines, {len(ref_paths)} reference files; "
+        f"fraud: {sum(lab.has_report for lab in labels)} reports in {len(fraud_files)} deliveries"
     )
     return 0
 
