@@ -64,16 +64,29 @@ WHERE a.connector = 'ibis'
 {% endtest %}
 
 {% test batch_net_equals_payout(model) %}
-SELECT
-  connector,
-  batch_id,
-  currency,
-  SUM(CASE WHEN event_type = 'settled' THEN net_minor ELSE 0 END) AS settled_net_minor,
-  -SUM(CASE WHEN event_type = 'payout' THEN net_minor ELSE 0 END) AS payout_minor
+-- model: settlement_batch. A batch with a payout line whose payout differs from the net of its
+-- other lines (spec 2026-12-10 Lát B §7.1).
+SELECT connector, batch_id, currency, net_total, payout_amount
 FROM {{ model }}
-GROUP BY connector, batch_id, currency
-HAVING SUM(CASE WHEN event_type = 'payout' THEN 1 ELSE 0 END) > 0
-   AND SUM(net_minor) <> 0
+WHERE payout_amount IS NOT NULL
+  AND payout_amount <> net_total
+{% endtest %}
+
+{% test batch_complete_by_due_date(model) %}
+-- model: settlement_batch. A batch still not complete one business day after its settlement date
+-- (a split Kestrel batch missing its payout part, spec Lát B §6.2). Reporting day = var as_of.
+{%- set as_of = require_as_of() %}
+WITH business_days AS (
+  SELECT "date" AS d, row_number() OVER (ORDER BY "date") AS idx
+  FROM {{ ref('business_calendar') }}
+  WHERE is_business_day = true
+)
+SELECT b.connector, b.batch_id, b.currency, b.settlement_date, b.net_total, b.payout_amount
+FROM {{ model }} b
+LEFT JOIN business_days s ON s.d = b.settlement_date
+LEFT JOIN business_days due ON due.idx = s.idx + 1
+WHERE NOT b.batch_complete
+  AND COALESCE(due.d, date_add('day', 1, b.settlement_date)) < DATE '{{ as_of }}'
 {% endtest %}
 
 
