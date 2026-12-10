@@ -129,6 +129,9 @@ def test_raw_tables_excluded_from_cdc_source_tables() -> None:
         "landing_file",
         "ibis_stl_line",
         "fraud_report_line",
+        "kestrel_sdr_line",
+        "heron_itemized_line",
+        "bank_statement_line",
         "ref_connector_cost",
         "ref_business_calendar",
         "ref_fx_rate",
@@ -743,3 +746,54 @@ def test_fraud_report_header_and_bad_rows(tmp_path: Path) -> None:
     assert raw[2].endswith(",150000")  # kept verbatim
     misnamed = _write_landing_file(root / "fraud_reports" / "fraud.csv", FRAUD_HEADER, delivered)
     assert ingest_file(catalog, ns, root, misnamed, now, seen_rows=[]).reason == "bad_name"
+
+
+def test_streamed_sources_ingest_in_batches(tmp_path: Path, monkeypatch) -> None:
+    from tohaku_lake.landing import bank_statement, heron, kestrel
+
+    monkeypatch.setattr(ingest, "WRITE_BATCH_ROWS", 2)
+    catalog = _temp_catalog(tmp_path)
+    ns = "raw"
+    ensure_tables(catalog, ns)
+    root = tmp_path / "landing"
+    delivered = datetime(2026, 4, 3, 6, 0, tzinfo=UTC)
+    now = datetime(2026, 4, 3, 6, 5, tzinfo=UTC)
+
+    def csv_bytes(header: tuple[str, ...], *rows: list[str]) -> bytes:
+        return ("\n".join(",".join(r) for r in (list(header), *rows)) + "\n").encode()
+
+    k_row = [""] * len(kestrel.HEADER)
+    k_row[kestrel.HEADER.index("Type")] = "Settled"
+    k_row[kestrel.HEADER.index("Net Credit (NC)")] = "100"
+    k_pay = [""] * len(kestrel.HEADER)
+    k_pay[kestrel.HEADER.index("Type")] = kestrel.PAYOUT
+    k_pay[kestrel.HEADER.index("Net Debit (NC)")] = "300"
+    files = {
+        "kestrel/settlement_detail_report_2026-04-03.csv": csv_bytes(
+            kestrel.HEADER, k_row, k_row, k_row, k_pay
+        ),
+        "heron/payout_reconciliation_itemized_2026-04-03.csv": csv_bytes(
+            heron.HEADER, ["only", "two"]
+        ),
+        "bank_statement/bank_statement_2026-04-03.csv": csv_bytes(
+            bank_statement.HEADER, ["2026-04-03", "2026-04-04", "10", "VND", "K", "K 1"]
+        ),
+    }
+    seen: list[dict] = []
+    results = {}
+    for i, (rel, data) in enumerate(files.items()):
+        path = _write_landing_file(root / rel, data, delivered + timedelta(seconds=i))
+        results[rel.split("/")[0]] = ingest_file(catalog, ns, root, path, now, seen_rows=seen)
+
+    assert [(r.status, r.rows, r.bad_rows) for r in results.values()] == [
+        ("loaded", 4, 0),
+        ("loaded", 1, 1),
+        ("loaded", 1, 0),
+    ]
+    assert len(_table_rows(catalog, ns, "kestrel_sdr_line")) == 4
+    assert len(_table_rows(catalog, ns, "heron_itemized_line")) == 1
+    assert len(_table_rows(catalog, ns, "bank_statement_line")) == 1
+    by_name = {r["file_name"]: r for r in _table_rows(catalog, ns, "landing_file")}
+    assert by_name["settlement_detail_report_2026-04-03.csv"]["connector"] == "kestrel"
+    assert by_name["bank_statement_2026-04-03.csv"]["kind"] == "bank_statement"
+    assert by_name["bank_statement_2026-04-03.csv"]["connector"] is None

@@ -243,4 +243,5 @@ Compaction bảng `core` theo Lát A §9. **Bảng `raw` của landing** (`ibis_
 
 ## Findings khi xây
 
-(để trống, builder ghi)
+- Task 10, đo bộ nhớ: file Kestrel tổng hợp 2.000.000 dòng nạp qua `ingest_file` (băm theo luồng, kiểm toàn vẹn một lượt, rồi đọc lại lượt hai và ghi PyIceberg theo lô 50.000 dòng) đạt RSS đỉnh khoảng 178 MB (`resource.getrusage`, tiến trình riêng, `append_rows` giả lập); giới hạn trong test là 400 MB (`test_two_million_rows_ingest_under_rss_limit`). Số này chưa gồm bộ nhớ của PyArrow/Iceberg khi ghi thật; đo lại trong Task 15.
+- Task 10, cột Heron: `source_id` đặt cuối danh sách cột (sau `card_funding`), tổng 17 cột. Kestrel: 29 cột đúng thứ tự `03` §3.2. Số tiền Kestrel nhận số thập phân có dấu; tổng cân bằng chỉ kiểm khi mọi dòng đọc được số net (có dòng hỏng thì bỏ qua kiểm cân bằng, `batch_complete` của dbt kiểm lại; thiếu `MerchantPayout` cuối file thì vẫn `truncated`).
