@@ -1,7 +1,8 @@
-"""Command line: `tohaku-sim backfill`, `settle`, `check`, `trace` and `count`."""
+"""Command line: `tohaku-sim backfill`, `money-log`, `settle`, `check`, `trace` and `count`."""
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import os
 import shutil
@@ -17,7 +18,8 @@ from tohaku_sim.checks.report import format_report, run_checks
 from tohaku_sim.checks.summary import build_summary
 from tohaku_sim.clock import vn_datetime
 from tohaku_sim.config import DEFAULT_CONFIG_PATH, load_config
-from tohaku_sim.engine import build_world, run_backfill
+from tohaku_sim.engine import _NoopSink, build_world, run_backfill
+from tohaku_sim.ledger.money_events import LEDGER_DIR, LedgerWriter
 from tohaku_sim.rng import Domain, rng_for
 from tohaku_sim.settle.faults import build_files
 from tohaku_sim.settle.plan import (
@@ -31,6 +33,7 @@ from tohaku_sim.world.fx_rate import backfill_vcb_rates
 from tohaku_sim.world.init_events import build_init_events
 from tohaku_sim.world.mcc import load_or_fetch_mcc
 from tohaku_sim.writers.answers import (
+    DuplicateCharges,
     EventCounter,
     OrdersIndex,
     count_events,
@@ -91,6 +94,13 @@ def _parser() -> argparse.ArgumentParser:
                         help="delete existing landing/ibis, landing/reference, and settle answers first")
     settle.add_argument("--all-deliveries", action="store_true",
                         help="keep every delivery under ibis/dNNNN_<kind>/ so colliding filenames are not overwritten")
+
+    money_log = sub.add_parser("money-log", help="Rebuild the money event ledger without touching the OLTP")
+    money_log.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH)
+    money_log.add_argument("--answers-dir", type=Path, default=Path(".data/answers"))
+    money_log.add_argument("--seed", type=int, default=42)
+    money_log.add_argument("--to", dest="run_to", type=date.fromisoformat,
+                           help="day after the last (default: run_to_exclusive of run_info.csv, else window end)")
 
     reference = sub.add_parser("reference", help="Fetch/generate Source 3 reference CSVs into landing/reference/")
     common(reference)
@@ -165,16 +175,73 @@ def _backfill(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         counter = EventCounter()
         for ev in init_events:
             counter.add(ev)
+        ledger = _fresh_ledger(args.answers_dir, world)
+        duplicates = DuplicateCharges()
         started = time.monotonic()
+
+        def on_event(ev):
+            counter.add(ev)
+            ledger.on_event(ev)
+
+        def on_order(arrival, plan, path):
+            index.add(arrival, plan, path)
+            duplicates.add(arrival, plan)
+
+        def on_day_done(d):
+            ledger.on_day_done(d)
+            print(f"done {d}", file=sys.stderr, flush=True)
+
         with OrdersIndex(args.answers_dir) as index, conn.pipeline():
             stats = run_backfill(cfg, args.seed, run_from, run_to, PostgresSink(conn),
-                                 on_day_done=lambda d: print(f"done {d}", file=sys.stderr, flush=True),
-                                 on_order=index.add, write_from=write_from, on_event=counter.add)
+                                 on_day_done=on_day_done, on_order=on_order, write_from=write_from,
+                                 on_event=on_event)
     counter.write(args.answers_dir)
+    duplicates.write(args.answers_dir)
     write_answers(args.answers_dir, cfg, args.seed, run_from, run_to, stats, world.card_world)
     resumed = f" (resumed from {write_from})" if write_from else ""
     print(f"backfill {run_from}..{run_to}: {stats.orders} orders in {time.monotonic() - started:.0f}s{resumed}")
     return 0
+
+
+def _fresh_ledger(answers_dir: Path, world) -> LedgerWriter:
+    """A ledger writer over an empty ledger folder: the whole window is rewritten on every run."""
+    shutil.rmtree(answers_dir / LEDGER_DIR, ignore_errors=True)
+    return LedgerWriter(answers_dir, (s.merchant_connector_id for s in world.sandbox_accounts))
+
+
+def _money_log(args: argparse.Namespace) -> int:
+    """Re-run the engine without a database and write only the ledger (for .data made before it existed)."""
+    cfg = load_config(args.config)
+    identity = read_run_identity(args.answers_dir)
+    if identity is None:
+        print(f"no run_identity.json in {args.answers_dir}; run backfill first", file=sys.stderr)
+        return 2
+    ours = {"seed": args.seed, "config_hash": cfg.config_hash()}
+    differ = [k for k, v in ours.items() if identity.get(k) != v]
+    if differ:
+        print(f"run_identity.json differs on {', '.join(differ)}; the ledger would not match the OLTP",
+              file=sys.stderr)
+        return 2
+    run_from = date.fromisoformat(identity["run_from"])
+    run_to = args.run_to or _recorded_run_to(args.answers_dir) or cfg.window_end_exclusive
+    world = build_world(cfg, args.seed)
+    ledger = _fresh_ledger(args.answers_dir, world)
+    duplicates = DuplicateCharges()
+    started = time.monotonic()
+    run_backfill(cfg, args.seed, run_from, run_to, _NoopSink(), on_day_done=ledger.on_day_done,
+                 on_order=lambda a, p, _path: duplicates.add(a, p), on_event=ledger.on_event)
+    duplicates.write(args.answers_dir)
+    print(f"money-log {run_from}..{run_to}: {ledger.rows_written} rows in {time.monotonic() - started:.0f}s")
+    return 0
+
+
+def _recorded_run_to(answers_dir: Path) -> date | None:
+    path = answers_dir / "run_info.csv"
+    if not path.exists():
+        return None
+    with open(path, newline="", encoding="utf-8") as f:
+        row = next(csv.DictReader(f), None)
+    return date.fromisoformat(row["run_to_exclusive"]) if row else None
 
 
 def _count(args: argparse.Namespace) -> int:
@@ -293,6 +360,8 @@ def main(argv: list[str] | None = None) -> int:
         return _count(args)
     if args.command == "reference":
         return _reference(args)
+    if args.command == "money-log":
+        return _money_log(args)
     if not args.dsn:
         parser.error("no database: pass --dsn or set TOHAKU_OLTP_DSN")
     if args.command == "backfill":

@@ -19,7 +19,7 @@ def test_one_week_backfill_then_check_passes(pg_dsn, tmp_path, capsys):
     assert rc == 0
     assert {p.name for p in tmp_path.iterdir()} == {
         "run_info.csv", "expected_stats.json", "bins.csv", "demo_orders.csv", "orders_index.csv.gz",
-        "run_identity.json", "event_counts.csv",
+        "run_identity.json", "event_counts.csv", "duplicate_charges.csv", "money_events",
     }
     rc = main(["check", "--dsn", pg_dsn, "--answers-dir", str(tmp_path)])
     out = capsys.readouterr().out

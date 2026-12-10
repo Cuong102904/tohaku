@@ -17,6 +17,7 @@ from tohaku_sim.clock import VN_TZ
 from tohaku_sim.config import SimConfig
 from tohaku_sim.engine import RunStats
 from tohaku_sim.ledger.events import Event
+from tohaku_sim.ledger.money_events import SCHEMA_VERSION
 from tohaku_sim.settle.faults import Break, FileEvent, FileSpec
 from tohaku_sim.settle.plan import Planned, vn_date
 from tohaku_sim.world.cards import CardWorld
@@ -35,10 +36,10 @@ def write_answers(
     answers_dir.mkdir(parents=True, exist_ok=True)
     with open(answers_dir / "run_info.csv", "w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
-        writer.writerow(["seed", "config_hash", "generator_version", "window_start", "window_end_exclusive",
-                         "run_from", "run_to_exclusive", "orders"])
-        writer.writerow([seed, cfg.config_hash(), __version__, cfg.window_start, cfg.window_end_exclusive,
-                         run_from, run_to_exclusive, stats.orders])
+        writer.writerow(["schema_version", "seed", "config_hash", "generator_version", "window_start",
+                         "window_end_exclusive", "run_from", "run_to_exclusive", "orders"])
+        writer.writerow([SCHEMA_VERSION, seed, cfg.config_hash(), __version__, cfg.window_start,
+                         cfg.window_end_exclusive, run_from, run_to_exclusive, stats.orders])
     (answers_dir / "expected_stats.json").write_text(
         json.dumps(stats.to_dict(), indent=2, sort_keys=True), encoding="utf-8"
     )
@@ -78,6 +79,29 @@ class OrdersIndex:
 
     def __exit__(self, *exc: object) -> None:
         self.close()
+
+
+class DuplicateCharges:
+    """Double charge pairs the engine created (docs/05 §4.7, §14): ``duplicate_charges.csv``."""
+
+    FILE = "duplicate_charges.csv"
+
+    def __init__(self) -> None:
+        self._rows: list[list[str]] = []
+
+    def add(self, arrival: Arrival, plan: OrderPlan) -> None:
+        if plan.double_charge_payment_id is not None:
+            self._rows.append([str(SCHEMA_VERSION), plan.payment_id, plan.double_charge_payment_id,
+                               arrival.merchant.merchant_id])
+
+    def write(self, answers_dir: Path) -> None:
+        answers_dir.mkdir(parents=True, exist_ok=True)
+        tmp = answers_dir / (self.FILE + ".tmp")
+        with open(tmp, "w", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            writer.writerow(["schema_version", "payment_id", "duplicate_payment_id", "merchant_id"])
+            writer.writerows(self._rows)
+        tmp.replace(answers_dir / self.FILE)
 
 
 RUN_IDENTITY_FILE = "run_identity.json"

@@ -58,6 +58,30 @@ uv run --project simulator tohaku-sim count --from 2025-11-01 --to 2025-11-08   
 - Nếu DB đã có dữ liệu tới `--to` thì in `nothing to resume` và thoát 0.
 - `count` in JSON `{"public.<bảng>": {"c": n, "u": n}}` cho các ngày `[--from, --to)`: số event CDC `c`/`u` kỳ vọng.
 
+## Sổ sự kiện tiền (`answers/money_events/`)
+
+`backfill` ghi thêm sổ sự kiện tiền, mỗi ngày VN một file `answers/money_events/<yyyy-mm-dd>.csv.gz` (gzip `mtime=0`, cùng seed ra cùng byte). Một dòng khi một thực thể **lần đầu** đạt trạng thái tiền (`decisions/012`, spec `2026-12-10-money-event-recon-ibis-fraud-design` §3.1):
+
+| `event_type` | Khi nào | `external_ref` | `amount_minor` |
+|---|---|---|---|
+| `settled` | attempt lần đầu `charged` (không phải `manual_multiple`); hoặc `captures` lần đầu `charged` | `connector_transaction_id`; `connector_capture_id` | `+amount` |
+| `refund` | refund lần đầu `success` | `connector_refund_id` | `−refund_amount` |
+| `chargeback`, `chargeback_fee` | dispute lần đầu ở `dispute_stage = dispute` | `connector_dispute_id` | `−dispute_amount`; `0` |
+| `chargeback_reversal` | dispute lần đầu `dispute_won` | `connector_dispute_id` | `+dispute_amount` |
+| `dispute_opened` | dispute được tạo (không phải sự kiện tiền) | `connector_dispute_id` | `0` |
+
+Attempt đi qua `merchant_connector_account` có `test_mode = true` không vào sổ. `parent_ref` là `connector_transaction_id` của attempt gốc. Sổ là **đáp án**: pipeline không đọc.
+
+`.data` sinh trước khi có sổ, hoặc khi chỉ cần sổ mà không ghi lại OLTP:
+
+```bash
+uv run --project simulator tohaku-sim money-log --answers-dir .data/answers   # kiểm run_identity.json; không cần Postgres
+```
+
+Đo (2026-12-10, máy 4 vCPU): 30 ngày đầu cửa sổ, khoảng 81 nghìn dòng, 4,7 MB nén, 22 giây.
+
+`answers/duplicate_charges.csv`: một dòng mỗi cặp double charge (`05` §4.7) mà engine tạo.
+
 ## Xuất settlement và bảng tham chiếu (`settle`)
 
 Chạy sau `backfill` để sinh file settlement Ibis (`STL`) và ảnh chụp bảng tham chiếu vào thư mục landing:
