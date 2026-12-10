@@ -107,6 +107,7 @@ jobs:
           TOHAKU_RUN_LAKE_INTEGRATION: "1"
           # test_money_event_recon_e2e.py (9 months) takes hours: it needs a runner past this job's
           # 90 minutes, so it stays skipped here until one is provisioned (docs/STATUS.md, Lát A).
+          # test_settlement_three_connectors_e2e.py (6 months, Lát B) is skipped here for the same reason.
           TOHAKU_RUN_LONG_E2E: "0"
         run: >
           uv run --no-sync pytest -q
@@ -124,8 +125,10 @@ jobs:
           tests/integration/test_dbt_recon.py
           tests/integration/test_dbt_recon_history.py
           tests/integration/test_recon_verify_lake.py
+          tests/integration/test_dbt_bank_recon.py
           tests/integration/test_recon_ibis_e2e.py
           tests/integration/test_money_event_recon_e2e.py
+          tests/integration/test_settlement_three_connectors_e2e.py
 
       - name: Container logs
         if: failure()

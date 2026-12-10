@@ -24,6 +24,7 @@ import csv
 import gzip
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -213,7 +214,9 @@ def _dbt_recon_build(lake: LakeFixture, target_dir: Path, *, as_of: str) -> str:
     return output
 
 
-def _assert_matches_full_refresh(lake: LakeFixture, *, as_of: str) -> None:
+def _assert_matches_full_refresh(
+    lake: LakeFixture, *, as_of: str, extra_tables: tuple[str, ...] = ()
+) -> None:
     main_core = lake.namespaces[2]
     verify_core = f"{lake.prefix}core_verify"
     trino.execute(f"CREATE SCHEMA IF NOT EXISTS iceberg.{verify_core}", SETTINGS.trino_url)
@@ -225,6 +228,14 @@ def _assert_matches_full_refresh(lake: LakeFixture, *, as_of: str) -> None:
                 f"as_of={as_of} {d.table} incremental != full-refresh: "
                 f"only_in_main={d.only_in_main}, only_in_verify={d.only_in_verify}"
             )
+        for tbl in extra_tables:  # tables outside diff_recon_tables, e.g. recon_bank_batch
+            for a, b in ((main_core, verify_core), (verify_core, main_core)):
+                extra = trino.query(
+                    f"SELECT count(*) FROM (SELECT * FROM iceberg.{a}.{tbl} "
+                    f"EXCEPT ALL SELECT * FROM iceberg.{b}.{tbl})",
+                    SETTINGS.trino_url,
+                )[0][0]
+                assert extra == 0, f"as_of={as_of} {tbl} incremental != full-refresh ({a}: {extra})"
         for tbl in ("recon_internal", "recon_file_line"):
             bad = trino.query(
                 f"SELECT count(*) FROM {qualified('core', tbl, lake.prefix)} "
@@ -261,6 +272,7 @@ def _assert_settlement_expected(
     *,
     as_of: str,
     event_types: tuple[str, ...] | None = None,
+    connector: str = "ibis",
 ) -> dict[Key, str]:
     """Per-key status of ``recon_internal`` against ``settlement_expected.csv.gz`` at ``as_of``."""
     as_of_date = date.fromisoformat(as_of)
@@ -268,7 +280,7 @@ def _assert_settlement_expected(
         (et, ref): (status, diff_type)
         for et, ref, status, diff_type in trino.query(
             f"SELECT event_type, external_ref, status, diff_type "
-            f"FROM {qualified('core', 'recon_internal', lake.prefix)} WHERE connector = 'ibis'",
+            f"FROM {qualified('core', 'recon_internal', lake.prefix)} WHERE connector = '{connector}'",
             SETTINGS.trino_url,
         )
         if event_types is None or et in event_types
@@ -308,12 +320,19 @@ def _assert_settlement_expected(
     return expected_status
 
 
-def _assert_file_events(lake: LakeFixture, answers_dir: Path) -> None:
-    """``file_events.csv`` of Ibis (``answers_dir`` is ``answers/settle/ibis``)."""
+_RAW_LINE_TABLE = {
+    "ibis": "ibis_stl_line",
+    "kestrel": "kestrel_sdr_line",
+    "heron": "heron_itemized_line",
+}
+
+
+def _assert_file_events(lake: LakeFixture, answers_dir: Path, connector: str = "ibis") -> None:
+    """``file_events.csv`` of a connector (``answers_dir`` is ``answers/settle/<connector>``)."""
     lf_rows = trino.query(
         f"SELECT file_name, file_hash, delivered_at, status, reject_reason, row_count, bad_row_count "
         f"FROM {qualified('raw', 'landing_file', lake.prefix)} "
-        "WHERE connector = 'ibis' AND kind = 'settlement' "
+        f"WHERE connector = '{connector}' AND kind = 'settlement' "
         "ORDER BY delivered_at ASC, ingested_at ASC",
         SETTINGS.trino_url,
     )
@@ -325,7 +344,8 @@ def _assert_file_events(lake: LakeFixture, answers_dir: Path) -> None:
         row[0]: row[1]
         for row in trino.query(
             f"SELECT DISTINCT file_name, delivered_at "
-            f"FROM {qualified('core', 'settlement_line', lake.prefix)}",
+            f"FROM {qualified('core', 'settlement_line', lake.prefix)} "
+            f"WHERE connector = '{connector}'",
             SETTINGS.trino_url,
         )
     }
@@ -371,7 +391,9 @@ def _assert_file_events(lake: LakeFixture, answers_dir: Path) -> None:
         elif outcome == "loaded_late":
             loaded_rows = [r for r in rows if r[3] == "loaded"]
             assert loaded_rows, f"{fname} expected loaded row for late file: {rows}"
-            batch_date = date(int(fname[4:8]), int(fname[8:10]), int(fname[10:12]))
+            ymd = re.search(r"(\d{4})-?(\d{2})-?(\d{2})", fname)
+            assert ymd, f"no date in file name {fname}"
+            batch_date = date(*map(int, ymd.groups()))
             delivered_vn = loaded_rows[-1][2].astimezone(VN_TZ).date()
             assert delivered_vn > batch_date, (
                 f"{fname} late file delivered_vn={delivered_vn} not after {batch_date}"
@@ -386,7 +408,7 @@ def _assert_file_events(lake: LakeFixture, answers_dir: Path) -> None:
                 f"{fname} bad_row_count mismatch: expected {quarantined}, got {loaded_rows}"
             )
             raw_cnt = trino.query(
-                f"SELECT count(*) FROM {qualified('raw', 'ibis_stl_line', lake.prefix)} "
+                f"SELECT count(*) FROM {qualified('raw', _RAW_LINE_TABLE[connector], lake.prefix)} "
                 f"WHERE file_name = '{fname}'",
                 SETTINGS.trino_url,
             )[0][0]
@@ -395,7 +417,9 @@ def _assert_file_events(lake: LakeFixture, answers_dir: Path) -> None:
             raise AssertionError(f"unexpected file_events outcome {outcome!r}")
 
 
-def _assert_a10_breaks(lake: LakeFixture, answers: Path) -> tuple[float, float]:
+def _assert_a10_breaks(
+    lake: LakeFixture, answers: Path, connector: str = "ibis"
+) -> tuple[float, float]:
     """A10 on every event_type: tokens of ``recon_breaks.csv`` vs the breaks found by recon."""
     with open(answers / "recon_breaks.csv", newline="", encoding="utf-8") as handle:
         answer_rows = list(csv.DictReader(handle))
@@ -420,13 +444,13 @@ def _assert_a10_breaks(lake: LakeFixture, answers: Path) -> tuple[float, float]:
     internal_breaks = trino.query(
         f"SELECT status, diff_type, event_type, external_ref "
         f"FROM {qualified('core', 'recon_internal', lake.prefix)} "
-        "WHERE connector = 'ibis' AND status IN ('missing_in_file', 'matched_with_diff')",
+        f"WHERE connector = '{connector}' AND status IN ('missing_in_file', 'matched_with_diff')",
         SETTINGS.trino_url,
     )
     file_breaks = trino.query(
         f"SELECT status, file_name, event_type, external_ref "
         f"FROM {qualified('core', 'recon_file_line', lake.prefix)} "
-        "WHERE connector = 'ibis' AND status IN ('missing_internal', 'duplicate')",
+        f"WHERE connector = '{connector}' AND status IN ('missing_internal', 'duplicate')",
         SETTINGS.trino_url,
     )
 
@@ -446,7 +470,7 @@ def _assert_a10_breaks(lake: LakeFixture, answers: Path) -> tuple[float, float]:
     fp_rate = 0.0 if total_actual == 0 else false_positives / total_actual
 
     print(
-        f"A10_METRICS expected={total_expected} actual={total_actual} "
+        f"A10_METRICS connector={connector} expected={total_expected} actual={total_actual} "
         f"matched={matched_count} missed={missed} false_positives={false_positives} "
         f"recall={recall:.6f} fp_rate={fp_rate:.6f}"
     )
