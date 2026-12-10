@@ -247,3 +247,5 @@ Compaction bảng `core` theo Lát A §9. **Bảng `raw` của landing** (`ibis_
 - Xác minh: `card_issuing_country_code` có trong `AdditionalCardInfo` ở Hyperswitch `1592793` (`crates/api_models/src/payments.rs:4231`, cạnh `card_issuing_country` ở dòng 4230), nên không cần bảng ánh xạ tên → mã.
 - Converter tự lọc theo `dataCollection()` và `name()` (chỉ `public.payment_attempt.payment_method_data`), ngoài `selector` của connector; đầu ra phải đúng hai chữ cái hoa, ngược lại NULL và tăng bộ đếm.
 - Tên thuộc tính `<tên>.selector` của Debezium 3.3 chưa kiểm trên worker thật (BLOCKED như trên).
+- Task 3: connector sinh `signal.kafka.topic` = `<topic.prefix>.signal` (không nằm trong `output_topics`). Broker không tự tạo topic, nên `infra/services/kafka/init-topics.sh` phải tạo topic này trước khi áp cấu hình (chưa làm, thuộc Task 4/5; chưa kiểm vì `test-stack.sh source` BLOCKED).
+- Task 3: `test_source_overlay.py` có 2 ca fail sẵn ở `feat/money-event-recon` (`docker compose config` lỗi trong môi trường này), không do Lát B.
