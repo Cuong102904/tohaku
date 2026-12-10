@@ -143,3 +143,22 @@ def test_optimize_sql_core_recon_tables():
         optimize_sql("core", "settlement_line", day)
     with pytest.raises(ValueError):
         optimize_sql("mart", "money_event", day)
+
+
+def test_optimize_sql_landing_tables():
+    """Layer ``landing``: raw line/landing tables, last 2 days of ``ingested_at``, no DELETE."""
+    from tohaku_lake.landing.store import RAW_TABLES
+
+    sql = optimize_sql("landing", "ibis_stl_line", date(2026, 1, 15), prefix="test_x_")
+    assert sql == (
+        'ALTER TABLE iceberg.test_x_raw."ibis_stl_line" EXECUTE optimize '
+        "WHERE ingested_at >= TIMESTAMP '2026-01-13 00:00:00 UTC'"
+    )
+    for table in RAW_TABLES:
+        statements = [optimize_sql("landing", table, date(2026, 1, 15))]
+        statements += expire_sql("raw", table, SNAPSHOT_RETENTION)
+        assert "ingested_at" in statements[0]
+        assert not any("DELETE" in s.upper().split("EXECUTE")[0] for s in statements)
+        assert not any(s.upper().startswith("DELETE") for s in statements)
+    with pytest.raises(ValueError):
+        optimize_sql("landing", "bad;x", date(2026, 1, 15))

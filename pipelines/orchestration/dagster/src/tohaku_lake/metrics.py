@@ -20,6 +20,7 @@ from pathlib import Path
 from dagster import AssetKey, DagsterEventType, DagsterInstance, DagsterRunStatus, RunsFilter
 from dagster._core.storage.asset_check_execution_record import AssetCheckExecutionRecordStatus
 
+from .landing.contracts import CONTRACTS
 from .sources import SOURCE_TABLES
 
 DBT_JOB_LABEL = "lake_dbt"  # dbt runs are started by automation: tracked by materialization
@@ -43,8 +44,7 @@ CDC_CHECK_NAMES = (
 )
 LANDING_CHECK_SPECS: tuple[tuple[str, str], ...] = (
     ("landing_no_rejected_24h", "landing_file"),
-    ("ibis_file_fresh", "ibis_stl_line"),
-    ("fraud_report_fresh", "fraud_report_line"),
+    *((f"landing_fresh_{c.source}", "landing_file") for c in CONTRACTS),
 )
 RECON_CHECK_SPECS: tuple[tuple[str, str, str], ...] = (
     ("recon_incremental_matches_full_refresh", "core", "recon_internal"),
@@ -205,7 +205,7 @@ def _check_samples(instance) -> list[Sample]:
     return samples
 
 
-def _landing_samples(instance) -> list[Sample]:
+def _landing_samples(instance, now: datetime) -> list[Sample]:
     """Rejected counts and newest loaded delivery timestamps per connector from landing_ingest."""
     records = instance.fetch_materializations(AssetKey(["raw", "landing_file"]), limit=1).records
     if not records:
@@ -234,6 +234,35 @@ def _landing_samples(instance) -> list[Sample]:
                     float(ts),
                 )
             )
+    samples += _landing_source_samples(materialization.metadata, now)
+    return samples
+
+
+def _landing_source_samples(metadata, now: datetime) -> list[Sample]:
+    """Per contract source (spec 2026-12-10 Lát B section 8): age of the newest loaded file and
+    rejected files by reason. A source with no loaded file has no age sample (not 0)."""
+    samples: list[Sample] = []
+    entry = metadata.get("newest_loaded_timestamp_by_source")
+    newest = entry.value if entry is not None and isinstance(entry.value, dict) else {}
+    for source, ts in sorted(newest.items()):
+        samples.append(
+            Sample(
+                "tohaku_landing_last_file_age_seconds",
+                {"source": str(source)},
+                max(0.0, now.timestamp() - float(ts)),
+            )
+        )
+    entry = metadata.get("rejected_files_by_source_reason")
+    if entry is not None and isinstance(entry.value, dict):
+        for source, reasons in sorted(entry.value.items()):
+            for reason, count in sorted(reasons.items()):
+                samples.append(
+                    Sample(
+                        "tohaku_landing_rejected_total",
+                        {"source": str(source), "reason": str(reason)},
+                        float(count),
+                    )
+                )
     return samples
 
 
@@ -317,7 +346,7 @@ def collect(instance, now: datetime, backup_dir: Path | None = None) -> list[Sam
             + _pending_samples(instance, last_success)
             + _check_samples(instance)
             + _retention_samples(instance)
-            + _landing_samples(instance)
+            + _landing_samples(instance, now)
             + _recon_verify_samples(instance)
             + _fx_samples(instance)
         )

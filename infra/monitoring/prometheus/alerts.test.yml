@@ -627,7 +627,80 @@ tests:
           - exp_labels: {connector: ibis, severity: critical}
             exp_annotations:
               summary: 'Chưa nhận thêm file settlement Ibis hợp lệ quá 5 ngày (có thể trễ > 2 ngày làm việc)'
-              runbook: 'Kiểm tra thư mục landing/ibis, sensor landing_sensor và check ibis_file_fresh trong Dagster; ở local alert này luôn đỏ vì dữ liệu giả lập dừng ở quá khứ'
+              runbook: 'Kiểm tra thư mục landing/ibis, sensor landing_sensor và check landing_fresh_ibis trong Dagster; ở local alert này luôn đỏ vì dữ liệu giả lập dừng ở quá khứ'
+
+  # Per-source landing staleness: thresholds differ per source (5d, 3d fraud, 35d reference).
+  # Ages are constant: 400000s (< 5d), 300000s (> 3d, < 5d), 500000s (> 5d), 3100000s (> 35d).
+  - interval: 1m
+    input_series:
+      - series: 'tohaku_landing_last_file_age_seconds{source="kestrel"}'
+        values: '400000x10'
+      - series: 'tohaku_landing_last_file_age_seconds{source="bank_statement"}'
+        values: '500000x10'
+      - series: 'tohaku_landing_last_file_age_seconds{source="fraud_reports"}'
+        values: '300000x10'
+      - series: 'tohaku_landing_last_file_age_seconds{source="reference"}'
+        values: '3100000x10'
+      - series: 'tohaku_landing_last_file_age_seconds{source="heron"}'
+        values: '300000x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: TohakuLandingStale
+        exp_alerts:
+          - exp_labels: {source: bank_statement, severity: critical}
+            exp_annotations:
+              summary: 'Nguồn landing bank_statement chưa có file hợp lệ mới quá hạn SLA'
+              runbook: 'Kiểm tra thư mục landing của nguồn, sensor landing_sensor và check landing_fresh_<nguồn> trong Dagster; ở local alert này luôn đỏ vì dữ liệu giả lập dừng ở quá khứ'
+          - exp_labels: {source: fraud_reports, severity: critical}
+            exp_annotations:
+              summary: 'Nguồn landing fraud_reports chưa có file hợp lệ mới quá hạn SLA'
+              runbook: 'Kiểm tra thư mục landing của nguồn, sensor landing_sensor và check landing_fresh_<nguồn> trong Dagster; ở local alert này luôn đỏ vì dữ liệu giả lập dừng ở quá khứ'
+          - exp_labels: {source: reference, severity: critical}
+            exp_annotations:
+              summary: 'Nguồn landing reference chưa có file hợp lệ mới quá hạn SLA'
+              runbook: 'Kiểm tra thư mục landing của nguồn, sensor landing_sensor và check landing_fresh_<nguồn> trong Dagster; ở local alert này luôn đỏ vì dữ liệu giả lập dừng ở quá khứ'
+
+  # Schema mismatch: a rejected file with reason schema_mismatch fires; other reasons do not.
+  - interval: 4m
+    input_series:
+      - series: 'tohaku_landing_rejected_total{source="heron",reason="schema_mismatch"}'
+        values: '0x15 1x400'
+      - series: 'tohaku_landing_rejected_total{source="heron",reason="bad_name"}'
+        values: '0x15 1x400'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: TohakuLandingSchemaMismatch
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: TohakuLandingSchemaMismatch
+        exp_alerts:
+          - exp_labels: {source: heron, reason: schema_mismatch, severity: critical}
+            exp_annotations:
+              summary: 'Nguồn landing heron có file bị từ chối vì header sai (schema_mismatch)'
+              runbook: 'So header file với sổ hợp đồng landing/contracts.py; nguồn đổi định dạng thì sửa sổ hợp đồng, parser, staging và test cùng một PR, không tự thích nghi'
+
+  # Bank batch missing: fires after 1h with a missing batch, not before, and clears at 0.
+  - interval: 1m
+    input_series:
+      - series: 'tohaku_bank_batch_missing'
+        values: '0x10 2x80 0x30'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: TohakuBankBatchMissing
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: TohakuBankBatchMissing
+        exp_alerts: []
+      - eval_time: 80m
+        alertname: TohakuBankBatchMissing
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: 'Có 2 batch quyết toán quá hạn mà sao kê ngân hàng chưa có (missing_in_bank)'
+              runbook: 'Xem core.recon_bank_batch (status missing_in_bank) và file bank_statement mới nhất; nếu sao kê chưa về thì xem alert TohakuLandingStale của nguồn bank_statement'
+      - eval_time: 105m
+        alertname: TohakuBankBatchMissing
+        exp_alerts: []
 
   # Recon verify: 0 diff rows never fires; > 0 fires LakeReconIncrementalDrift immediately.
   - interval: 1m
