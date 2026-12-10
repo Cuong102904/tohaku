@@ -25,10 +25,10 @@ Task S9 "phí và biên" xong khi cả 4 KPI của `docs/02` §7 có mart chạy
 | A5 | Dagster: `recon_fee_dbt_job`, lỗi mart không chặn watermark S6 | unit Dagster 384 passed | Đạt |
 | A6 | **Khớp đáp án độc lập của simulator** (`fee_expected.csv`, `recon_breaks.csv`) trên dữ liệu `tohaku-sim settle` | `test_dbt_fee_answers.py` 1 passed | Đạt (2026-12-10) |
 | A7 | `dbt test --select marts` với `ci_guards` (6.5); `assert_source3_dq` của S8 (0.2) | `test_dbt_fee.py` 8 passed | 6.5 đạt; `assert_source3_dq` **chưa** (cần dữ liệu nguồn 3 đầy đủ, thuộc verify S8) |
-| A8 | Đo tải thật, chốt full-recompute hay incremental | Task 0.3 | **Chưa** (cần số attempt/ngày từ chủ repo) |
+| A8 | Đo tải, chốt full-recompute hay incremental | Task 0.3, spec §7.1 | Đạt: full-recompute chịu khoảng 1 triệu attempt ở Trino cỡ dev, 11 triệu ở 5 GB/node; giới hạn chung với S6 là `stg_payment_attempt` (task riêng) |
 | A9 | Chủ repo xác nhận tách lát và sửa `docs/05` | Task 0.1 | Đạt (2026-12-10) |
 
-S9a chỉ được đổi `IN PROGRESS` thành `DONE` trong `docs/STATUS.md` khi A6 đến A8 đạt.
+S9a chỉ được đổi `IN PROGRESS` thành `DONE` trong `docs/STATUS.md` khi A6 đến A8 đạt (kể cả `assert_source3_dq` của A7).
 
 **S9b, xong khi:** KPI-FEE-01 (`fee_revenue`) và KPI-FEE-03 (`fee_margin_daily`, biên và biên % trên GMV) có mart, test D4/D5 khớp `fee_expected.csv`, và vùng thẻ đến từ SMT (decision 013). Chưa bắt đầu; phụ thuộc S2 (đang BLOCKED). Cho tới lúc đó, KPI-FEE-01 và FEE-03 chưa có.
 
@@ -58,7 +58,7 @@ S9a chỉ được đổi `IN PROGRESS` thành `DONE` trong `docs/STATUS.md` khi
   - `uv run --project pipelines/orchestration/dagster pytest pipelines/orchestration/dagster/tests/integration/test_dbt_recon.py pipelines/orchestration/dagster/tests/integration/test_recon_ibis_e2e.py pipelines/orchestration/dagster/tests/integration/test_dbt_recon_history.py pipelines/orchestration/dagster/tests/integration/test_dbt_settlement.py pipelines/orchestration/dagster/tests/integration/test_recon_verify_lake.py -q` (kỳ vọng: `N passed`, 0 failed)
   - `dbt test --select fx_rate mcc merchant_profile merchant_pricing assert_source3_dq --vars '{"ci_guards": true}'` (kỳ vọng: 0 error)
   - S3 và S4 đang `UNVERIFIED` ở STATUS: chạy `lake-integration.yml` đầy đủ (hoặc ghi rõ lát S9 phụ thuộc phần chưa kiểm).
-- [ ] **0.3** Gate **nghiệm thu S9a** (Task 4 vẫn làm được khi chưa đo, nhưng S9a không được đánh dấu xong ở STATUS cho tới khi có số đo) (đo, không đoán). `fee_cost` có hạt attempt, cỡ bảng sự thật, nên full rebuild chỉ là **tạm thời**. Ghi vào spec §7 (số đo; không phải §5): (a) tải mục tiêu do chủ repo cung cấp (attempt/ngày, số ngày lịch sử; repo chưa có con số, `docs/05` chỉ nêu cỡ sandbox); (b) cách sinh dữ liệu cỡ đó (tăng cấu hình simulator, chạy `backfill`); (c) ngưỡng đạt: thời gian `fee_dbt` nằm trong cửa sổ lịch hàng ngày và đỉnh bộ nhớ Trino dưới giới hạn compose; (d) mốc N attempt mà vượt thì chuyển incremental (task riêng: spike `merge` với `delete+insert`, tình huống merchant chuyển `is_test`, và mở rộng `recon_affected_keys` cho tín hiệu pricing/profile/fx, vì S6 đã có cơ chế này). Người cung cấp (a) là chủ repo; chưa có thì STATUS ghi "S9a chưa đo tải".
+- [x] **0.3** (2026-12-10, đo theo bậc 1x–30x, kết quả ở spec §7.1; `test_fee_load.py`) Gate **nghiệm thu S9a** (Task 4 vẫn làm được khi chưa đo, nhưng S9a không được đánh dấu xong ở STATUS cho tới khi có số đo) (đo, không đoán). `fee_cost` có hạt attempt, cỡ bảng sự thật, nên full rebuild chỉ là **tạm thời**. Ghi vào spec §7 (số đo; không phải §5): (a) tải mục tiêu do chủ repo cung cấp (attempt/ngày, số ngày lịch sử; repo chưa có con số, `docs/05` chỉ nêu cỡ sandbox); (b) cách sinh dữ liệu cỡ đó (tăng cấu hình simulator, chạy `backfill`); (c) ngưỡng đạt: thời gian `fee_dbt` nằm trong cửa sổ lịch hàng ngày và đỉnh bộ nhớ Trino dưới giới hạn compose; (d) mốc N attempt mà vượt thì chuyển incremental (task riêng: spike `merge` với `delete+insert`, tình huống merchant chuyển `is_test`, và mở rộng `recon_affected_keys` cho tín hiệu pricing/profile/fx, vì S6 đã có cơ chế này). Người cung cấp (a) là chủ repo; chưa có thì STATUS ghi "S9a chưa đo tải".
 
 ## Task 1: Quy ước và nợ kỹ thuật
 

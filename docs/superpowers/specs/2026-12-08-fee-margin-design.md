@@ -88,6 +88,27 @@ Trước khi code, viết `docs/06-fee-margin-rules.md` (tiếng Việt): công 
 
 - Phân vùng: `fee_revenue`, `fee_cost` theo `month(ngày capture VN)`, `fee_margin_daily` theo `month(event_date_vn)`; Parquet/ZSTD, file đích 256MB; namespace `marts` thêm vào bootstrap Lakekeeper, bảo trì và dọn dẹp test.
 
+### 7.1 Số đo tải (Task 0.3, đo 2026-12-10)
+
+Chưa có tải mục tiêu từ chủ repo, nên đo theo bậc (chủ repo chọn cách này): gấp k lần mức simulator (`docs/05`: khoảng 3.000 đơn/ngày) trong 365 ngày. Mọi attempt đều `charged`, chia đều 3 connector, 4 network, 50 merchant (trường hợp xấu nhất cho `fee_cost`). Dữ liệu ghi thẳng vào `events.payment_attempt` bằng SQL Trino, không qua CDC. Lệnh: `TOHAKU_FEE_LOAD_SCALE=<k> uv run --project pipelines/orchestration/dagster pytest -s pipelines/orchestration/dagster/tests/integration/test_fee_load.py`. Máy đo: 8 nhân, 15 GB RAM; một node Trino 484. Bộ nhớ là đỉnh của query lớn nhất trong bước (`peakUserMemoryReservation`).
+
+| k | Attempt (1 năm) | Trino | `recon_dbt` (lần đầu) | `fee_dbt` | Kết quả |
+|---|---|---|---|---|---|
+| 1 | 1,1 triệu | cỡ dev (768 MB/node) | 56 s, 490 MB | 21–32 s, 250–330 MB | Đạt |
+| 2 | 2,2 triệu | cỡ dev | lỗi `EXCEEDED_LOCAL_MEMORY_LIMIT` ở `recon_capture_event` | không chạy tới | Gãy |
+| 3, 5, 10 | 3,3–11 triệu | cỡ dev | lỗi bộ nhớ ở `recon_capture_event` hoặc `recon_run_input` | không chạy tới | Gãy |
+| 1 | 1,1 triệu | cỡ đo (heap 8 GB, 5 GB/node) | 44 s, 517 MB | 20–22 s, 270 MB | Đạt |
+| 10 | 11 triệu | cỡ đo | 152 s, 4,2 GB | 55–59 s, 2,6 GB | Đạt |
+| 30 | 33 triệu | cỡ đo | lỗi bộ nhớ ở `recon_run_input` | không chạy tới | Gãy |
+| 100 | 110 triệu | không đo | | | Cần khoảng 25–40 GB, máy đo không đủ |
+
+Kết luận:
+
+- Thời gian không phải giới hạn: `fee_dbt` ở 11 triệu attempt chạy chưa tới 1 phút, rất xa cửa sổ lịch hằng ngày. **Bộ nhớ là giới hạn**, và nó tăng tuyến tính theo tổng lịch sử: khoảng 240 MB mỗi triệu attempt với `fee_dbt`, khoảng 400 MB mỗi triệu với recon.
+- Nguyên nhân chung: `stg_payment_attempt` là view có `row_number()` khử trùng CDC (`cdc_dedup`) trên toàn bộ lịch sử. Mọi model đọc view này, kể cả S6 (`recon_run_input` chỉ lấy `MAX(source_lsn)` cũng phải chạy cửa sổ đó), đều phải giữ cửa sổ trong bộ nhớ. Toán tử tốn nhất là `TopNRankingOperator`.
+- **Mốc chuyển:** ở Trino cỡ dev, cả S6 lẫn S9a chỉ chịu được khoảng 1 triệu attempt lịch sử (khoảng 1 năm ở mức simulator). Ở 5 GB/node, chịu được khoảng 11 triệu. Vượt mốc của cấu hình production thì phải sửa trước khi go-live. Cách sửa không nằm trong `fee_cost`: vật chất hoá `stg_payment_attempt` dạng incremental (khử trùng một lần), hoặc bật spill to disk của Trino. Sau đó mới xét `fee_cost` incremental (§9.2).
+- Cần quyết định riêng (task mới, ngoài S9a): cấu hình bộ nhớ Trino cho production và cách sửa `stg_payment_attempt`. Khi có tải mục tiêu, tra bảng trên và chạy lại test với k tương ứng.
+
 ## 8. Quyết định (đã chốt theo rà soát của chủ repo, 2026-12-08)
 
 1. **Nguồn vùng thẻ:** không sửa migration Hyperswitch, nên không tính ở nguồn. Cũng không tính được ở bước chuẩn hoá trong lake vì `payment_method_data` bị loại từ trước. Chỉ còn một đường: **SMT trong Kafka Connect** lấy `card_issuing_country` (mã alpha-2) từ `payment_method_data` rồi bỏ ngay JSON. Không dùng cờ boolean `is_international`; `region_type` suy ra ở `core` (`'VN'` là `DOMESTIC`, còn lại `INTERNATIONAL`).
