@@ -43,6 +43,9 @@ class LedgerEvent:
     amount_minor: int  # signed, PSP side
     currency: str
     event_at_utc: datetime  # aware UTC
+    card_funding: str = ""  # lowercase credit | debit (OLTP payment_method_type)
+    issuer_country: str = ""
+    authorized_at_utc: datetime | None = None
 
     @property
     def event_date_vn(self) -> date:
@@ -98,6 +101,9 @@ def read_ledger_events(answers_dir: Path, connector: str) -> list[LedgerEvent]:
             amount_minor=int(row["amount_minor"]),
             currency=row["currency"],
             event_at_utc=parse_utc(row["event_at_utc"]),
+            card_funding=row["card_funding"],
+            issuer_country=row["issuer_country"],
+            authorized_at_utc=parse_utc(row["authorized_at_utc"]) if row["authorized_at_utc"] else None,
         )
         for row in read_days(answers_dir)
         if row["connector"] == connector and row["event_type"] in MONEY_EVENT_TYPES

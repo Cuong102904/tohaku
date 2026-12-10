@@ -7,7 +7,7 @@ import io
 import json
 import os
 import shutil
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -205,11 +205,15 @@ def write_settle_answers(
     *,
     connector: str = "ibis",
     d3_late: Sequence[int] = (),
+    scenario: str = "D3",
+    file_name_fn: Callable[[date, int], str] = stl_file_name,
+    extra_csv: Mapping[str, tuple[Sequence[str], Sequence[Sequence[str]]]] | None = None,
 ) -> Path:
     """Write settlement answers of one connector into ``answers/settle/<connector>/``.
 
     Files: ``recon_breaks.csv``, ``file_events.csv``, ``settlement_expected.csv.gz``,
-    ``scenarios.csv``. Written into a temporary folder then swapped in, so a reader never sees a
+    ``scenarios.csv`` (``d3_late`` indices tagged ``scenario``), plus ``extra_csv`` files given as
+    ``name -> (header, rows)``; ``file_name_fn`` names a file from ``(date, part)``. Written into a temporary folder then swapped in, so a reader never sees a
     half-written set.
     """
     final = settle_answers_dir(answers_dir, connector)
@@ -268,7 +272,7 @@ def write_settle_answers(
     active_specs = _active_file_specs(specs)
     settled_location: dict[tuple[str, str], tuple[str, str]] = {}
     for spec in active_specs:
-        fname = stl_file_name(spec.settlement_date, spec.part)
+        fname = file_name_fn(spec.settlement_date, spec.part)
         delivered_str = _format_utc_iso(spec.delivered_at)
         for line in spec.lines:
             if line.raw_override is not None or line.event == "payout":
@@ -321,8 +325,14 @@ def write_settle_answers(
         for idx in sorted(d3_late):
             p = planned[idx]
             writer.writerow(
-                [v, "D3", p.event_type, p.external_ref, vn_date(p.event_at_utc).isoformat(), p.due_date.isoformat()]
+                [v, scenario, p.event_type, p.external_ref, vn_date(p.event_at_utc).isoformat(), p.due_date.isoformat()]
             )
+
+    for name, (header, rows) in (extra_csv or {}).items():
+        with open(tmp / name, "w", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            writer.writerow(header)
+            writer.writerows(rows)
 
     shutil.rmtree(final, ignore_errors=True)
     os.replace(tmp, final)
