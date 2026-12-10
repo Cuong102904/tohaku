@@ -19,6 +19,7 @@ HEADER: tuple[str, ...] = (
     "automatic_payout_effective_at",
     "balance_transaction_id",
     "charge_id",
+    "source_id",
     "payment_intent_id",
     "reporting_category",
     "description",
@@ -31,7 +32,6 @@ HEADER: tuple[str, ...] = (
     "card_brand",
     "card_country",
     "card_funding",
-    "source_id",
 )
 CATEGORIES = frozenset({"charge", "refund", "dispute", "dispute_reversal", "fee"})
 _ZERO_DECIMAL = frozenset({"VND", "JPY", "KRW"})
