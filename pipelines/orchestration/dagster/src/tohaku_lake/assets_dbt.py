@@ -215,13 +215,21 @@ FEE_TRANSLATOR = FeeTranslator(settings=DagsterDbtTranslatorSettings(enable_asse
 
 def recon_as_of(lake: LakeResource) -> str:
     """The ``as_of`` of the latest recon run (``core.recon_run_input``), so the fee marts use the
-    very date recon used; the fee run never derives its own date from the clock."""
+    very date recon used; the fee run never derives its own date from the clock.
+
+    Only a run that ``record_recon_run`` committed counts: ``recon_run_input`` is rebuilt at the
+    start of every recon run, so after a failed run it holds watermarks that ``recon_internal``
+    never reached, and the marts would mix the new cut-off with the old file side."""
     rows = trino.query(
-        f"SELECT max(as_of) FROM iceberg.{lake.namespace('core')}.recon_run_input",
+        f"SELECT max(i.as_of) FROM iceberg.{lake.namespace('core')}.recon_run_input i "
+        f"JOIN iceberg.{lake.namespace('core')}.recon_run r ON r.run_id = i.run_id",
         lake.trino_url,
     )
     if not rows or rows[0][0] is None:
-        raise RuntimeError("core.recon_run_input is empty: run recon_dbt before fee_dbt")
+        raise RuntimeError(
+            "core.recon_run_input has no committed run in core.recon_run: "
+            "run recon_dbt successfully before fee_dbt"
+        )
     return rows[0][0].isoformat()
 
 

@@ -301,3 +301,42 @@ def test_partial_charged_is_excluded_and_rolled_back_capture_is_kept(recon_env) 
         )
     }
     assert "tx_rollback" in recon_keys
+
+
+def test_attempt_with_several_charged_versions_gives_one_row_dated_by_the_first(recon_env) -> None:  # noqa: F811
+    """stg_payment_attempt keeps every CDC version: a later update of an already charged attempt
+    (different modified_at) must not add a row or move the VN date. Same rule as
+    recon_capture_event: the first charged version wins."""
+    lake, catalog, root, target = recon_env
+    _seed_world(lake, catalog, root)
+    for lsn, hour_utc, day in ((20, 3, 1), (21, 3, 5)):
+        _insert_attempt(
+            lake,
+            attempt_id="a_multi",
+            connector_transaction_id="tx_multi",
+            source_lsn=lsn,
+            modified_at_utc=datetime(2026, 4, day, hour_utc, 0, tzinfo=UTC),
+            merchant_id="m_1",
+        )
+    _build(lake, target, "2026-04-03")
+    assert _rows(
+        lake, "attempt_id, event_date_vn", "fee_cost", "WHERE connector_transaction_id = 'tx_multi'"
+    ) == [("a_multi", date(2026, 4, 1))]
+
+
+def test_recon_as_of_is_the_date_of_the_committed_recon_run(recon_env) -> None:  # noqa: F811
+    """fee_dbt takes its date from recon_as_of: it must find the run record_recon_run committed."""
+    from tohaku_lake.assets_dbt import recon_as_of
+    from tohaku_lake.resources import LakeResource
+
+    lake, catalog, root, target = recon_env
+    _seed_world(lake, catalog, root)
+    _build(lake, target, "2026-04-03")
+    resource = LakeResource(
+        trino_url=SETTINGS.trino_url,
+        kafka_bootstrap=SETTINGS.kafka_bootstrap,
+        topic_prefix=SETTINGS.topic_prefix,
+        sink_connector="unused",
+        schema_prefix=lake.prefix,
+    )
+    assert recon_as_of(resource) == "2026-04-03"

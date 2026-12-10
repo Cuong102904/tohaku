@@ -198,3 +198,23 @@ def test_fee_dbt_reads_the_as_of_of_the_latest_recon_run(monkeypatch):
     )
     assert assets_dbt.recon_as_of(lake) == "2026-04-06"
     assert "test_x_core.recon_run_input" in seen[0]
+
+
+def test_fee_dbt_refuses_a_recon_run_that_was_not_committed(monkeypatch):
+    import pytest
+
+    from tohaku_lake import assets_dbt
+    from tohaku_lake.resources import LakeResource
+
+    lake = LakeResource(
+        trino_url="http://unused",
+        kafka_bootstrap="x",
+        topic_prefix="p",
+        sink_connector="s",
+        schema_prefix="test_x_",
+    )
+    seen = []
+    monkeypatch.setattr(assets_dbt.trino, "query", lambda sql, url: seen.append(sql) or [(None,)])
+    with pytest.raises(RuntimeError, match="recon_run"):
+        assets_dbt.recon_as_of(lake)
+    assert "test_x_core.recon_run r ON r.run_id = i.run_id" in seen[0]

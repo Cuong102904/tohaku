@@ -68,29 +68,48 @@ latest_mca AS (
 {% endif %}
 
 charged AS (
+  -- stg_payment_attempt keeps every CDC version, so the same capture can have several charged
+  -- rows (later updates, a duplicated connector_transaction_id). The first charged version wins,
+  -- the same rule as recon_capture_event, so (connector, connector_transaction_id) is unique.
   SELECT
-    a.attempt_id,
-    a.merchant_id,
-    a.connector,
-    a.connector_transaction_id,
-    a.card_network,
-    a.currency,
-    a.amount AS gross_minor,
-    CAST(a.modified_at + INTERVAL '7' hour AS date) AS event_date_vn
-  FROM {{ ref('stg_payment_attempt') }} a
-  {% if stg_mca_rel is not none %}
-  LEFT JOIN latest_mca mca
-    ON a.merchant_connector_id = mca.merchant_connector_id
-  {% endif %}
-  WHERE a.status = 'charged'
-    AND a.connector_transaction_id IS NOT NULL
-    AND COALESCE(a.is_deleted, false) = false
+    attempt_id,
+    merchant_id,
+    connector,
+    connector_transaction_id,
+    card_network,
+    currency,
+    gross_minor,
+    event_date_vn
+  FROM (
+    SELECT
+      a.attempt_id,
+      a.merchant_id,
+      a.connector,
+      a.connector_transaction_id,
+      a.card_network,
+      a.currency,
+      a.amount AS gross_minor,
+      CAST(a.modified_at + INTERVAL '7' hour AS date) AS event_date_vn,
+      row_number() OVER (
+        PARTITION BY a.connector, a.connector_transaction_id
+        ORDER BY a.source_lsn ASC
+      ) AS charged_rank
+    FROM {{ ref('stg_payment_attempt') }} a
     {% if stg_mca_rel is not none %}
-    AND COALESCE(mca.test_mode, false) = false
+    LEFT JOIN latest_mca mca
+      ON a.merchant_connector_id = mca.merchant_connector_id
     {% endif %}
-    {% if ctx.get('ready') %}
-    {{ lsn_max_filter }}
-    {% endif %}
+    WHERE a.status = 'charged'
+      AND a.connector_transaction_id IS NOT NULL
+      AND COALESCE(a.is_deleted, false) = false
+      {% if stg_mca_rel is not none %}
+      AND COALESCE(mca.test_mode, false) = false
+      {% endif %}
+      {% if ctx.get('ready') %}
+      {{ lsn_max_filter }}
+      {% endif %}
+  )
+  WHERE charged_rank = 1
 ),
 
 real_merchants AS (
