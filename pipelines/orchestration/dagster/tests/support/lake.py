@@ -24,9 +24,10 @@ class LakeFixture:
         return f"test_{self.run_id}_"
 
     @property
-    def namespaces(self) -> tuple[str, str, str]:
-        """The run's ``raw``, ``events`` and ``core`` namespaces."""
-        return tuple(f"{self.prefix}{layer}" for layer in ("raw", "events", "core"))  # type: ignore[return-value]
+    def namespaces(self) -> tuple[str, str, str, str]:
+        """The run's ``raw``, ``events``, ``core`` and ``marts`` namespaces (index 0-2 are the
+        pipeline layers; tests index them by position)."""
+        return tuple(f"{self.prefix}{layer}" for layer in ("raw", "events", "core", "marts"))  # type: ignore[return-value]
 
     @property
     def raw_namespace(self) -> str:

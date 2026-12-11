@@ -1,0 +1,49 @@
+version: 2
+
+models:
+  - name: fee_cost
+    description: >
+      Chi phí connector theo từng attempt đã charged (hạt attempt), tính lại toàn bộ mỗi lần chạy
+      với as_of và source_lsn của recon. Chỉ Ibis có chi phí; connector khác là no_cost_source.
+      Xem docs/06-fee-margin-rules.md.
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "connector || '|' || connector_transaction_id"
+          config:
+            enabled: "{{ var('ci_guards', false) | as_bool }}"
+    columns:
+      - name: attempt_id
+        data_tests: [not_null]
+      - name: merchant_id
+        data_tests: [not_null]
+      - name: event_date_vn
+        data_tests: [not_null]
+      - name: cost_status
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - actual
+                  - estimated_pending
+                  - estimated_missing_in_file
+                  - estimated_missing_tariff
+                  - no_cost_source
+      - name: as_of
+        data_tests: [not_null]
+
+  - name: fee_variance
+    description: >
+      Attempt đã settle có phí trong file lệch phí theo biểu phí quá ngưỡng
+      (var fee_variance_threshold_minor, mặc định 1 minor unit).
+    columns:
+      - name: connector_transaction_id
+        data_tests: [not_null]
+      - name: variance_minor
+        data_tests: [not_null]
+      - name: variance_reason
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [other]

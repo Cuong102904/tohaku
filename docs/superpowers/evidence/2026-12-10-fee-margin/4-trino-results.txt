@@ -1,0 +1,43 @@
+
+== fee_cost by cost_status
+cost_status | rows | sum(cost_minor)
+actual | 7303 | 159293448
+estimated_missing_in_file | 11 | 147090
+no_cost_source | 30341 | None
+
+fee_cost columns: ['attempt_id', 'connector', 'connector_transaction_id', 'merchant_id', 'card_network', 'currency', 'gross_minor', 'event_date_vn', 'due_date', 'expected_cost_minor', 'file_cost_minor', 'cost_minor', 'cost_status', 'as_of']
+
+== fee_cost sample (10 rows)
+attempt_id | connector | connector_transaction_id | merchant_id | card_network | currency | gross_minor | event_date_vn | due_date | expected_cost_minor | file_cost_minor | cost_minor | cost_status | as_of
+pay_TJPYD52FE1Jn9lG3bQ17_1 | kestrel | 000Y68KKLLG5AWP2 | merchant_1720000001 | Mastercard | VND | 264000 | 2026-04-08 | None | None | None | None | no_cost_source | 2026-12-10
+pay_A1vohYhNrzbtxumJ9cCx_1 | kestrel | 001ED2UGCZ6S9CRL | merchant_1720000007 | Visa | USD | 10229 | 2026-04-14 | None | None | None | None | no_cost_source | 2026-12-10
+pay_n080eHQNfadHzOCaUEgO_1 | kestrel | 001G04ZCQBFGX594 | merchant_1720000001 | Napas | VND | 511000 | 2026-04-11 | None | None | None | None | no_cost_source | 2026-12-10
+pay_zcdUcsR4XNP2XJzMOV67_1 | ibis | 002PLK1NG8GTUU4PV | merchant_1720000002 | Visa | VND | 125000 | 2026-04-14 | 2026-04-17 | 3813 | 3813 | 3813 | actual | 2026-12-10
+pay_RPd6XZnz8UixvM4LaC5p_1 | kestrel | 004NNSMHAWSO6FIR | merchant_1720000002 | Visa | VND | 155000 | 2026-04-06 | None | None | None | None | no_cost_source | 2026-12-10
+pay_iF8B6s8eX4KQ2YFcc48s_1 | kestrel | 007T7U5WIEE8BABO | merchant_1720000002 | Mastercard | VND | 220000 | 2026-04-01 | None | None | None | None | no_cost_source | 2026-12-10
+pay_i8AFmxabnwX624A5zx67_1 | ibis | 00875I4OSZ18H4P0J | merchant_1720000001 | Napas | VND | 2177000 | 2026-04-03 | 2026-04-08 | 36421 | 36421 | 36421 | actual | 2026-12-10
+pay_6hLEHitbltk2OHuiygjn_1 | kestrel | 00BFPY451MHBU8L9 | merchant_1720000002 | Mastercard | VND | 68000 | 2026-04-04 | None | None | None | None | no_cost_source | 2026-12-10
+pay_OPrfn5jm6IjAyDFBMAos_1 | kestrel | 00DKDWVPO0JTAFPY | merchant_1720000027 | Visa | VND | 225000 | 2026-04-02 | None | None | None | None | no_cost_source | 2026-12-10
+pay_tlgcAxtAQkZJlAvTccmc_1 | ibis | 00LEDCUF3HJHIMEYP | merchant_1720000002 | Mastercard | VND | 85000 | 2026-04-12 | 2026-04-16 | 2998 | 2998 | 2998 | actual | 2026-12-10
+
+== fee_variance
+attempt_id | connector | connector_transaction_id | merchant_id | card_network | currency | event_date_vn | expected_cost_minor | file_cost_minor | variance_minor | variance_reason | gross_mismatch | diff_type | include_in_total | as_of
+pay_GfK0vfKKkuXtz7lpDye2_1 | ibis | 5PMCVNEPBV5XNWUDE | merchant_1720000012 | Visa | VND | 2026-04-03 | 14928 | 13450 | -1478 | other | False | fee | True | 2026-12-10
+pay_Nn5YcXag3tZgBThofoJO_3 | ibis | IJQQG133VLI7B8CY8 | merchant_1720000010 | Visa | VND | 2026-04-10 | 3970 | 2597 | -1373 | other | False | fee | True | 2026-12-10
+pay_qHGfTXkiabFiE0QtM3hq_1 | ibis | LZ7HHY8FA1Y7J09XP | merchant_1720000001 | Mastercard | VND | 2026-04-14 | 7204 | 4650 | -2554 | other | False | fee | True | 2026-12-10
+pay_lToRBPtO66Y1ZD5Sa2o7_1 | ibis | PENKEH6CNU5M0P8SQ | merchant_1720000003 | Napas | VND | 2026-04-05 | 6935 | 9896 | 2961 | other | False | fee | True | 2026-12-10
+pay_SrEgCSmz1EeH8MUA20xw_1 | ibis | VYTLMC1VIA3Z4R3AH | merchant_1720000019 | Mastercard | VND | 2026-04-01 | 19495 | 25295 | 5800 | other | False | fee | True | 2026-12-10
+pay_mYxbHzgL2C5JHM7kV4ms_1 | ibis | XJZD9T8T9YB8WLBRB | merchant_1720000012 | Visa | VND | 2026-04-09 | 8223 | 7049 | -1174 | other | False | fee | True | 2026-12-10
+
+== fee_cost vs fee_expected.csv (per day x merchant x network x currency)
+groups expected=1188 actual=1188 differing=0
+sum gmv_minor: expected=6922097290 actual=6922097290 match=True
+sum expected_cost_minor: expected=159438356 actual=159438356 match=True
+sum file_cost_minor: expected=159293448 actual=159293448 match=True
+sum file_attempts: expected=7303 actual=7303 match=True
+differing groups (first 5): []
+
+== fee_variance vs planted gaps in recon_breaks.csv
+planted=6 fee_variance rows=6 identical=True
+
+snapshot: {'fee_cost': 'da34b1f8ceca10064494e2f103111f56f07449a788b29124e768d5c28580252a', 'fee_variance': 'e66712cf5869272c781927f033bd034b40c2ee9f6c5e59ea0293d3831a5935dd', 'n_cost': 37655, 'n_var': 6, 'sum_cost': '159440538'}

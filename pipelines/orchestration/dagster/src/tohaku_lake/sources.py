@@ -18,7 +18,7 @@ DEFAULT_DBT_PROJECT_DIR = Path(
     os.environ.get("TOHAKU_DBT_PROJECT_DIR")
     or Path(__file__).resolve().parents[4] / "transform" / "dbt"
 )
-LAYERS = ("raw", "events", "core")
+LAYERS = ("raw", "events", "core", "marts")
 
 # Config/lookup events tables are unpartitioned to avoid small files per rare update.
 UNPARTITIONED_EVENTS_TABLES: frozenset[str] = frozenset(

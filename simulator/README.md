@@ -92,7 +92,7 @@ uv run --project simulator tohaku-sim settle --landing-dir .data/landing --trunc
 ```
 
 - Tham số: `--landing-dir` (mặc định `.data/landing`), `--answers-dir` (mặc định `.data/answers`), `--seed` (mặc định `42`; dùng luồng RNG `Domain.SETTLE` tách riêng khỏi `backfill`), `--dsn` (mặc định `$TOHAKU_OLTP_DSN`), `--truncate`, `--all-deliveries` (giữ mọi lần giao ở `ibis/dNNNN_<kind>/STL-...` thay vì ghi đè file trùng tên, dùng cho test toàn tuyến để kiểm tra cả file cắt cụt, gửi lại và bản sửa).
-- Nếu `landing/ibis/` đã có file mà không truyền `--truncate`, lệnh từ chối (exit `2`). Khi có `--truncate`, lệnh xóa `landing/ibis/`, `landing/reference/` và các đáp án của riêng `settle` (`recon_breaks.csv`, `file_events.csv`, `settlement_expected.csv.gz`), giữ nguyên đáp án của `backfill`.
+- Nếu `landing/ibis/` đã có file mà không truyền `--truncate`, lệnh từ chối (exit `2`). Khi có `--truncate`, lệnh xóa `landing/ibis/`, `landing/reference/` và các đáp án của riêng `settle` (`recon_breaks.csv`, `file_events.csv`, `settlement_expected.csv.gz`, `fee_expected.csv`), giữ nguyên đáp án của `backfill`.
 
 ### Bộ mã sự kiện Ibis (`EVENT_CODES`, nhãn giả lập)
 
@@ -111,6 +111,7 @@ Theo `docs/03` §3.2 (`OQ-03-04`), danh sách T-code thật của PayPal chưa k
 | `landing/reference/connector_cost/connector_cost_<yyyymmdd>.csv` | Ảnh chụp đầy đủ các dòng SCD2 của Ibis (`connector, card_scheme, region_type, card_funding, expected_fee_pct, expected_fixed_fee_minor, currency, settlement_delay_days, effective_from, effective_to, data_origin`). |
 | `landing/reference/business_calendar/business_calendar_<yyyymmdd>.csv` | Lịch ngày làm việc VN phủ `2025-10-01` → `2026-12-31` (`date, is_business_day, holiday_name, data_origin`). |
 | `answers/recon_breaks.csv`, `answers/file_events.csv`, `answers/settlement_expected.csv.gz` | Đáp án đối soát và sự kiện file cho bộ test kiểm tra; nền tảng dữ liệu không đọc thư mục này. |
+| `answers/fee_expected.csv` | Đáp án chi phí Ibis theo ngày VN × merchant × card network × currency (`gmv_minor`, `expected_cost_minor`, `file_cost_minor`, `file_attempts`), theo `docs/06`. Chỉ Ibis; chưa có doanh thu (S9b). |
 
 ### Vector làm tròn phí Kestrel (Lát A §5.2, Lát B §5.1)
 

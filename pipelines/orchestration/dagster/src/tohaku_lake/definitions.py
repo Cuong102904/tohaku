@@ -22,11 +22,13 @@ from .assets_dbt import (
     RECON_DBT_RUN_TAGS,
     SCHEDULE_STATUS,
     dbt_resource,
+    fee_dbt,
     fraud_dbt,
     lake_dbt,
     lake_dbt_job,
     recon_dbt,
     recon_dbt_job,
+    recon_fee_dbt_job,
 )
 from .assets_landing import (
     fx_rate_daily_job,
@@ -57,7 +59,7 @@ maintenance_schedule = ScheduleDefinition(
 # new captures and transitions overdue pending items to missing_in_file.
 recon_dbt_daily = ScheduleDefinition(
     name="recon_dbt_daily",
-    job=recon_dbt_job,
+    job=recon_fee_dbt_job,
     cron_schedule="15 6 * * *",
     execution_timezone="Asia/Ho_Chi_Minh",
     default_status=SCHEDULE_STATUS,
@@ -115,11 +117,12 @@ recon_automation_sensor = AutomationConditionSensorDefinition(
 )
 
 defs = Definitions(
-    assets=[lake_dbt, recon_dbt, fraud_dbt, landing_ingest, *raw_sources],
+    assets=[lake_dbt, recon_dbt, fraud_dbt, fee_dbt, landing_ingest, *raw_sources],
     asset_checks=ALL_CHECKS,
     jobs=[
         lake_dbt_job,
         recon_dbt_job,
+        recon_fee_dbt_job,
         recon_verify_job,
         landing_ingest_job,
         fx_rate_daily_job,

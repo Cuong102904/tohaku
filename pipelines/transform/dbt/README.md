@@ -37,6 +37,14 @@ Profile mẫu trỏ `127.0.0.1:${TOHAKU_TRINO_PORT:-18080}`, catalog `iceberg`, 
 - **Partition:** `day(source_ts)`, đặt qua `properties.partitioning` (dbt-trino không có config `partitioned_by` cho Iceberg). Thuộc tính khác: Parquet, zstd, file đích 256 MB. Hết hạn snapshot 7 ngày do job `maintenance` của Dagster đảm nhiệm, không phải dbt: Trino 484 từ chối khoá `history.expire.max-snapshot-age-ms` trong `extra_properties`. Cố ý không dùng `post_hook`: nó thêm một commit catalog mỗi lần chạy và gắn bảo trì vào nạp dữ liệu.
 - **Đổi schema** (`on_schema_change: append_new_columns`): cột mới ở nguồn (sink tự thêm vào `raw`, sinh lại type map) được `ALTER TABLE ... ADD COLUMN` vào `events.<bảng>`, dòng cũ đọc `NULL`. Cột bị bỏ khỏi type map vẫn nằm trong bảng (dòng mới `NULL`), không bao giờ bị xoá.
 
+## Mart phí (`marts`)
+
+`marts.fee_cost` và `marts.fee_variance` (tag `fee`, không phải `recon`) là bảng tính lại toàn bộ mỗi lần chạy, dùng `as_of` và mốc `source_lsn` của recon; Dagster chạy chúng sau `recon_dbt` trong `recon_fee_dbt_job`, và lấy `as_of` từ `core.recon_run_input`. Quy ước tính ở `docs/06-fee-margin-rules.md`.
+
+- `fee_cost`: một dòng cho mỗi attempt đã `charged` (trừ merchant `is_test` theo ngày VN và `test_mode`). `expected_cost_minor` là chi phí theo biểu phí `connector_cost`, làm tròn half-up mỗi attempt; `file_cost_minor` là phí trong file acquirer; `cost_minor` là phí file nếu `cost_status = 'actual'`, ngược lại bằng `expected_cost_minor`. `cost_status`: `actual`, `estimated_pending`, `estimated_missing_in_file`, `estimated_missing_tariff`, `no_cost_source` (connector khác Ibis).
+- `fee_variance`: attempt `actual` có `|file - expected|` vượt `fee_variance_threshold_minor` (mặc định 1). `variance_reason` luôn là `other` ở S9a. Dòng `diff_type = 'both'` có `include_in_total = false`.
+- Giới hạn: chỉ Ibis, blended (không phụ thuộc vùng thẻ), chưa có doanh thu và biên (S9b), chưa trừ attempt `partial_charged` ra khỏi một bảng riêng, chưa tính phí refund/chargeback. Tính lại toàn bộ là tạm thời; chưa đo tải (plan Task 0.3).
+
 ## Giới hạn đã biết
 
 - `table_changes` là phụ thuộc vào Trino: bản 467 đổi tên tham số, bản 469 sửa kết quả thiếu. Ghim Trino 484; đổi phiên bản phải chạy lại IC-18 đến IC-20 trước.

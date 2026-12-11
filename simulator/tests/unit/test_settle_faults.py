@@ -585,3 +585,46 @@ def test_unit_x100_file_is_corrected_the_next_day() -> None:
             assert (b_line.gross_minor, b_line.fee_minor) == (g_line.gross_minor * factor, g_line.fee_minor * factor)
     assert not [b for b in breaks if b.settlement_date == UNIT_X100_DATE]
     assert {fe.kind for fe in file_events if fe.file_name.startswith("STL-20260807")} == {"unit_x100", "correction"}
+
+
+def test_fee_expected_matches_independent_decimal_sums(tmp_path) -> None:
+    """fee_expected.csv totals equal a Decimal recomputation from the tariff (docs/06), file side follows breaks."""
+    from decimal import ROUND_HALF_UP, Decimal
+
+    from tohaku_sim.world.connector_cost import cost_for
+
+    planned = _make_planned(2000)
+    specs, breaks, file_events = build_files(planned, np.random.default_rng(42))
+    write_settle_answers(tmp_path, breaks, file_events, specs, planned)
+
+    expected: dict[tuple, list[int]] = {}
+    settled_breaks = [b for b in breaks if b.event_type == "settled"]
+    missing = {b.external_ref for b in settled_breaks if b.break_type == "missing_in_file"}
+    file_fee = {b.external_ref: b.file_fee_minor for b in settled_breaks if b.file_fee_minor is not None}
+    for p in planned:
+        if p.event_type != "settled":
+            continue
+        e = p.event
+        day = e.event_date_vn
+        row = cost_for("ibis", e.card_network, e.currency, day)
+        fee = int(
+            (Decimal(e.amount_minor) * row.expected_fee_pct / 100).quantize(Decimal(1), rounding=ROUND_HALF_UP)
+        ) + row.expected_fixed_fee_minor
+        acc = expected.setdefault((day.isoformat(), e.merchant_id, e.card_network, e.currency), [0, 0, 0])
+        acc[0] += e.amount_minor
+        acc[1] += fee
+        if e.external_ref not in missing:
+            acc[2] += file_fee.get(e.external_ref, fee)
+
+    with open(tmp_path / "settle" / "ibis" / "fee_expected.csv", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    got = {
+        (r["date_vn"], r["merchant_id"], r["card_network"], r["currency"]): [
+            int(r["gmv_minor"]),
+            int(r["expected_cost_minor"]),
+            int(r["file_cost_minor"]),
+        ]
+        for r in rows
+    }
+    assert got == expected
+    assert {r["connector"] for r in rows} == {"ibis"}
