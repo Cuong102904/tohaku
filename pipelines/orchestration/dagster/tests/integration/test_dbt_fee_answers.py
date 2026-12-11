@@ -163,6 +163,56 @@ def _load_world(dsn, producer, sink, lake, tmp_path: Path, *, source3: bool = Fa
     return answers_dir
 
 
+_DQ_MODELS = ("fx_rate", "mcc", "merchant_profile", "merchant_pricing", "assert_source3_dq")
+
+
+def _count(lake, namespace: str, table: str, where: str = "") -> int:
+    return trino.query(
+        f"SELECT count(*) FROM {qualified(namespace, table, lake.prefix)} {where}",
+        SETTINGS.trino_url,
+    )[0][0]
+
+
+def check_source3_data_quality(lake, target: Path) -> None:
+    """S8 source-3 data quality on the loaded world (plan 2026-12-08-fee-margin, task 0.2).
+
+    ``dbt test`` runs the S8 schema tests and ``assert_source3_dq`` with the production guards on
+    (``ci_guards: true``): the check S9a relies on for its reference data (merchant_profile for the
+    is_test exclusion, merchant_pricing for fee_revenue in S9b). Mutates core.mcc: call it last.
+    """
+    # The point-in-time checks are only meaningful when every input has rows.
+    for namespace, table in (
+        ("core", "fx_rate"),
+        ("core", "mcc"),
+        ("core", "merchant_profile"),
+        ("core", "merchant_pricing"),
+        ("core", "stg_merchant_account"),
+    ):
+        assert _count(lake, namespace, table) > 0, f"{namespace}.{table} is empty"
+    assert _count(lake, "core", "stg_payment_attempt", "WHERE status = 'charged'") > 0
+
+    _dbt(lake, target, "seed")  # pricing_exceptions is a seed, not part of the lake_dbt selection
+    out = _dbt(lake, target, "test", "--select", *_DQ_MODELS, variables={"ci_guards": True})
+    assert "ERROR=0" in out and "assert_source3_dq" in out, out[-2000:]
+
+    # Negative control: the guard is not vacuous. A malformed MCC must make it fail.
+    trino.execute(
+        f"INSERT INTO {qualified('core', 'mcc', lake.prefix)} "
+        "SELECT 'ab', 'bad', 'other', 'real', current_timestamp",
+        SETTINGS.trino_url,
+    )
+    bad = _dbt(
+        lake,
+        target,
+        "test",
+        "--select",
+        "assert_source3_dq",
+        variables={"ci_guards": True},
+        check=False,
+    )
+    assert "ERROR" in bad and "assert_source3_dq" in bad, bad[-2000:]
+
+
 def _read_csv(path: Path) -> list[dict[str, str]]:
     with open(path, newline="", encoding="utf-8") as handle:
         return list(csv.DictReader(handle))
@@ -170,7 +220,8 @@ def _read_csv(path: Path) -> list[dict[str, str]]:
 
 def test_fee_marts_match_simulator_answers(e2e_world, tmp_path: Path) -> None:  # noqa: F811
     dsn, producer, sink, lake = e2e_world
-    answers_dir = _load_world(dsn, producer, sink, lake, tmp_path)
+    # One world for both checks: loading it takes about 15 minutes on CI.
+    answers_dir = _load_world(dsn, producer, sink, lake, tmp_path, source3=True)
     target = tmp_path / "dbt_target"
 
     _dbt_recon_build(lake, target, as_of=_AS_OF_FINAL)  # every file is delivered by then
@@ -237,3 +288,6 @@ def test_fee_marts_match_simulator_answers(e2e_world, tmp_path: Path) -> None:  
         )
     )
     assert variance == planted
+
+    # Last: the negative control in the source-3 check writes a bad row into core.mcc.
+    check_source3_data_quality(lake, target)

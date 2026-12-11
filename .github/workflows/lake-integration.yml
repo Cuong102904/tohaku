@@ -121,7 +121,6 @@ jobs:
           tests/integration/test_recon_ibis_e2e.py
           tests/integration/test_dbt_fee.py
           tests/integration/test_dbt_fee_answers.py
-          tests/integration/test_dbt_source3_dq.py
 
       - name: Container logs
         if: failure()
