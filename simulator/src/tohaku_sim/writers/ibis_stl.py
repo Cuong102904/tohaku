@@ -35,8 +35,25 @@ SB_FIELDS: tuple[str, ...] = (
     "credit_term",
 )
 
-# Synthetic simulated T-codes (docs/03 §3.2, OQ-03-04).
-EVENT_CODES: dict[str, str] = {"payment": "I0001", "payout": "I0400"}
+# Synthetic simulated T-codes (docs/03 §3.2, OQ-03-04), keyed by event_type; part of the file
+# contract (spec 2026-12-10 Lát A §3.4, simulator/README.md).
+EVENT_CODES: dict[str, str] = {
+    "settled": "I0001",
+    "refund": "I0002",
+    "chargeback": "I0003",
+    "chargeback_fee": "I0004",
+    "chargeback_reversal": "I0005",
+    "payout": "I0400",
+}
+# Direction of the gross amount seen from the PSP's balance at Ibis. A payout is DR when money
+# leaves for the PSP's bank, CR when Ibis debits the bank because the batch net was negative.
+EVENT_DIRECTIONS: dict[str, str] = {
+    "settled": "CR",
+    "refund": "DR",
+    "chargeback": "DR",
+    "chargeback_fee": "DR",
+    "chargeback_reversal": "CR",
+}
 
 
 @dataclass(frozen=True)
@@ -52,6 +69,13 @@ class StlLine:
     currency: str
     fee_minor: int
     raw_override: str | None = None
+    paypal_reference_id: str = ""  # connector_transaction_id of the original attempt
+
+    @property
+    def net_minor(self) -> int:
+        """Signed effect on the PSP balance: gross by direction, minus the fee."""
+        signed = self.gross_minor if self.direction == "CR" else -self.gross_minor
+        return signed - self.fee_minor
 
 
 def stl_file_name(settlement_date: date, part: int) -> str:
@@ -81,8 +105,8 @@ def _format_sb_row(line: StlLine) -> list[str | int]:
         "SB",
         line.transaction_id,
         "",
-        "",
-        "",
+        line.paypal_reference_id,
+        "TXN" if line.paypal_reference_id else "",
         EVENT_CODES[line.event],
         _format_utc_iso(line.initiated_at),
         _format_utc_iso(line.completed_at),

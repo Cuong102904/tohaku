@@ -248,7 +248,8 @@ def test_metrics_render_landing_samples(instance):
     from tohaku_lake import metrics
 
     assert "landing_no_rejected_24h" in metrics.CHECK_NAMES
-    assert "ibis_file_fresh" in metrics.CHECK_NAMES
+    assert "landing_fresh_ibis" in metrics.CHECK_NAMES
+    assert "landing_fresh_bank_statement" in metrics.CHECK_NAMES
 
     newest_ts = datetime(2026, 4, 30, 23, 0, tzinfo=UTC).timestamp()
     _run_job(
@@ -260,6 +261,8 @@ def test_metrics_render_landing_samples(instance):
                 metadata={
                     "rejected_files_by_connector": {"ibis": 2, "reference": 0},
                     "newest_loaded_timestamp_by_connector": {"ibis": newest_ts},
+                    "newest_loaded_timestamp_by_source": {"ibis": newest_ts},
+                    "rejected_files_by_source_reason": {"kestrel": {"schema_mismatch": 3}},
                 },
             ),
             AssetCheckEvaluation(
@@ -269,8 +272,8 @@ def test_metrics_render_landing_samples(instance):
                 severity=AssetCheckSeverity.WARN,
             ),
             AssetCheckEvaluation(
-                asset_key=AssetKey(["raw", "ibis_stl_line"]),
-                check_name="ibis_file_fresh",
+                asset_key=AssetKey(["raw", "landing_file"]),
+                check_name="landing_fresh_ibis",
                 passed=False,
                 severity=AssetCheckSeverity.ERROR,
             ),
@@ -284,6 +287,14 @@ def test_metrics_render_landing_samples(instance):
     assert _values(samples, "tohaku_lake_landing_newest_file_timestamp_seconds") == {
         (("connector", "ibis"),): pytest.approx(newest_ts),
     }
+    assert _values(samples, "tohaku_landing_last_file_age_seconds") == {
+        (("source", "ibis"),): pytest.approx(
+            (NOW - datetime.fromtimestamp(newest_ts, UTC)).total_seconds()
+        ),
+    }
+    assert _values(samples, "tohaku_landing_rejected_total") == {
+        (("reason", "schema_mismatch"), ("source", "kestrel")): 3.0,
+    }
     check_values = _values(samples, "tohaku_lake_check_failed")
     assert (
         check_values[
@@ -293,7 +304,7 @@ def test_metrics_render_landing_samples(instance):
     )
     assert (
         check_values[
-            (("check", "ibis_file_fresh"), ("severity", "ERROR"), ("table", "ibis_stl_line"))
+            (("check", "landing_fresh_ibis"), ("severity", "ERROR"), ("table", "landing_file"))
         ]
         == 1.0
     )
@@ -332,3 +343,21 @@ def test_fx_streak_samples_respects_business_calendar() -> None:
     assert _values(samples, "tohaku_lake_fx_last_run_source") == {
         (("source", "carry_forward"),): 1.0
     }
+
+
+def test_metrics_emits_bank_batch_missing(instance):
+    _run_job(
+        instance,
+        "lake_checks_job",
+        events=[
+            AssetCheckEvaluation(
+                asset_key=AssetKey(["core", "recon_bank_batch"]),
+                check_name="bank_batch_missing",
+                passed=False,
+                severity=AssetCheckSeverity.WARN,
+                metadata={"missing_in_bank": 2},
+            )
+        ],
+    )
+    samples = collect(instance, NOW)
+    assert _values(samples, "tohaku_bank_batch_missing") == {(): 2.0}

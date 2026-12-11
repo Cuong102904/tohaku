@@ -213,6 +213,18 @@ class DisputesCfg(_Model):
         return self
 
 
+class FraudCfg(_Model):
+    """Minimal fraud ground truth (spec 2026-12-10 Lát A §3.5, decisions/012).
+
+    p_nd = 0.3 * r_fd / (1 - r_d), so 30% of reports have no dispute: r_d = disputes.rate (0.003),
+    r_fd = 0.003 * (1 - double_charge_dispute_share 0.15) * fraud reason weight 0.35 = 0.0008925.
+    """
+
+    p_nd: float = Field(default=0.0002686, ge=0.0, le=1.0)
+    disputed_report_share: float = Field(default=0.70, ge=0.0, le=1.0)
+    report_delay_days: tuple[int, int] = (5, 60)
+
+
 class AnomaliesCfg(_Model):
     integrity_failure_rate: float = Field(default=50.0 / 1_095_000.0, ge=0.0, le=1.0)
     double_charge_rate: float = Field(default=500.0 / 1_095_000.0, ge=0.0, le=1.0)
@@ -245,6 +257,7 @@ class SimConfig(_Model):
     refunds: RefundsCfg = Field(default_factory=RefundsCfg)
     disputes: DisputesCfg = Field(default_factory=DisputesCfg)
     anomalies: AnomaliesCfg = Field(default_factory=AnomaliesCfg)
+    fraud: FraudCfg = Field(default_factory=FraudCfg)
 
     @model_validator(mode="after")
     def _check(self) -> SimConfig:

@@ -15,38 +15,50 @@ from tohaku_sim.settle.faults import (
     FileSpec,
     build_files,
 )
-from tohaku_sim.settle.plan import Capture, Planned, plan_settlement, vn_date
+from tohaku_sim.settle.plan import LedgerEvent, Planned, plan_settlement, vn_date
 from tohaku_sim.writers.answers import write_settle_answers
 from tohaku_sim.writers.ibis_stl import SB_FIELDS, render_stl, stl_file_name
 
 
 def _make_planned(n: int = 2000, *, start_day: date = date(2026, 3, 2)) -> list[Planned]:
-    """Build `n` deterministic Ibis captures spread across ~20 weekdays."""
+    """Build ``n`` deterministic Ibis money events spread across ~20 weekdays.
+
+    Every 10th event is a refund and every 50th a chargeback with its fee, so the faults run over
+    every money event type (spec 2026-12-10 Lát A §3.4).
+    """
     rng = np.random.default_rng(12345)
     networks = ("Visa", "Mastercard", "JCB", "Napas")
-    captures: list[Capture] = []
+    events: list[LedgerEvent] = []
     for i in range(n):
         day_offset = i % 28
-        # Spread across March 2026 so due_dates span ~20 business days.
-        cap_dt = datetime(start_day.year, start_day.month, start_day.day, 3, 0) + timedelta(
-            days=day_offset,
-            seconds=i,
+        at = datetime(start_day.year, start_day.month, start_day.day, 3, 0, tzinfo=UTC) + timedelta(
+            days=day_offset, seconds=i
         )
         net = networks[i % len(networks)]
         currency = "USD" if (net != "Napas" and i % 7 == 0) else "VND"
         amount = int(rng.integers(50, 500) * 100) if currency == "USD" else int(rng.integers(50, 3000) * 1000)
-        captures.append(
-            Capture(
-                attempt_id=f"pay_{i:06d}_1",
-                connector_transaction_id=f"IBIS{i:013d}",
-                merchant_id=f"mrc_{i % 10:03d}",
-                amount_minor=amount,
-                currency=currency,
-                card_network=net,
-                captured_at_utc=cap_dt,
+        txn = f"IBIS{i:013d}"
+        if i % 50 == 49:
+            kinds = [("chargeback", f"cdsp_{i:06d}", -amount), ("chargeback_fee", f"cdsp_{i:06d}", 0)]
+        elif i % 10 == 9:
+            kinds = [("refund", f"{txn}_r{i:06d}", -amount // 2)]
+        else:
+            kinds = [("settled", txn, amount)]
+        for event_type, ref, signed in kinds:
+            events.append(
+                LedgerEvent(
+                    event_type=event_type,
+                    connector="ibis",
+                    external_ref=ref,
+                    parent_ref=txn,
+                    merchant_id=f"mrc_{i % 10:03d}",
+                    card_network=net,
+                    amount_minor=signed,
+                    currency=currency,
+                    event_at_utc=at,
+                )
             )
-        )
-    return plan_settlement(captures)
+    return plan_settlement(events)
 
 
 def _active_specs(specs: list[FileSpec]) -> dict[tuple[date, int], FileSpec]:
@@ -83,7 +95,7 @@ def test_break_mix_within_one_of_share() -> None:
 
 def test_missing_internal_ids_not_in_oltp_set() -> None:
     planned = _make_planned(2000)
-    oltp_ids = {p.capture.connector_transaction_id for p in planned}
+    oltp_ids = {p.external_ref for p in planned}
     specs, breaks, _ = build_files(planned, np.random.default_rng(42))
 
     missing_internal = [b for b in breaks if b.break_type == "missing_internal"]
@@ -102,7 +114,7 @@ def test_missing_internal_ids_not_in_oltp_set() -> None:
         assert b.file_fee_minor is not None
         spec = by_name[b.file_name]
         assert any(
-            line.raw_override is None and line.transaction_id == b.connector_transaction_id
+            line.raw_override is None and (line.event, line.transaction_id) == (b.event_type, b.external_ref)
             for line in spec.lines
         )
 
@@ -123,7 +135,7 @@ def test_duplicate_in_file_appears_twice_same_file() -> None:
         matches = [
             line
             for line in spec.lines
-            if line.raw_override is None and line.transaction_id == b.connector_transaction_id
+            if line.raw_override is None and (line.event, line.transaction_id) == (b.event_type, b.external_ref)
         ]
         assert len(matches) == 2
 
@@ -146,7 +158,7 @@ def test_duplicate_across_files_original_not_on_corrected_day() -> None:
             (s.settlement_date, s.delivered_at)
             for s in active.values()
             for line in s.lines
-            if line.raw_override is None and line.transaction_id == b.connector_transaction_id
+            if line.raw_override is None and (line.event, line.transaction_id) == (b.event_type, b.external_ref)
         ]
         assert len(occurrences) == 2
         occurrences.sort(key=lambda x: x[1])
@@ -247,14 +259,18 @@ def test_payout_only_in_last_part() -> None:
             line
             for p_spec in parts
             for line in p_spec.lines
-            if line.raw_override is None and line.event == "payment"
+            if line.raw_override is None and line.event != "payout"
         ]
         if payment_lines:
-            assert len(payout_lines) == 1
-            assert last_spec.lines[-1] == payout_lines[0]
-            assert payout_lines[0].direction == "DR"
-            expected_net = sum(line.gross_minor - line.fee_minor for line in payment_lines)
-            assert payout_lines[0].gross_minor == expected_net
+            net: dict[str, int] = {}
+            for line in payment_lines:
+                net[line.currency] = net.get(line.currency, 0) + line.net_minor
+            assert sorted(pl.currency for pl in payout_lines) == sorted(net)
+            assert last_spec.lines[-len(payout_lines):] == payout_lines
+            for pl in payout_lines:
+                assert pl.direction == ("DR" if net[pl.currency] >= 0 else "CR")
+                assert pl.gross_minor == abs(net[pl.currency])
+                assert pl.fee_minor == 0
 
         if len(parts) > 1:
             for prev_spec, next_spec in zip(parts, parts[1:], strict=False):
@@ -271,7 +287,7 @@ def test_malformed_lines_are_extra_not_replacing() -> None:
         line
         for spec in active.values()
         for line in spec.lines
-        if line.raw_override is None and line.event == "payment"
+        if line.raw_override is None and line.event != "payout"
     ]
     bad_lines = [
         line
@@ -312,23 +328,23 @@ def test_every_capture_has_one_outcome(tmp_path) -> None:
     specs, breaks, file_events = build_files(planned, np.random.default_rng(42))
     write_settle_answers(tmp_path, breaks, file_events, specs, planned)
 
-    missing_ids = {b.connector_transaction_id for b in breaks if b.break_type == "missing_in_file"}
-    with gzip.open(tmp_path / "settlement_expected.csv.gz", "rt", encoding="utf-8") as f:
+    missing_ids = {(b.event_type, b.external_ref) for b in breaks if b.break_type == "missing_in_file"}
+    with gzip.open(tmp_path / "settle" / "ibis" / "settlement_expected.csv.gz", "rt", encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
 
     assert len(rows) == len(planned)
     seen_ids = set()
     for row in rows:
-        tid = row["connector_transaction_id"]
-        seen_ids.add(tid)
-        if tid in missing_ids:
+        key = (row["event_type"], row["external_ref"])
+        seen_ids.add(key)
+        if key in missing_ids:
             assert row["file_name"] == ""
             assert row["delivered_at_utc"] == ""
         else:
             assert row["file_name"].startswith("STL-")
             assert row["delivered_at_utc"].endswith("Z")
             datetime.fromisoformat(row["delivered_at_utc"])
-    assert seen_ids == {p.capture.connector_transaction_id for p in planned}
+    assert seen_ids == {(p.event_type, p.external_ref) for p in planned}
 
 
 def test_late_file_delivered_after_due_date() -> None:
@@ -381,11 +397,15 @@ def test_answers_roundtrip_csv(tmp_path) -> None:
     specs, breaks, file_events = build_files(planned, np.random.default_rng(42))
     write_settle_answers(tmp_path, breaks, file_events, specs, planned)
 
-    with open(tmp_path / "recon_breaks.csv", newline="", encoding="utf-8") as f:
+    with open(tmp_path / "settle" / "ibis" / "recon_breaks.csv", newline="", encoding="utf-8") as f:
         break_reader = csv.DictReader(f)
         assert break_reader.fieldnames == [
+            "schema_version",
             "connector",
             "break_type",
+            "event_type",
+            "external_ref",
+            "parent_ref",
             "connector_transaction_id",
             "file_name",
             "settlement_date",
@@ -398,9 +418,10 @@ def test_answers_roundtrip_csv(tmp_path) -> None:
     assert len(break_rows) == len(breaks)
     assert all(r["connector"] == "ibis" for r in break_rows)
 
-    with open(tmp_path / "file_events.csv", newline="", encoding="utf-8") as f:
+    with open(tmp_path / "settle" / "ibis" / "file_events.csv", newline="", encoding="utf-8") as f:
         fe_reader = csv.DictReader(f)
         assert fe_reader.fieldnames == [
+            "schema_version",
             "file_name",
             "kind",
             "expected_outcome",
@@ -409,12 +430,19 @@ def test_answers_roundtrip_csv(tmp_path) -> None:
         fe_rows = list(fe_reader)
     assert len(fe_rows) == len(file_events)
 
-    with gzip.open(tmp_path / "settlement_expected.csv.gz", "rt", encoding="utf-8") as f:
+    with gzip.open(tmp_path / "settle" / "ibis" / "settlement_expected.csv.gz", "rt", encoding="utf-8") as f:
         exp_reader = csv.DictReader(f)
         assert exp_reader.fieldnames == [
+            "schema_version",
+            "event_type",
+            "external_ref",
+            "parent_ref",
             "connector_transaction_id",
             "vn_event_date",
             "due_date",
+            "gross_minor",
+            "fee_minor",
+            "currency",
             "file_name",
             "delivered_at_utc",
         ]
@@ -455,7 +483,7 @@ def test_determinism_same_seed_same_output() -> None:
 
 def test_amount_and_fee_diff_ranges_and_render_all() -> None:
     planned = _make_planned(2000)
-    by_tid = {p.capture.connector_transaction_id: p for p in planned}
+    by_tid = {p.external_ref: p for p in planned}
     specs, breaks, _ = build_files(planned, np.random.default_rng(42))
 
     amt_diffs = [b for b in breaks if b.break_type == "amount_diff"]
@@ -468,7 +496,7 @@ def test_amount_and_fee_diff_ranges_and_render_all() -> None:
         assert b.expected_gross_minor == p.gross_minor
         assert b.file_gross_minor is not None
         diff = abs(b.file_gross_minor - p.gross_minor)
-        if p.capture.currency == "VND":
+        if p.currency == "VND":
             assert 1_000 <= diff <= 50_000
         else:
             assert 1 <= diff <= 500
@@ -496,8 +524,67 @@ def test_empty_planned_returns_empty(tmp_path) -> None:
     specs, breaks, events = build_files([], np.random.default_rng(42))
     assert (specs, breaks, events) == ([], [], [])
     write_settle_answers(tmp_path, breaks, events, specs, [])
-    with gzip.open(tmp_path / "settlement_expected.csv.gz", "rt", encoding="utf-8") as f:
+    with gzip.open(tmp_path / "settle" / "ibis" / "settlement_expected.csv.gz", "rt", encoding="utf-8") as f:
         assert list(csv.DictReader(f)) == []
+
+
+# ---- Lát A §3.4: every event type, D3, unit_x100 -------------------------------------------
+
+from tohaku_sim.settle.faults import UNIT_X100_DATE, apply_d3, d3_share  # noqa: E402
+from tohaku_sim.writers.ibis_stl import EVENT_CODES  # noqa: E402
+
+
+def test_each_event_type_has_its_code_direction_and_reference() -> None:
+    planned = _make_planned(500)
+    specs, _, _ = build_files(planned, np.random.default_rng(1))
+    lines = [ln for s in specs for ln in s.lines if ln.raw_override is None and ln.event != "payout"]
+    by_event = {ln.event: ln for ln in lines}
+    assert {"settled", "refund", "chargeback", "chargeback_fee"} <= set(by_event)
+    assert by_event["settled"].direction == "CR" and by_event["settled"].paypal_reference_id == ""
+    for event in ("refund", "chargeback", "chargeback_fee"):
+        assert by_event[event].direction == "DR"
+        assert by_event[event].paypal_reference_id.startswith("IBIS")
+    assert by_event["chargeback_fee"].gross_minor == 0 and by_event["chargeback_fee"].fee_minor > 0
+    rendered = render_stl(specs[0].settlement_date, specs[0].part, lines[:50]).decode()
+    assert '"I0002"' in rendered or '"I0003"' in rendered or '"I0004"' in rendered
+    assert set(EVENT_CODES.values()) == {"I0001", "I0002", "I0003", "I0004", "I0005", "I0400"}
+
+
+def test_d3_share_ramps_to_a_quarter_in_september() -> None:
+    assert d3_share(date(2026, 2, 28)) == 0.0
+    assert 0.03 < d3_share(date(2026, 3, 1)) < 0.04
+    assert d3_share(date(2026, 9, 15)) == pytest.approx(0.25)
+    assert d3_share(date(2026, 10, 1)) == pytest.approx(0.25)
+
+
+def test_apply_d3_delays_the_planned_share_to_t5_t7_and_protects_lines() -> None:
+    planned = _make_planned(4000, start_day=date(2026, 9, 1))
+    delayed, late = apply_d3(planned, np.random.default_rng(3))
+    eligible = [i for i, p in enumerate(planned) if p.event_type in ("settled", "refund")]
+    assert 0.22 <= len(late) / len(eligible) <= 0.28
+    for i in late:
+        from tohaku_sim.world.calendar import add_business_days
+
+        options = {add_business_days(planned[i].event.event_date_vn, d) for d in (5, 6, 7)}
+        assert delayed[i].due_date in options
+    _, breaks, _ = build_files(delayed, np.random.default_rng(3), protected=late)
+    late_refs = {(planned[i].event_type, planned[i].external_ref) for i in late}
+    assert not late_refs & {(b.event_type, b.external_ref) for b in breaks}
+
+
+def test_unit_x100_file_is_corrected_the_next_day() -> None:
+    planned = _make_planned(1200, start_day=date(2026, 8, 1))
+    specs, breaks, file_events = build_files(planned, np.random.default_rng(5))
+    x100 = [s for s in specs if s.kind == "unit_x100"]
+    fixes = [s for s in specs if s.kind == "correction" and s.settlement_date == UNIT_X100_DATE]
+    assert x100 and len(x100) == len(fixes)
+    for bad, good in zip(sorted(x100, key=lambda s: s.part), sorted(fixes, key=lambda s: s.part), strict=True):
+        assert good.delivered_at - bad.delivered_at == timedelta(days=1)
+        for b_line, g_line in zip(bad.lines, good.lines, strict=True):
+            factor = 100 if g_line.currency == "VND" else 1
+            assert (b_line.gross_minor, b_line.fee_minor) == (g_line.gross_minor * factor, g_line.fee_minor * factor)
+    assert not [b for b in breaks if b.settlement_date == UNIT_X100_DATE]
+    assert {fe.kind for fe in file_events if fe.file_name.startswith("STL-20260807")} == {"unit_x100", "correction"}
 
 
 def test_fee_expected_matches_independent_decimal_sums(tmp_path) -> None:
@@ -511,22 +598,25 @@ def test_fee_expected_matches_independent_decimal_sums(tmp_path) -> None:
     write_settle_answers(tmp_path, breaks, file_events, specs, planned)
 
     expected: dict[tuple, list[int]] = {}
-    missing = {b.connector_transaction_id for b in breaks if b.break_type == "missing_in_file"}
-    file_fee = {b.connector_transaction_id: b.file_fee_minor for b in breaks if b.file_fee_minor is not None}
+    settled_breaks = [b for b in breaks if b.event_type == "settled"]
+    missing = {b.external_ref for b in settled_breaks if b.break_type == "missing_in_file"}
+    file_fee = {b.external_ref: b.file_fee_minor for b in settled_breaks if b.file_fee_minor is not None}
     for p in planned:
-        c = p.capture
-        day = vn_date(c.captured_at_utc)
-        row = cost_for("ibis", c.card_network, c.currency, day)
+        if p.event_type != "settled":
+            continue
+        e = p.event
+        day = e.event_date_vn
+        row = cost_for("ibis", e.card_network, e.currency, day)
         fee = int(
-            (Decimal(c.amount_minor) * row.expected_fee_pct / 100).quantize(Decimal(1), rounding=ROUND_HALF_UP)
+            (Decimal(e.amount_minor) * row.expected_fee_pct / 100).quantize(Decimal(1), rounding=ROUND_HALF_UP)
         ) + row.expected_fixed_fee_minor
-        acc = expected.setdefault((day.isoformat(), c.merchant_id, c.card_network, c.currency), [0, 0, 0])
-        acc[0] += c.amount_minor
+        acc = expected.setdefault((day.isoformat(), e.merchant_id, e.card_network, e.currency), [0, 0, 0])
+        acc[0] += e.amount_minor
         acc[1] += fee
-        if c.connector_transaction_id not in missing:
-            acc[2] += file_fee.get(c.connector_transaction_id, fee)
+        if e.external_ref not in missing:
+            acc[2] += file_fee.get(e.external_ref, fee)
 
-    with open(tmp_path / "fee_expected.csv", encoding="utf-8") as f:
+    with open(tmp_path / "settle" / "ibis" / "fee_expected.csv", encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
     got = {
         (r["date_vn"], r["merchant_id"], r["card_network"], r["currency"]): [

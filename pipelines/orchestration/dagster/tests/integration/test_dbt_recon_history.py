@@ -227,14 +227,16 @@ def _insert_attempt(
 
 def _default_connector_cost_csv(*, include_amex: bool = False) -> bytes:
     lines = [
-        "connector,card_scheme,region_type,card_funding,expected_fee_pct,"
-        "expected_fixed_fee_minor,currency,settlement_delay_days,effective_from,"
+        "connector,card_scheme,region_type,card_funding,pricing_model,expected_fee_pct,interchange_pct,scheme_fee_pct,markup_pct,"
+        "expected_fixed_fee_minor,fx_fee_pct,chargeback_fee_minor,currency,settlement_delay_days,new_merchant_delay_days,day_cutoff_tz,effective_from,"
         "effective_to,data_origin",
-        "ibis,Visa,,,2.1000,1000,VND,3,2025-10-01,2026-04-01,reference_pattern",
-        "ibis,Visa,,,2.2500,1000,VND,3,2026-04-01,,reference_pattern",
+        "ibis,Visa,,,BLENDED,2.1000,,,,1000,0,0,VND,3,7,Asia/Ho_Chi_Minh,2025-10-01,2026-04-01,reference_pattern",
+        "ibis,Visa,,,BLENDED,2.2500,,,,1000,0,0,VND,3,7,Asia/Ho_Chi_Minh,2026-04-01,,reference_pattern",
     ]
     if include_amex:
-        lines.append("ibis,Amex,,,2.5000,1000,VND,3,2026-04-01,,simulated")
+        lines.append(
+            "ibis,Amex,,,BLENDED,2.5000,,,,1000,0,0,VND,3,7,Asia/Ho_Chi_Minh,2026-04-01,,simulated"
+        )
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
@@ -566,7 +568,7 @@ def test_run_row_written_only_on_success(recon_env) -> None:
     assert runs_after_ok == [(date(2026, 4, 6), 100), (date(2026, 4, 8), 102)]
     statuses = dict(
         trino.query(
-            f"SELECT connector_transaction_id, status FROM {qualified('core', 'recon_internal', lake.prefix)}",
+            f"SELECT external_ref, status FROM {qualified('core', 'recon_internal', lake.prefix)}",
             SETTINGS.trino_url,
         )
     )
@@ -713,7 +715,7 @@ def test_watermark_is_value_at_run_start(recon_env) -> None:
     tx_ids_after_2 = {
         r[0]
         for r in trino.query(
-            f"SELECT connector_transaction_id FROM {qualified('core', 'recon_internal', lake.prefix)}",
+            f"SELECT external_ref FROM {qualified('core', 'recon_internal', lake.prefix)}",
             SETTINGS.trino_url,
         )
     }
@@ -738,7 +740,7 @@ def test_watermark_is_value_at_run_start(recon_env) -> None:
     assert run_rows_3[2][2] == 101
     statuses_3 = dict(
         trino.query(
-            f"SELECT connector_transaction_id, status FROM {qualified('core', 'recon_internal', lake.prefix)}",
+            f"SELECT external_ref, status FROM {qualified('core', 'recon_internal', lake.prefix)}",
             SETTINGS.trino_url,
         )
     )
@@ -780,7 +782,7 @@ def test_history_appends_only_on_status_change(recon_env) -> None:
 
     hist_tbl = qualified("core", "recon_status_history", lake.prefix)
 
-    # Run 1 (2026-04-06): tx_1=pending, tx_2=matched, file_line=matched -> 3 rows
+    # Run 1 (2026-04-06): tx_1=pending, tx_2=matched, tx_2 and payout file lines -> 4 rows
     _dbt(
         lake,
         target_dir,
@@ -789,7 +791,12 @@ def test_history_appends_only_on_status_change(recon_env) -> None:
         "tag:recon",
         variables={"as_of": "2026-04-06", "ci_guards": True},
     )
-    assert trino.query(f"SELECT count(*) FROM {hist_tbl}", SETTINGS.trino_url)[0][0] == 3
+    assert (
+        trino.query(
+            f"SELECT count(*) FROM {hist_tbl} WHERE subject <> 'bank_batch'", SETTINGS.trino_url
+        )[0][0]
+        == 4
+    )
 
     # Run 2 (2026-04-06, no new data): 0 new rows
     _dbt(
@@ -800,7 +807,12 @@ def test_history_appends_only_on_status_change(recon_env) -> None:
         "tag:recon",
         variables={"as_of": "2026-04-06", "ci_guards": True},
     )
-    assert trino.query(f"SELECT count(*) FROM {hist_tbl}", SETTINGS.trino_url)[0][0] == 3
+    assert (
+        trino.query(
+            f"SELECT count(*) FROM {hist_tbl} WHERE subject <> 'bank_batch'", SETTINGS.trino_url
+        )[0][0]
+        == 4
+    )
 
     # Run 3 (2026-04-07): tx_1 transitions pending -> missing_in_file (+1 row); tx_2 & file_line unchanged
     _dbt(
@@ -811,7 +823,12 @@ def test_history_appends_only_on_status_change(recon_env) -> None:
         "tag:recon",
         variables={"as_of": "2026-04-07", "ci_guards": True},
     )
-    assert trino.query(f"SELECT count(*) FROM {hist_tbl}", SETTINGS.trino_url)[0][0] == 4
+    assert (
+        trino.query(
+            f"SELECT count(*) FROM {hist_tbl} WHERE subject <> 'bank_batch'", SETTINGS.trino_url
+        )[0][0]
+        == 5
+    )
 
     # Run 4 (2026-04-08): late file settles tx_1 with fee diff -> matched_with_diff (fee) + new file_line
     _ingest_stl(
@@ -865,7 +882,7 @@ def test_history_appends_only_on_status_change(recon_env) -> None:
 
     tx1_hist = trino.query(
         f"SELECT status, diff_type, as_of FROM {hist_tbl} "
-        f"WHERE subject = 'capture_event' AND subject_key = 'ibis|tx_1' "
+        f"WHERE subject = 'money_event' AND subject_key = 'ibis|settled|tx_1' "
         f"ORDER BY as_of ASC, computed_at ASC",
         SETTINGS.trino_url,
     )
@@ -878,7 +895,7 @@ def test_history_appends_only_on_status_change(recon_env) -> None:
 
     tx2_hist = trino.query(
         f"SELECT status, diff_type, as_of FROM {hist_tbl} "
-        f"WHERE subject = 'capture_event' AND subject_key = 'ibis|tx_2'",
+        f"WHERE subject = 'money_event' AND subject_key = 'ibis|settled|tx_2'",
         SETTINGS.trino_url,
     )
     assert tx2_hist == [("matched", None, date(2026, 4, 6))]
@@ -930,7 +947,7 @@ def test_history_answers_status_at_past_as_of(recon_env) -> None:
     hist_tbl = qualified("core", "recon_status_history", lake.prefix)
     all_rows = trino.query(
         f"SELECT status, as_of FROM {hist_tbl} "
-        f"WHERE subject = 'capture_event' AND subject_key = 'ibis|tx_hist' "
+        f"WHERE subject = 'money_event' AND subject_key = 'ibis|settled|tx_hist' "
         f"ORDER BY as_of ASC, computed_at ASC",
         SETTINGS.trino_url,
     )
@@ -941,7 +958,7 @@ def test_history_answers_status_at_past_as_of(recon_env) -> None:
 
     status_apr20 = trino.query(
         f"SELECT status FROM {hist_tbl} "
-        f"WHERE subject = 'capture_event' AND subject_key = 'ibis|tx_hist' "
+        f"WHERE subject = 'money_event' AND subject_key = 'ibis|settled|tx_hist' "
         f"AND as_of <= DATE '2026-04-20' "
         f"ORDER BY as_of DESC, computed_at DESC LIMIT 1",
         SETTINGS.trino_url,
@@ -950,7 +967,7 @@ def test_history_answers_status_at_past_as_of(recon_env) -> None:
 
     status_may20 = trino.query(
         f"SELECT status FROM {hist_tbl} "
-        f"WHERE subject = 'capture_event' AND subject_key = 'ibis|tx_hist' "
+        f"WHERE subject = 'money_event' AND subject_key = 'ibis|settled|tx_hist' "
         f"AND as_of <= DATE '2026-05-20' "
         f"ORDER BY as_of DESC, computed_at DESC LIMIT 1",
         SETTINGS.trino_url,
@@ -1015,7 +1032,7 @@ def test_history_not_deleted_by_full_refresh_of_main_tables(recon_env) -> None:
     hist_tbl = qualified("core", "recon_status_history", lake.prefix)
     tx_hist = trino.query(
         f"SELECT status, as_of FROM {hist_tbl} "
-        f"WHERE subject = 'capture_event' AND subject_key = 'ibis|tx_fr' "
+        f"WHERE subject = 'money_event' AND subject_key = 'ibis|settled|tx_fr' "
         f"ORDER BY as_of ASC, computed_at ASC",
         SETTINGS.trino_url,
     )

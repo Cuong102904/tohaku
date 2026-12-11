@@ -18,15 +18,24 @@ ReferenceKind = Literal[
 ]
 
 EXPECTED_HEADERS: dict[ReferenceKind, tuple[str, ...]] = {
+    # v2 (spec 2026-12-10 Lát A §3.3): one header for every connector; v1 files are rejected.
     "connector_cost": (
         "connector",
         "card_scheme",
         "region_type",
         "card_funding",
+        "pricing_model",
         "expected_fee_pct",
+        "interchange_pct",
+        "scheme_fee_pct",
+        "markup_pct",
         "expected_fixed_fee_minor",
+        "fx_fee_pct",
+        "chargeback_fee_minor",
         "currency",
         "settlement_delay_days",
+        "new_merchant_delay_days",
+        "day_cutoff_tz",
         "effective_from",
         "effective_to",
         "data_origin",

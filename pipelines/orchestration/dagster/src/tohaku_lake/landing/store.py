@@ -20,6 +20,10 @@ from .reference import EXPECTED_HEADERS
 RAW_TABLES: tuple[str, ...] = (
     "landing_file",
     "ibis_stl_line",
+    "fraud_report_line",
+    "kestrel_sdr_line",
+    "heron_itemized_line",
+    "bank_statement_line",
     "ref_connector_cost",
     "ref_business_calendar",
     "ref_fx_rate",
@@ -42,6 +46,24 @@ def _build_reference_schema(columns: tuple[str, ...]) -> Schema:
     return Schema(*fields)
 
 
+def _line_schema() -> Schema:
+    """Raw line table: one row per data line of a file, values kept as text (decisions/009)."""
+    return Schema(
+        NestedField(1, "file_hash", StringType(), required=False),
+        NestedField(2, "file_name", StringType(), required=False),
+        NestedField(3, "line_no", LongType(), required=False),
+        NestedField(4, "raw_line", StringType(), required=False),
+        NestedField(5, "field_count", LongType(), required=False),
+        NestedField(
+            6,
+            "fields",
+            ListType(element_id=8, element_type=StringType(), element_required=False),
+            required=False,
+        ),
+        NestedField(7, "ingested_at", TimestamptzType(), required=False),
+    )
+
+
 RAW_SCHEMAS: dict[str, Schema] = {
     "landing_file": Schema(
         NestedField(1, "file_name", StringType(), required=False),
@@ -56,20 +78,11 @@ RAW_SCHEMAS: dict[str, Schema] = {
         NestedField(10, "row_count", LongType(), required=False),
         NestedField(11, "bad_row_count", LongType(), required=False),
     ),
-    "ibis_stl_line": Schema(
-        NestedField(1, "file_hash", StringType(), required=False),
-        NestedField(2, "file_name", StringType(), required=False),
-        NestedField(3, "line_no", LongType(), required=False),
-        NestedField(4, "raw_line", StringType(), required=False),
-        NestedField(5, "field_count", LongType(), required=False),
-        NestedField(
-            6,
-            "fields",
-            ListType(element_id=8, element_type=StringType(), element_required=False),
-            required=False,
-        ),
-        NestedField(7, "ingested_at", TimestamptzType(), required=False),
-    ),
+    "ibis_stl_line": _line_schema(),
+    "fraud_report_line": _line_schema(),
+    "kestrel_sdr_line": _line_schema(),
+    "heron_itemized_line": _line_schema(),
+    "bank_statement_line": _line_schema(),
     "ref_connector_cost": _build_reference_schema(EXPECTED_HEADERS["connector_cost"]),
     "ref_business_calendar": _build_reference_schema(EXPECTED_HEADERS["business_calendar"]),
     "ref_fx_rate": _build_reference_schema(EXPECTED_HEADERS["fx_rate"]),
@@ -170,12 +183,20 @@ def require_aware_utc(dt: datetime, label: str) -> datetime:
 
 
 def ensure_tables(catalog: Catalog, namespace: str) -> None:
-    """Idempotently ensure ``namespace`` and all ``RAW_TABLES`` exist in Iceberg."""
+    """Idempotently ensure ``namespace`` and all ``RAW_TABLES`` exist with their declared columns.
+
+    An existing table gains the declared columns it lacks (``union_by_name``: add only, never
+    drop or retype; https://py.iceberg.apache.org/api/#schema-evolution). Rows written before
+    keep NULL in the new columns; ``raw`` stays append-only (decisions/009).
+    """
     catalog.create_namespace_if_not_exists(namespace)
     for table_name in RAW_TABLES:
-        catalog.create_table_if_not_exists(
-            f"{namespace}.{table_name}", schema=RAW_SCHEMAS[table_name]
-        )
+        declared = RAW_SCHEMAS[table_name]
+        table = catalog.create_table_if_not_exists(f"{namespace}.{table_name}", schema=declared)
+        current = {f.name for f in table.schema().fields}
+        if any(f.name not in current for f in declared.fields):
+            with table.update_schema() as update:
+                update.union_by_name(declared)
 
 
 def append_rows(
@@ -199,7 +220,15 @@ def append_rows(
         normalized.append(item)
 
     table = catalog.load_table(f"{namespace}.{table_name}")
-    arrow_table = pa.Table.from_pylist(normalized, schema=table.schema().as_arrow())
+    schema = table.schema()
+    known = {f.name for f in schema.fields}
+    extra = sorted({k for item in normalized for k in item} - known)
+    if extra:
+        # from_pylist would drop these silently; the table must be evolved first (ensure_tables).
+        raise ValueError(
+            f"{namespace}.{table_name} has no column(s) {extra}; run ensure_tables first"
+        )
+    arrow_table = pa.Table.from_pylist(normalized, schema=schema.as_arrow())
     table.append(arrow_table)
 
 

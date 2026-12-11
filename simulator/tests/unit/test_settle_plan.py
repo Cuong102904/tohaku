@@ -7,7 +7,14 @@ from tests.conftest import SEED
 from tohaku_sim.behavior.arrivals import Arrival
 from tohaku_sim.behavior.lifecycle import simulate_order
 from tohaku_sim.clock import vn_datetime
-from tohaku_sim.settle.plan import Capture, Planned, plan_settlement, read_ibis_captures, vn_date
+from tohaku_sim.ledger.money_events import LedgerWriter
+from tohaku_sim.settle.plan import (
+    LedgerEvent,
+    Planned,
+    plan_settlement,
+    read_ledger_events,
+    vn_date,
+)
 from tohaku_sim.world.connector_cost import cost_for, fee_minor
 
 
@@ -20,15 +27,20 @@ def _capture(
     currency: str = "VND",
     card_network: str = "Visa",
     captured_at_utc: datetime = datetime(2025, 10, 6, 10, 0),
-) -> Capture:
-    return Capture(
-        attempt_id=attempt_id,
-        connector_transaction_id=connector_transaction_id,
-        merchant_id=merchant_id,
+    event_type: str = "settled",
+    external_ref: str | None = None,
+) -> LedgerEvent:
+    """A ledger event; naive ``captured_at_utc`` is UTC. ``attempt_id`` is kept as the merchant tag."""
+    return LedgerEvent(
+        event_type=event_type,
+        connector="ibis",
+        external_ref=external_ref or connector_transaction_id,
+        parent_ref=connector_transaction_id,
+        merchant_id=f"{merchant_id}:{attempt_id}",
+        card_network=card_network,
         amount_minor=amount_minor,
         currency=currency,
-        card_network=card_network,
-        captured_at_utc=captured_at_utc,
+        event_at_utc=captured_at_utc.replace(tzinfo=UTC),
     )
 
 
@@ -43,7 +55,7 @@ def test_due_date_uses_vn_day():
     cap = _capture(captured_at_utc=datetime(2025, 10, 6, 20, 30))
     [planned] = plan_settlement([cap])
     assert isinstance(planned, Planned)
-    assert planned.capture == cap
+    assert planned.event == cap
     assert planned.due_date == date(2025, 10, 10)
     assert planned.gross_minor == cap.amount_minor
 
@@ -114,52 +126,45 @@ def test_plan_settlement_deterministic_and_preserves_order():
     first = plan_settlement(captures)
     second = plan_settlement(captures)
     assert first == second
-    assert [p.capture.attempt_id for p in first] == ["a1", "a2"]
+    assert [p.event.merchant_id.split(":")[1] for p in first] == ["a1", "a2"]
     assert first[1].due_date == date(2026, 2, 25)  # skips Tet break
     assert plan_settlement([]) == []
 
 
-def test_read_ibis_captures_executes_expected_query():
-    captured: list[tuple[str, tuple]] = []
-
-    class FakeResult:
-        def fetchall(self):
-            return [
-                (
-                    "pay_1_1",
-                    "ibis_txn_1",
-                    "mrc_1",
-                    50_000,
-                    "VND",
-                    "Visa",
-                    datetime(2025, 10, 14, 13, 0),
-                ),
-            ]
-
-    class FakeConn:
-        def execute(self, query, params=None):
-            captured.append((query, params))
-            return FakeResult()
-
-    rows = read_ibis_captures(FakeConn())
-    assert len(captured) == 1
-    sql_text = captured[0][0]
-    assert "p.connector = 'ibis'" in sql_text
-    assert "p.status = 'charged'" in sql_text
-    assert "LEFT JOIN merchant_connector_account mca" in sql_text
-    assert "COALESCE(mca.test_mode, false) = false" in sql_text
-    assert "ORDER BY p.modified_at, p.attempt_id" in sql_text
-    assert rows == [
-        Capture(
-            attempt_id="pay_1_1",
-            connector_transaction_id="ibis_txn_1",
-            merchant_id="mrc_1",
-            amount_minor=50_000,
-            currency="VND",
-            card_network="Visa",
-            captured_at_utc=datetime(2025, 10, 14, 13, 0),
-        )
+def test_fees_and_due_dates_per_event_type():
+    """Refund fee 0 (decisions/012), chargeback fee from the tariff, dispute money on T+1."""
+    at = datetime(2026, 3, 2, 3, 0)  # Monday 10:00 VN
+    events = [
+        _capture(captured_at_utc=at),
+        _capture(captured_at_utc=at, event_type="refund", external_ref="r1", amount_minor=-40_000),
+        _capture(captured_at_utc=at, event_type="chargeback", external_ref="d1", amount_minor=-100_000),
+        _capture(captured_at_utc=at, event_type="chargeback_fee", external_ref="d1", amount_minor=0),
+        _capture(captured_at_utc=at, event_type="chargeback_reversal", external_ref="d1", amount_minor=100_000),
     ]
+    settled, refund, chargeback, cb_fee, reversal = plan_settlement(events)
+    cost = cost_for("ibis", "Visa", "VND", date(2026, 3, 2))
+    assert settled.fee_minor == fee_minor(100_000, cost) and settled.due_date == date(2026, 3, 5)
+    assert (refund.gross_minor, refund.fee_minor, refund.due_date) == (40_000, 0, date(2026, 3, 5))
+    assert (chargeback.gross_minor, chargeback.fee_minor, chargeback.due_date) == (100_000, 0, date(2026, 3, 3))
+    assert (cb_fee.gross_minor, cb_fee.fee_minor) == (0, cost.chargeback_fee_minor)
+    assert (reversal.gross_minor, reversal.fee_minor, reversal.due_date) == (100_000, 0, date(2026, 3, 3))
+
+
+def test_read_ledger_events_keeps_one_connector_and_money_events_only(tmp_path):
+    from tests.unit.test_money_events import T0, _attempt, _dispute, _set
+
+    writer = LedgerWriter(tmp_path, ())
+    for ev in (
+        _attempt("a1"),
+        _set("a1", T0, "charged", connector_transaction_id="txn_1"),
+        _attempt("a2", connector="heron", pid="pay_2"),
+        _set("a2", T0, "charged", connector_transaction_id="txn_2"),
+        _dispute(T0 + timedelta(hours=1), "pre_dispute"),
+    ):
+        writer.on_event(ev)
+    writer.on_day_done(T0.date())
+    events = read_ledger_events(tmp_path, "ibis")
+    assert [(e.event_type, e.external_ref) for e in events] == [("settled", "txn_1")]
 
 
 def test_assert_no_test_merchant_ibis(cfg):

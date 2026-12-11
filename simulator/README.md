@@ -58,6 +58,30 @@ uv run --project simulator tohaku-sim count --from 2025-11-01 --to 2025-11-08   
 - Nếu DB đã có dữ liệu tới `--to` thì in `nothing to resume` và thoát 0.
 - `count` in JSON `{"public.<bảng>": {"c": n, "u": n}}` cho các ngày `[--from, --to)`: số event CDC `c`/`u` kỳ vọng.
 
+## Sổ sự kiện tiền (`answers/money_events/`)
+
+`backfill` ghi thêm sổ sự kiện tiền, mỗi ngày VN một file `answers/money_events/<yyyy-mm-dd>.csv.gz` (gzip `mtime=0`, cùng seed ra cùng byte). Một dòng khi một thực thể **lần đầu** đạt trạng thái tiền (`decisions/012`, spec `2026-12-10-money-event-recon-ibis-fraud-design` §3.1):
+
+| `event_type` | Khi nào | `external_ref` | `amount_minor` |
+|---|---|---|---|
+| `settled` | attempt lần đầu `charged` (không phải `manual_multiple`); hoặc `captures` lần đầu `charged` | `connector_transaction_id`; `connector_capture_id` | `+amount` |
+| `refund` | refund lần đầu `success` | `connector_refund_id` | `−refund_amount` |
+| `chargeback`, `chargeback_fee` | dispute lần đầu ở `dispute_stage = dispute` | `connector_dispute_id` | `−dispute_amount`; `0` |
+| `chargeback_reversal` | dispute lần đầu `dispute_won` | `connector_dispute_id` | `+dispute_amount` |
+| `dispute_opened` | dispute được tạo (không phải sự kiện tiền) | `connector_dispute_id` | `0` |
+
+Attempt đi qua `merchant_connector_account` có `test_mode = true` không vào sổ. `parent_ref` là `connector_transaction_id` của attempt gốc. Sổ là **đáp án**: pipeline không đọc.
+
+`.data` sinh trước khi có sổ, hoặc khi chỉ cần sổ mà không ghi lại OLTP:
+
+```bash
+uv run --project simulator tohaku-sim money-log --answers-dir .data/answers   # kiểm run_identity.json; không cần Postgres
+```
+
+Đo (2026-12-10, máy 4 vCPU): 30 ngày đầu cửa sổ, khoảng 81 nghìn dòng, 4,7 MB nén, 22 giây.
+
+`answers/duplicate_charges.csv`: một dòng mỗi cặp double charge (`05` §4.7) mà engine tạo.
+
 ## Xuất settlement và bảng tham chiếu (`settle`)
 
 Chạy sau `backfill` để sinh file settlement Ibis (`STL`) và ảnh chụp bảng tham chiếu vào thư mục landing:
@@ -88,6 +112,21 @@ Theo `docs/03` §3.2 (`OQ-03-04`), danh sách T-code thật của PayPal chưa k
 | `landing/reference/business_calendar/business_calendar_<yyyymmdd>.csv` | Lịch ngày làm việc VN phủ `2025-10-01` → `2026-12-31` (`date, is_business_day, holiday_name, data_origin`). |
 | `answers/recon_breaks.csv`, `answers/file_events.csv`, `answers/settlement_expected.csv.gz` | Đáp án đối soát và sự kiện file cho bộ test kiểm tra; nền tảng dữ liệu không đọc thư mục này. |
 | `answers/fee_expected.csv` | Đáp án chi phí Ibis theo ngày VN × merchant × card network × currency (`gmv_minor`, `expected_cost_minor`, `file_cost_minor`, `file_attempts`), theo `docs/06`. Chỉ Ibis; chưa có doanh thu (S9b). |
+
+### Vector làm tròn phí Kestrel (Lát A §5.2, Lát B §5.1)
+
+Thứ tự: tổng, interchange, scheme mỗi thành phần tính chính xác ở tiền tệ giao dịch, nhân `Exchange Rate` của dòng (USD, tính từ cent), làm tròn half-up; `markup = tổng − interchange − scheme` (phí cố định và phần lẻ dồn vào đây). Test `test_kestrel_sdr.py` và macro dbt dùng cùng bảng.
+
+| Dòng | Gross | `Exchange Rate` | Tổng | Interchange | Scheme | Markup |
+|---|---|---|---|---|---|---|
+| Visa credit, DOMESTIC, VND | 1.000.000 | không | 20.200 | 15.500 | 1.200 | 3.500 |
+| như trên, `fee_downgrade` (interchange × 1,5) | 1.000.000 | không | 27.950 | 23.250 | 1.200 | 3.500 |
+| Visa debit, DOMESTIC, VND | 33.333 | không | 1.090 | 450 | 40 | 600 |
+| Visa credit, INTERNATIONAL, USD (`fx_fee_pct` 0,50 vào markup) | 10.000 cent | 25000,0000 | 85.500 VND | 38.750 | 24.250 | 22.500 |
+
+### Hợp đồng file Kestrel (`landing/kestrel/`)
+
+`settlement_detail_report_<YYYY-MM-DD>.csv` (ngày quyết toán; ngày chia phần thêm `_part<N>` trước `.csv`), CSV phẩy, header 29 cột của `docs/03` §3.2, không có dòng tổng. Số tiền là số nguyên minor unit; cột net luôn VND; `Creation Date` dạng `YYYY-MM-DDTHH:MM:SSZ` (UTC). Mỗi ngày quyết toán là một `Batch Number` (đếm tăng theo ngày có file, dùng chung cho các phần); `MerchantPayout` ở cuối phần cuối, `Gross Debit` = `Net Debit` = Σ net các dòng khác.
 
 ## Test
 

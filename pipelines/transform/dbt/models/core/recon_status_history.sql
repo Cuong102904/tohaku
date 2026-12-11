@@ -28,8 +28,8 @@ WITH run_info AS (
 
 current_rows AS (
   SELECT
-    CAST('capture_event' AS varchar) AS subject,
-    ri.connector || '|' || ri.connector_transaction_id AS subject_key,
+    CAST('money_event' AS varchar) AS subject,
+    ri.connector || '|' || ri.event_type || '|' || ri.external_ref AS subject_key,
     ri.status,
     ri.diff_type,
     run_info.as_of,
@@ -56,6 +56,21 @@ current_rows AS (
   {% if is_incremental() %}
   WHERE rf.as_of = run_info.as_of
   {% endif %}
+
+  UNION ALL
+
+  -- recon_bank_batch is rebuilt whole every run (all rows carry this run's as_of); the comparison
+  -- with the latest history row below keeps only the batches whose status changed.
+  SELECT
+    CAST('bank_batch' AS varchar) AS subject,
+    bb.connector || '|' || bb.batch_id || '|' || bb.currency AS subject_key,
+    bb.status,
+    CAST(NULL AS varchar) AS diff_type,
+    run_info.as_of,
+    run_info.run_id,
+    run_info.computed_at
+  FROM {{ ref('recon_bank_batch') }} bb
+  CROSS JOIN run_info
 )
 
 {% if is_incremental() %}

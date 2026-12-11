@@ -113,7 +113,8 @@ DBT_POOL = "dbt_lake"
     manifest=_ensure_manifest(dbt_project),
     project=dbt_project,
     select="events core",
-    exclude="tag:recon",
+    # recon and fraud have their own assets: no dbt node may belong to two assets.
+    exclude="tag:recon tag:fraud",
     name="lake_dbt",
     dagster_dbt_translator=TRANSLATOR,
     # Op-level guard for any run of these assets (UI launches carry no job tag): the pool's
@@ -157,12 +158,16 @@ class ReconTranslator(LakeTranslator):
     ) -> AutomationCondition | None:
         if dbt_resource_props["resource_type"] == "source":
             return None
-        return AutomationCondition.eager().ignore(
-            AssetSelection.assets(
-                AssetKey(["core", "stg_payment_attempt"]),
-                AssetKey(["core", "stg_merchant_connector_account"]),
-            )
-        )
+        return AutomationCondition.eager().ignore(AssetSelection.assets(*CDC_STAGING_KEYS))
+
+
+# CDC staging views read by recon and fraud models. Their updates never trigger those assets
+# (decision 010): recon runs on landing files and its daily schedule, and picks up CDC changes
+# through its own watermarks.
+CDC_STAGING_KEYS = tuple(
+    AssetKey(["core", f"stg_{table}"])
+    for table in ("payment_attempt", "merchant_connector_account", "captures", "refund", "dispute")
+)
 
 
 RECON_TRANSLATOR = ReconTranslator(settings=DagsterDbtTranslatorSettings(enable_asset_checks=False))
@@ -187,6 +192,30 @@ RECON_DBT_RUN_TAGS = {
 def recon_dbt(context: AssetExecutionContext, dbt: DbtCliResource, lake: LakeResource) -> Iterator:
     variables = recon_dbt_vars(lake.schema_prefix)
     context.log.info(f"recon dbt vars: {variables}")
+    yield from dbt.cli(["build", "--vars", json.dumps(variables)], context=context).stream()
+
+
+class FraudTranslator(ReconTranslator):
+    """``core/fraud_report``: runs after ``landing_ingest`` brings fraud report files."""
+
+    def get_group_name(self, dbt_resource_props: dict[str, Any]) -> str:
+        return "fraud"
+
+
+FRAUD_TRANSLATOR = FraudTranslator(settings=DagsterDbtTranslatorSettings(enable_asset_checks=False))
+
+
+@dbt_assets(
+    manifest=_ensure_manifest(dbt_project),
+    project=dbt_project,
+    select="tag:fraud",
+    name="fraud_dbt",
+    dagster_dbt_translator=FRAUD_TRANSLATOR,
+    pool=DBT_POOL,
+)
+def fraud_dbt(context: AssetExecutionContext, dbt: DbtCliResource, lake: LakeResource) -> Iterator:
+    variables = dbt_vars(lake.schema_prefix)
+    context.log.info(f"fraud dbt vars: {variables}")
     yield from dbt.cli(["build", "--vars", json.dumps(variables)], context=context).stream()
 
 
