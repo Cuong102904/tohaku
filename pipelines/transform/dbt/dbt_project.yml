@@ -41,6 +41,12 @@ models:
       +materialized: view
       stg_ibis_settlement_line:
         +tags: ['recon']
+      perf_error_group:
+        +tags: ['perf']
+      attempt_current:
+        +tags: ['perf']
+      intent_current:
+        +tags: ['perf']
       settlement_line:
         +materialized: table
         +on_table_exists: replace
@@ -73,7 +79,34 @@ models:
       +schema: marts
       +materialized: table
       +on_table_exists: replace
-      +tags: ['fee']
+      # Tags add up in dbt, so `fee` is set per model, never on the whole marts folder: the perf
+      # models must not be selected by fee_dbt (tag:fee), nor the fee models by perf_dbt.
+      fee_cost:
+        +tags: ['fee']
+      fee_variance:
+        +tags: ['fee']
+      # Performance marts (spec 2026-12-10-perf-analytics): facts rebuilt in full over the incremental
+      # core.attempt_current / core.intent_current; KPI and dim models are views.
+      perf:
+        +tags: ['perf']
+        dim_merchant:
+          +materialized: view
+        dim_connector:
+          +materialized: view
+        dim_error_group:
+          +materialized: view
+        kpi_perf_01:
+          +materialized: view
+        kpi_perf_02:
+          +materialized: view
+        kpi_perf_03:
+          +materialized: view
+        kpi_perf_04:
+          +materialized: view
+        kpi_perf_05:
+          +materialized: view
+        kpi_perf_06:
+          +materialized: view
 
 seeds:
   tohaku_lake:

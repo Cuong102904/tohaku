@@ -41,6 +41,7 @@ from tohaku_sim.writers.answers import (
 )
 from tohaku_sim.writers.ibis_stl import render_stl, stl_file_name
 from tohaku_sim.writers.landing import export_reference, export_source3_reference, write_atomic
+from tohaku_sim.writers.perf_answers import PerfCounter
 from tohaku_sim.writers.postgres import (
     PostgresSink,
     count_rows,
@@ -102,7 +103,10 @@ def _parser() -> argparse.ArgumentParser:
 
 # Answer files of a previous run; removed so an interrupted run never leaves them beside a partial index.
 # run_identity.json stays: a resume after a crash needs it.
-_STALE_ANSWER_FILES = ("run_info.csv", "expected_stats.json", "demo_orders.csv", "summary.md", "event_counts.csv")
+_STALE_ANSWER_FILES = (
+    "run_info.csv", "expected_stats.json", "demo_orders.csv", "summary.md", "event_counts.csv",
+    "perf_attempt_expected.csv", "perf_order_expected.csv", "perf_meta.json",
+)
 _SETTLE_ANSWER_FILES = ("recon_breaks.csv", "file_events.csv", "settlement_expected.csv.gz", "fee_expected.csv")
 
 
@@ -163,14 +167,20 @@ def _backfill(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         if not world_initialized(conn):
             write_world_init(conn, init_events)
         counter = EventCounter()
+        perf = PerfCounter(vn_datetime(run_to))
         for ev in init_events:
             counter.add(ev)
         started = time.monotonic()
+        def on_order(arrival, plan, path):
+            index.add(arrival, plan, path)
+            perf.add(arrival, plan)
+
         with OrdersIndex(args.answers_dir) as index, conn.pipeline():
             stats = run_backfill(cfg, args.seed, run_from, run_to, PostgresSink(conn),
                                  on_day_done=lambda d: print(f"done {d}", file=sys.stderr, flush=True),
-                                 on_order=index.add, write_from=write_from, on_event=counter.add)
+                                 on_order=on_order, write_from=write_from, on_event=counter.add)
     counter.write(args.answers_dir)
+    perf.write(args.answers_dir)
     write_answers(args.answers_dir, cfg, args.seed, run_from, run_to, stats, world.card_world)
     resumed = f" (resumed from {write_from})" if write_from else ""
     print(f"backfill {run_from}..{run_to}: {stats.orders} orders in {time.monotonic() - started:.0f}s{resumed}")

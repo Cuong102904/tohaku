@@ -121,3 +121,32 @@ def test_watermark_committed_at_sql():
         watermark_committed_at_sql("payment_intent", "test_x_")
         == 'SELECT max(raw_committed_at) FROM iceberg.test_x_events."payment_intent"'
     )
+
+
+@pytest.mark.parametrize("table", ["attempt_current", "intent_current"])
+def test_optimize_core_current_tables_has_no_predicate(table):
+    sql = optimize_sql("core", table, date(2026, 11, 6), prefix="test_abc123_")
+    assert sql == f'ALTER TABLE iceberg.test_abc123_core."{table}" EXECUTE optimize'
+
+
+@pytest.mark.parametrize(
+    ("layer", "table"),
+    [("marts", "fct_payment_attempt"), ("marts", "fee_cost"), ("core", "merchant_profile")],
+)
+def test_marts_and_other_core_tables_are_not_optimized(layer, table):
+    # Marts are replaced on every run: optimize is useless there and can conflict with the replace.
+    with pytest.raises(ValueError):
+        optimize_sql(layer, table, date(2026, 11, 6))
+
+
+def test_marts_and_current_tables_expire_like_the_others():
+    from tohaku_lake.maintenance import CURRENT_TABLES, MART_TABLES
+
+    assert set(CURRENT_TABLES) == {"attempt_current", "intent_current"}
+    assert {"fct_payment_attempt", "fct_payment_order", "fee_cost", "fee_variance"} == set(
+        MART_TABLES
+    )
+    statements = expire_sql("marts", "fct_payment_attempt", "7d", "p_")
+    assert statements[0].startswith(
+        'ALTER TABLE iceberg.p_marts."fct_payment_attempt" EXECUTE expire_snapshots'
+    )

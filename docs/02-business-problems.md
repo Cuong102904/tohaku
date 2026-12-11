@@ -53,7 +53,7 @@ Bài toán 1 và 4 là những gì PSP nào cũng đo; bản thân Hyperswitch c
 | A2 | Múi giờ | Dữ liệu lưu **UTC**. Báo cáo cắt ngày theo **giờ Việt Nam (UTC+7)** |
 | A3 | Độ dài lịch sử dữ liệu giả | **12 tháng** |
 | A4 | Quy mô | **20–50 merchant**, **3 connector** (mỗi connector một format settlement) |
-| A5 | Tần suất cập nhật | Hiệu suất: **hằng giờ**. Đối soát, phí, khiếu nại: **hằng ngày** |
+| A5 | Tần suất cập nhật | Hiệu suất: **hằng giờ** (S10 hiện chạy **hằng ngày** 06:30 giờ VN, chủ repo chốt 2026-12-11: dựng lại fact mỗi giờ để lại ~168 bản snapshot mỗi bảng). Đối soát, phí, khiếu nại: **hằng ngày** |
 | A6 | Refund và phí MDR | Khi refund, PSP **không hoàn** MDR cho merchant. Là tham số theo hợp đồng |
 | A7 | Ngưỡng chargeback | Cảnh báo **0,65%**, vượt **0,9%**. Là tham số cấu hình; chỉ để demo, phải kiểm lại theo chương trình hiện hành của từng scheme trước khi trình bày với khách |
 | A8 | Dispute sắp quá hạn | Còn **≤ 3 ngày** tới hạn phản hồi. Là tham số |
@@ -153,6 +153,7 @@ sequenceDiagram
 - **Xem theo:** connector, card network, BIN/issuer, quốc gia phát hành, merchant, giờ trong ngày, 3DS, khoảng số tiền.
 - **Luật & trường hợp biên:**
   - Attempt Blocked (`router_declined`) **không** tính, vì không được gửi đi. Theo dõi riêng bằng KPI-PERF-04.
+  - Attempt `authentication_failed` (khách rớt 3DS) thuộc nhóm Declined nên **có** trong mẫu số: KPI này thấp hơn tỷ lệ chấp thuận của issuer. Trên dữ liệu giả lập (S10, 14 ngày) loại các attempt rớt 3DS ra thì tỷ lệ khớp xác suất chấp thuận cài sẵn của simulator trong ±0,06 điểm; chênh lệch còn lại là do rớt 3DS (khoảng 2,8 điểm), không phải do issuer.
   - Tính cả theo **số lượng** và theo **giá trị** (tổng tiền Approved ÷ tổng tiền đã gửi).
 
 ### KPI-PERF-02 — Tỷ lệ thành công theo đơn (conversion)
@@ -177,7 +178,7 @@ sequenceDiagram
 - **Xem theo:** cặp connector (đầu → sau), nhóm lỗi của attempt đầu, merchant.
 - **Luật & trường hợp biên:**
   - "Attempt đầu tiên" là attempt đã gửi connector có `created_at` sớm nhất của intent.
-  - Phân biệt retry **tự động** (do PSP chuyển connector, có `retry_type`) với retry **do khách** (khách nhập lại thẻ). Nếu không phân biệt được thì gộp và ghi chú.
+  - Phân biệt retry **tự động** (do PSP chuyển connector, có `retry_type`) với retry **do khách** (khách nhập lại thẻ). Nếu không phân biệt được thì gộp và ghi chú. `retry_type` nhận `auto_retry` hoặc `manual_retry` (attempt đầu có `retry_type` rỗng); mart tách thành `rescue_kind` = `auto_retry`, `manual_retry` hoặc `mixed` (đơn có cả hai loại retry trước lần approved).
 
 ### KPI-PERF-04 — Phân bố nguyên nhân thất bại
 
@@ -197,6 +198,7 @@ sequenceDiagram
 - **Grain:** attempt.
 - **Luật & trường hợp biên:**
   - Nhóm lỗi suy ra từ `unified_code` / `error_code`, ánh xạ qua bảng `gateway_status_map` (cột `error_category`, `decision`). Mã nào không ánh xạ được thì vào nhóm "Chưa phân loại", và tỷ lệ của nhóm này phải được theo dõi.
+  - Trong lake, tên nhóm: `customer_card`, `issuer`, `fraud_suspect`, `authentication`, `technical`, `psp_blocked` (PSP chặn), `unclassified` (Chưa phân loại). `gateway_status_map` không đủ để suy ra 6 nhóm (`error_category` gộp thẻ bị hạn chế với nghi gian lận), nên ánh xạ `(connector, mã lỗi)` → nhóm và soft/hard nằm ở `core.perf_error_group`, do tohaku sở hữu (S10); production thay các dòng bằng bảng mã thật của từng connector.
   - Mỗi nhóm đánh dấu thêm **soft** (retry có thể thành công) hay **hard** (retry vô ích).
 
 ### KPI-PERF-05 — Số lần thử trung bình mỗi đơn
@@ -207,12 +209,12 @@ sequenceDiagram
 
 ### KPI-PERF-06 — Tỷ lệ rớt ở bước 3DS
 
-- **Công thức:** số attempt có 3DS **không vượt qua xác thực** ÷ số attempt có 3DS (`authentication_type = three_ds`).
+- **Công thức:** số attempt có 3DS **không vượt qua xác thực** ÷ số attempt có 3DS (`authentication_type = three_ds`) đã có kết quả (vượt qua, thất bại hoặc bỏ ngang; attempt bị PSP chặn trước 3DS và attempt `pending` không tính).
 - **Không vượt qua** gồm hai loại, báo cáo tách riêng:
   - **Thất bại:** `authentication_failed`.
-  - **Bỏ ngang:** kẹt ở `authentication_pending` quá thời hạn phiên.
+  - **Bỏ ngang:** kẹt ở `authentication_pending` quá `three_ds_timeout_minutes` (biến dbt, mặc định 15 phút) kể từ lúc tạo chính lần thử đó, tính đến mốc cắt của lần chạy (00:00 giờ VN của ngày sau `as_of`). Lần thử trẻ hơn là `pending`: chưa kết thúc, chưa tính vào mẫu số. Trước go-live phải kiểm hạn 3DS thật của acquirer rồi chỉnh biến này.
 - **Grain:** attempt.
-- **Xem theo:** issuer, merchant, thiết bị/kênh.
+- **Xem theo:** issuer, merchant, thiết bị/kênh. Hiện lake mới có `card_network` (BIN, issuer, quốc gia phát hành, thiết bị nằm trong `payment_method_data`, bị chặn ở `column-policy.yaml`; mở lại phụ thuộc SMT của S2).
 
 ---
 
