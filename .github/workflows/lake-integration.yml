@@ -71,6 +71,8 @@ jobs:
       - name: Throw-away secrets and data directories
         run: |
           infra/ci/make-secrets.sh
+          # Trino image runs as uid 1000, the runner as 1001: let it read its throw-away secret.
+          chmod 644 .secrets/trino-iceberg.properties
           echo "TOHAKU_SECRET_UID=$(id -u)" >> "$GITHUB_ENV"
           mkdir -p .data/lake/catalog-backup .data/lake/quarantine
 
