@@ -94,7 +94,8 @@ Một dòng mỗi dòng `core.recon_file_line` có `status IN ('missing_internal
 Quyết định của mình, ghi để chủ repo kiểm:
 - Mọi số tiền là giá trị tuyệt đối (`docs/02` RECON-02); dấu của refund/chargeback không ảnh hưởng.
 - `both` là một loại riêng ở RECON-04, đếm một lần, không cộng vào cả `amount` lẫn `fee`; RECON-02 vẫn cộng cả hai phần chênh.
-- Lệch `fx`: phần chênh ở RECON-02 là `amount_diff_abs_vnd` (thường 0) cộng `fee_diff_abs_vnd`; RECON-04 vẫn đếm khoản. Đo tiền lệch do tỷ giá chính xác hơn cần core xuất tỷ giá, để sau.
+- Lệch `fx`: RECON-04 đếm khoản; RECON-02 tính 0 cho khoản này (phần chênh tiền chỉ lấy ở `amount`/`both` và phần chênh phí ở `fee`/`fee_downgrade`/`both`). Đo tiền lệch do tỷ giá cần core xuất tỷ giá, để sau.
+- View phụ `recon_open_item` (không phải KPI) gom mọi khoản lệch đang mở của phía sự kiện và phía file thành một dạng, để RECON-02/03/04 và `recon_break_list` cộng đúng cùng tập dòng.
 - Tầng bank statement không có KPI; batch `missing_in_bank` và `amount_diff` của `core.recon_bank_batch` (cột `payout_minor`, `diff_minor`, `due_date`) vào `recon_break_list` với `subject = 'bank_batch'`.
 
 ### 5.4 `recon_break_list` (view)

@@ -8,7 +8,8 @@ SELECT
   card_network,
   count(*) AS matched_count,
   avg(CAST(date_diff('day', event_date_vn, settlement_date) AS double)) AS avg_days,
-  approx_percentile(CAST(date_diff('day', event_date_vn, settlement_date) AS double), 0.9) AS p90_days,
+  -- On bigint, approx_percentile returns a day count that occurs in the data, not an interpolation.
+  approx_percentile(date_diff('day', event_date_vn, settlement_date), 0.9) AS p90_days,
   avg(CAST(date_diff('day', event_date_vn, due_date) AS double)) AS avg_commit_days,
   CAST(count_if(settlement_date > due_date) AS double) / count(*) AS late_rate,
   max(report_date) AS report_date

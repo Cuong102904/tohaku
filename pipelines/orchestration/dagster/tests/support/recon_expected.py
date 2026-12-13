@@ -151,10 +151,15 @@ def expected_events(settle_dir: Path, as_of: date, rates: Rates) -> list[Expecte
                         to_vnd(int(b["file_gross_minor"]), ccy, event_day, rates)
                         - to_vnd(int(b["expected_gross_minor"]), ccy, event_day, rates)
                     )
-                if b["expected_fee_minor"] and b["file_fee_minor"]:
-                    fee_diff = abs(
-                        to_vnd(int(b["file_fee_minor"]), ccy, event_day, rates)
-                        - to_vnd(int(b["expected_fee_minor"]), ccy, event_day, rates)
+                # Fees are written in the currency the file bills them in: Kestrel bills VND fees on
+                # USD rows (simulator settle/kestrel.py, split_fee), every other file in the row's own.
+                fee_ccy = "VND" if c == "kestrel" else ccy
+                if b["expected_fee_minor"] or b["file_fee_minor"]:
+                    fee_diff = to_vnd(
+                        abs(int(b["file_fee_minor"] or 0) - int(b["expected_fee_minor"] or 0)),
+                        fee_ccy,
+                        event_day,
+                        rates,
                     )
                 if amount_diff and fee_diff:
                     diff_type = "both"
