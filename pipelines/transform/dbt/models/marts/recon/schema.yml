@@ -1,0 +1,59 @@
+version: 2
+
+models:
+  - name: fct_recon_event
+    description: >
+      Một dòng mỗi sự kiện tiền nội bộ của core.recon_internal, dựng lại toàn bộ với một ngày báo cáo
+      (var as_of của lần recon đã commit). Trạng thái lấy nguyên từ core. Xem spec 2026-12-13-recon-analytics.
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "connector || '|' || event_type || '|' || external_ref"
+      - recon_mart_report_date_not_before_last_evaluated
+    columns:
+      - name: status
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [matched, matched_with_diff, pending, missing_in_file]
+      - name: gross_vnd
+        description: Thiếu tỷ giá thì build fail, không để VND trống.
+        data_tests: [not_null]
+      - name: due_date
+        data_tests: [not_null]
+      - name: report_date
+        data_tests: [not_null]
+      - name: break_vnd
+        data_tests:
+          - not_null:
+              config:
+                where: "is_open_break"
+
+  - name: fct_recon_file_line
+    description: Một dòng mỗi dòng file cấp giao dịch (matched, missing_internal, duplicate).
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "file_name || '|' || CAST(line_no AS varchar)"
+      - recon_mart_report_date_not_before_last_evaluated
+    columns:
+      - name: status
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [matched, missing_internal, duplicate]
+      - name: gross_vnd
+        data_tests: [not_null]
+      - name: delivered_date_vn
+        data_tests: [not_null]
+
+  - name: recon_break_list
+    columns:
+      - name: subject
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [money_event, file_line, bank_batch]
+      - name: amount_vnd
+        data_tests: [not_null]

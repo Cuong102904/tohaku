@@ -115,6 +115,24 @@ models:
           +materialized: view
         kpi_perf_06:
           +materialized: view
+      # Recon marts (spec 2026-12-13-recon-analytics): facts rebuilt in full over core.recon_*, KPI and
+      # break views on top. Tag `recon_mart`, never `recon`: a mart failure must not block record_recon_run.
+      recon:
+        +tags: ['recon_mart']
+        recon_open_item:
+          +materialized: view
+        kpi_recon_01:
+          +materialized: view
+        kpi_recon_02:
+          +materialized: view
+        kpi_recon_03:
+          +materialized: view
+        kpi_recon_04:
+          +materialized: view
+        kpi_recon_05:
+          +materialized: view
+        recon_break_list:
+          +materialized: view
 
 seeds:
   tohaku_lake:

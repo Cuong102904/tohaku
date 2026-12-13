@@ -50,8 +50,8 @@ from tohaku_sim.writers.answers import (
     settle_answers_dir,
     write_answers,
     write_fraud_answers,
-    write_run_identity,
     write_recon_meta,
+    write_run_identity,
     write_settle_answers,
 )
 from tohaku_sim.writers.bank_statement import (
