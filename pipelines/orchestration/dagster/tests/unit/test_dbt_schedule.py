@@ -259,3 +259,80 @@ def test_fee_dbt_refuses_a_recon_run_that_was_not_committed(monkeypatch):
     with pytest.raises(RuntimeError, match="recon_run"):
         assets_dbt.recon_as_of(lake)
     assert "test_x_core.recon_run r ON r.run_id = i.run_id" in seen[0]
+
+
+def test_recon_marts_are_their_own_asset_and_not_part_of_recon_dbt():
+    from tohaku_lake.assets_dbt import recon_dbt, recon_mart_dbt
+
+    keys = {key.to_user_string() for key in recon_mart_dbt.keys}
+    assert keys == {
+        "marts/fct_recon_event",
+        "marts/fct_recon_file_line",
+        "marts/recon_open_item",
+        "marts/kpi_recon_01",
+        "marts/kpi_recon_02",
+        "marts/kpi_recon_03",
+        "marts/kpi_recon_04",
+        "marts/kpi_recon_05",
+        "marts/recon_break_list",
+    }
+    # recon_dbt selects tag:recon; a mart failure must never block record_recon_run
+    assert not any(key.path[0] == "marts" for key in recon_dbt.keys)
+
+
+def test_recon_marts_have_no_automation_condition_and_their_own_group():
+    from tohaku_lake.assets_dbt import recon_mart_dbt
+
+    assert all(spec.automation_condition is None for spec in recon_mart_dbt.specs)
+    assert {spec.group_name for spec in recon_mart_dbt.specs} == {"recon_mart"}
+
+
+def test_recon_fee_job_runs_the_recon_marts_after_recon():
+    from tohaku_lake.definitions import defs
+
+    resolved = defs.resolve_job_def("recon_fee_dbt_job")
+    graph_assets = {key.to_user_string() for key in resolved.asset_layer.executable_asset_keys}
+    assert {"core/recon_internal", "marts/fct_recon_event", "marts/kpi_recon_03"} <= graph_assets
+
+
+def test_recon_marts_and_fee_marts_do_not_overlap():
+    from tohaku_lake.assets_dbt import fee_dbt, perf_dbt, recon_mart_dbt
+
+    mart_keys = set(recon_mart_dbt.keys)
+    assert not mart_keys & set(fee_dbt.keys)
+    assert not mart_keys & set(perf_dbt.keys)
+
+
+def test_recon_mart_dbt_builds_with_the_as_of_of_the_last_committed_recon_run(monkeypatch):
+    from datetime import date
+
+    from tohaku_lake import assets_dbt
+    from tohaku_lake.resources import LakeResource
+
+    lake = LakeResource(
+        trino_url="http://unused",
+        kafka_bootstrap="x",
+        topic_prefix="p",
+        sink_connector="s",
+        schema_prefix="test_x_",
+    )
+    monkeypatch.setattr(assets_dbt.trino, "query", lambda sql, url: [(date(2026, 4, 6),)])
+    calls = []
+
+    class FakeInvocation:
+        def stream(self):
+            return iter(())
+
+    class FakeDbt:
+        def cli(self, args, context):
+            calls.append(args)
+            return FakeInvocation()
+
+    import dagster as dg
+
+    ctx = dg.build_asset_context()
+    list(assets_dbt.recon_mart_dbt.op.compute_fn.decorated_fn(ctx, FakeDbt(), lake))
+    assert calls[0][0] == "build"
+    import json
+
+    assert json.loads(calls[0][2])["as_of"] == "2026-04-06"
