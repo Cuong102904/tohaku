@@ -1,0 +1,7 @@
+pipelines/orchestration/dagster/tests/integration/test_perf_load.py PERF_LOAD scale=1 days=365 versions=5 attempts=1095000 event_rows=5475000 insert_seconds=675.1
+PERF_LOAD step=current_first seconds=83.9 peak_query_mb=410 rows_read=21900041
+PERF_LOAD step=current_plus_one_day seconds=21.7 peak_query_mb=74 rows_read=4990468
+PERF_LOAD step=fct_payment_attempt seconds=30.3 peak_query_mb=269 rows_read=1098495
+PERF_LOAD step=fct_payment_order seconds=36.8 peak_query_mb=361 rows_read=6588048
+PERF_LOAD step=kpi_views seconds=3.8 peak_query_mb=37 rows_read=5929200
+======================== 1 passed in 894.98s (0:14:54) =========================

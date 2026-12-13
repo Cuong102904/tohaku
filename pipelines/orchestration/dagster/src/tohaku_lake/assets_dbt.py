@@ -11,7 +11,7 @@ runs launched by hand. A rebuild is ``dbt run --full-refresh`` (``raw`` keeps ev
 import json
 import os
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -114,7 +114,9 @@ DBT_POOL = "dbt_lake"
     project=dbt_project,
     select="events core",
     # recon and fraud have their own assets: no dbt node may belong to two assets.
-    exclude="tag:recon tag:fraud",
+    # tag:perf: the performance current-state tables (core.attempt_current, intent_current) run in
+    # perf_dbt, not in this eager loading path (spec 2026-12-10-perf-analytics, section 5.0).
+    exclude="tag:recon tag:fraud tag:perf",
     name="lake_dbt",
     dagster_dbt_translator=TRANSLATOR,
     # Op-level guard for any run of these assets (UI launches carry no job tag): the pool's
@@ -282,6 +284,60 @@ def fee_dbt(context: AssetExecutionContext, dbt: DbtCliResource, lake: LakeResou
 recon_fee_dbt_job = define_asset_job(
     "recon_fee_dbt_job",
     selection=AssetSelection.assets(recon_dbt, fee_dbt).without_checks(),
+    tags=RECON_DBT_RUN_TAGS,
+)
+
+
+def perf_as_of(now: datetime | None = None, fixed: str | None = None) -> str:
+    """The VN date the performance marts report up to: yesterday, the last complete day. The cut-off
+    for abandoned 3DS attempts is 00:00 VN of the day after it, so an attempt of today, whose 3DS may
+    still be open, is ``pending`` and never counted as abandoned (spec 2026-12-10-perf-analytics).
+
+    ``TOHAKU_PERF_AS_OF=YYYY-MM-DD`` (or ``fixed``) pins the date, to replay a day or to run the
+    simulator's fixed window; it is unset in production and a malformed value raises."""
+    pinned = (fixed if fixed is not None else os.environ.get("TOHAKU_PERF_AS_OF", "")).strip()
+    if pinned:
+        return date.fromisoformat(pinned).isoformat()
+    current = now if now is not None else datetime.now(UTC)
+    if current.tzinfo is None or current.utcoffset() is None:
+        raise ValueError("now must be timezone-aware UTC")
+    return (current.astimezone(VN_TZ).date() - timedelta(days=1)).isoformat()
+
+
+class PerfTranslator(LakeTranslator):
+    """Keys ``core/<model>`` and ``marts/<model>`` of the performance analytics. No automation
+    condition: they run in ``perf_dbt_job`` (daily), never on a raw commit."""
+
+    def get_group_name(self, dbt_resource_props: dict[str, Any]) -> str:
+        return "perf"
+
+    def get_automation_condition(
+        self, dbt_resource_props: dict[str, Any]
+    ) -> AutomationCondition | None:
+        return None
+
+
+PERF_TRANSLATOR = PerfTranslator(settings=DagsterDbtTranslatorSettings(enable_asset_checks=False))
+
+
+@dbt_assets(
+    manifest=_ensure_manifest(dbt_project),
+    project=dbt_project,
+    select="tag:perf",
+    name="perf_dbt",
+    dagster_dbt_translator=PERF_TRANSLATOR,
+    pool=RECON_DBT_POOL,
+)
+def perf_dbt(context: AssetExecutionContext, dbt: DbtCliResource, lake: LakeResource) -> Iterator:
+    variables = recon_dbt_vars(lake.schema_prefix, as_of=perf_as_of())
+    context.log.info(f"perf dbt vars: {variables}")
+    # The seed (error groups) first, then core.attempt_current / intent_current and the marts.
+    yield from dbt.cli(["build", "--vars", json.dumps(variables)], context=context).stream()
+
+
+perf_dbt_job = define_asset_job(
+    "perf_dbt_job",
+    selection=AssetSelection.assets(perf_dbt).without_checks(),
     tags=RECON_DBT_RUN_TAGS,
 )
 

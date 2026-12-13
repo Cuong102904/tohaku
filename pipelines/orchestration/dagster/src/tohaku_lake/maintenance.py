@@ -27,6 +27,13 @@ from .sources import SOURCE_TABLES, UNPARTITIONED_EVENTS_TABLES, qualified
 from .sources import identifier as _identifier
 
 SNAPSHOT_RETENTION = "7d"
+# Performance analytics (spec 2026-12-10-perf-analytics, section 5.0). The current-state tables of
+# core are merge targets: every merge writes position-delete files, so they are compacted (no
+# predicate: Trino 484 only accepts one the partitioning fully enforces) and their snapshots expire.
+# The marts are replaced on every run (CREATE OR REPLACE): compacting a table that is replaced
+# anyway is useless and can conflict with the replace, so they only expire snapshots.
+CURRENT_TABLES = ("attempt_current", "intent_current")
+MART_TABLES = ("fct_payment_attempt", "fct_payment_order", "fee_cost", "fee_variance")
 # raw keeps every snapshot back to the events watermark (spec 2026-11-12 section 3.1): never
 # below the catalog minimum, never above 30 days (past that, dbt has been down for a month and
 # alerts fired long ago; the watermark is then expired and --full-refresh rebuilds events).
@@ -87,6 +94,8 @@ def optimize_sql(layer: str, table: str, before_day: date, prefix: str = "") -> 
             f"ALTER TABLE {target} EXECUTE optimize "
             f"WHERE source_ts < TIMESTAMP '{before_day.isoformat()} 00:00:00'"
         )
+    if layer == "core" and table in CURRENT_TABLES:
+        return f"ALTER TABLE {target} EXECUTE optimize"
     if layer == "core" and table in CORE_RECON_PARTITIONS:
         column = CORE_RECON_PARTITIONS[table]
         prev = date(before_day.year - (before_day.month == 1), (before_day.month - 2) % 12 + 1, 1)
@@ -208,10 +217,49 @@ def maintenance_tables(context: OpExecutionContext, config: MaintenanceConfig, l
                     asset_key=AssetKey(["raw", table]),
                     metadata={"expire_retention_hours": int(retention[:-1])},
                 )
+    _maintain_analytics(context, lake, day, config.snapshot_retention, failures)
     _maintain_landing_raw(context, lake, day, config.snapshot_retention, failures)
     _maintain_core_recon(context, lake, day, config.snapshot_retention, failures)
     if failures:
         raise MaintenanceFailed("; ".join(failures))
+
+
+def _maintain_analytics(
+    context: OpExecutionContext,
+    lake: LakeResource,
+    before_day: date,
+    retention: str,
+    failures: list[str],
+) -> None:
+    """Optimize and expire the current-state tables; only expire the marts (see CURRENT_TABLES)."""
+    for layer, tables, optimize in (
+        ("core", CURRENT_TABLES, True),
+        ("marts", MART_TABLES, False),
+    ):
+        existing = _existing_tables(lake, layer)
+        for table in tables:
+            if table not in existing:
+                continue
+            name = f"{layer}.{table}"
+            if optimize:
+                try:
+                    trino.query(
+                        optimize_sql(layer, table, before_day, lake.schema_prefix),
+                        lake.trino_url,
+                        max_run_time=MAINTENANCE_MAX_RUN_TIME,
+                    )
+                except Exception as error:  # noqa: BLE001 - every failure is reported at the end
+                    failures.append(f"{name}: optimize: {error}")
+                    context.log.error(failures[-1])
+            try:
+                trino.execute_all(
+                    expire_sql(layer, table, retention, lake.schema_prefix),
+                    lake.trino_url,
+                    max_run_time=MAINTENANCE_MAX_RUN_TIME,
+                )
+            except Exception as error:  # noqa: BLE001
+                failures.append(f"{name}: expire: {error}")
+                context.log.error(failures[-1])
 
 
 def _maintain_landing_raw(
