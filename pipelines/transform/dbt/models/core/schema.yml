@@ -57,7 +57,9 @@ models:
             column_name: "file_name || '|' || cast(line_no as varchar)"
           config:
             enabled: "{{ var('ci_guards', false) | as_bool }}"
-      - batch_net_equals_payout:
+      - gross_median_within_ratio:
+          arguments:
+            ratio: 20
           config:
             severity: warn
     columns:
@@ -74,12 +76,21 @@ models:
           - not_null
           - accepted_values:
               arguments:
-                values: ["settled", "payout"]
+                values: ["settled", "refund", "chargeback", "chargeback_fee", "chargeback_reversal", "reserve_adjustment", "payout", "fee_other"]
       - name: external_ref
         data_tests:
           - not_null:
               config:
-                where: "event_type = 'settled'"
+                where: "event_type NOT IN ('payout', 'reserve_adjustment', 'fee_other')"
+      - name: parent_ref
+        data_tests:
+          - not_null:
+              config:
+                where: "event_type IN ('refund', 'chargeback', 'chargeback_fee', 'chargeback_reversal')"
+      - name: fee_currency
+        data_tests: [not_null]
+      - name: net_currency
+        data_tests: [not_null]
       - name: gross_minor
         data_tests: [not_null]
       - name: currency
@@ -95,10 +106,80 @@ models:
       - name: delivered_at
         data_tests: [not_null]
 
+  - name: settlement_batch
+    description: "Một dòng mỗi (connector, batch_id, tiền tệ net) của batch hiện hành: net_total, payout_amount (Ibis, Kestrel: -gross dòng payout; Heron: = net_total) và batch_complete (spec Lát B §7.1)."
+    data_tests:
+      - batch_net_equals_payout:
+          config:
+            severity: warn
+      - batch_complete_by_due_date:
+          config:
+            severity: warn
+    columns:
+      - name: connector
+        data_tests: [not_null]
+      - name: batch_id
+        data_tests: [not_null]
+      - name: currency
+        data_tests: [not_null]
+      - name: net_total
+        data_tests: [not_null]
+
+  - name: stg_kestrel_settlement_line
+    description: "Dòng settlement Kestrel (SDR) hiện hành theo đơn vị giao (ngày trong tên file, part), đã ánh xạ Type sang event_type và chuẩn hoá về hợp đồng settlement_line v2."
+    columns:
+      - name: file_name
+        data_tests: [not_null]
+      - name: line_no
+        data_tests: [not_null]
+
+  - name: stg_heron_settlement_line
+    description: "Dòng settlement Heron (itemized) hiện hành theo đơn vị giao, số tiền đã đổi từ đơn vị lớn sang minor, chuẩn hoá về hợp đồng settlement_line v2."
+    columns:
+      - name: file_name
+        data_tests: [not_null]
+      - name: line_no
+        data_tests: [not_null]
+
+  - name: settlement_line_rejected
+    description: "Dòng hợp lệ về cấu trúc của batch hiện hành nhưng mang mã sự kiện lạ; không vào settlement_line (spec Lát A §5.1)."
+    data_tests:
+      - has_no_rows:
+          config:
+            severity: warn
+
+  - name: stg_settlement_keys
+    description: "Khoá đối soát (connector, event_type, external_ref) của mọi dòng hợp lệ trong mọi file settlement đã nạp, kể cả phần đã bị thay; nguồn của recon_affected_keys (spec Lát A §5.4)."
+    columns:
+      - name: connector
+        data_tests: [not_null]
+      - name: file_name
+        data_tests: [not_null]
+
+  - name: fraud_report
+    description: "Fraud report của mạng thẻ (docs/05 §7.4): một dòng cho mỗi report_id, bản giao mới nhất; liên kết attempt qua (connector, connector_transaction_id), không khớp thì link_status = unmatched (spec Lát A §5.5)."
+    data_tests:
+      - unique:
+          arguments:
+            column_name: report_id
+    columns:
+      - name: report_id
+        data_tests: [not_null]
+      - name: report_date
+        data_tests: [not_null]
+      - name: amount_minor
+        data_tests: [not_null]
+      - name: link_status
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["matched", "unmatched"]
+
   - name: connector_cost
     description: "Biểu phí acquirer (SCD2) từ ảnh chụp mới nhất giao tới hết ngày as_of giờ VN."
     data_tests:
       - scd2_no_overlap
+      - ic_plus_plus_components_sum
       - ibis_card_network_has_cost:
           config:
             enabled: "{{ var('ci_guards', false) | as_bool }}"
@@ -110,12 +191,30 @@ models:
         data_tests: [not_null]
       - name: expected_fee_pct
         data_tests: [not_null]
+      - name: pricing_model
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['BLENDED', 'IC_PLUS_PLUS']
       - name: expected_fixed_fee_minor
+        data_tests: [not_null]
+      - name: fx_fee_pct
+        data_tests: [not_null]
+      - name: chargeback_fee_minor
         data_tests: [not_null]
       - name: currency
         data_tests: [not_null]
       - name: settlement_delay_days
         data_tests: [not_null]
+      - name: new_merchant_delay_days
+        data_tests: [not_null]
+      - name: day_cutoff_tz
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['Asia/Ho_Chi_Minh', 'UTC']
       - name: effective_from
         data_tests: [not_null]
       - name: data_origin
@@ -161,44 +260,59 @@ models:
       - name: as_of
         data_tests: [not_null]
 
-  - name: recon_capture_event
-    description: "Một dòng cho mỗi attempt Ibis đã từng charged (phiên bản charged đầu tiên theo source_lsn), kèm hạn quyết toán và phí kỳ vọng."
+  - name: money_event
+    description: "Sự kiện tiền phía PSP (settled, refund, chargeback, chargeback_fee, chargeback_reversal) lần đầu đạt trạng thái theo source_lsn, cùng luật với sổ của simulator; chỉ connector có biểu phí hiệu lực (decisions/011, spec Lát A §5.2)."
     data_tests:
       - unique:
           arguments:
-            column_name: "connector || '|' || connector_transaction_id"
+            column_name: "connector || '|' || event_type || '|' || external_ref"
           config:
             enabled: "{{ var('ci_guards', false) | as_bool }}"
+      - manual_multiple_charged_has_captures:
+          config:
+            severity: warn
     columns:
       - name: connector
         data_tests: [not_null]
-      - name: connector_transaction_id
+      - name: event_type
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["settled", "refund", "chargeback", "chargeback_fee", "chargeback_reversal"]
+      - name: external_ref
+        data_tests: [not_null]
+      - name: parent_ref
         data_tests: [not_null]
       - name: attempt_id
         data_tests: [not_null]
       - name: merchant_id
         data_tests: [not_null]
+      - name: amount_minor
+        data_tests: [not_null]
+      - name: event_at_utc
+        data_tests: [not_null]
       - name: event_date_vn
         data_tests: [not_null]
       - name: due_date
-        data_tests: [not_null]
-      - name: gross_minor
         data_tests: [not_null]
       - name: expected_fee_minor
         data_tests: [not_null]
 
   - name: recon_internal
-    description: "Kết quả đối soát theo từng sự kiện capture Ibis tính tới hết ngày as_of giờ VN."
+    description: "Kết quả đối soát theo từng sự kiện tiền (khoá connector, event_type, external_ref) tính tới hết ngày as_of giờ VN."
     data_tests:
       - unique:
           arguments:
-            column_name: "connector || '|' || connector_transaction_id"
+            column_name: "connector || '|' || event_type || '|' || external_ref"
           config:
             enabled: "{{ var('ci_guards', false) | as_bool }}"
     columns:
       - name: connector
         data_tests: [not_null]
-      - name: connector_transaction_id
+      - name: event_type
+        data_tests: [not_null]
+      - name: external_ref
         data_tests: [not_null]
       - name: event_date_vn
         data_tests: [not_null]
@@ -218,14 +332,14 @@ models:
         data_tests:
           - accepted_values:
               arguments:
-                values: ["amount", "fee", "both"]
+                values: ["amount", "fee", "both", "fx", "fee_downgrade"]
               config:
                 where: "diff_type is not null"
       - name: as_of
         data_tests: [not_null]
 
   - name: recon_file_line
-    description: "Kết quả đối soát theo từng dòng settled trong settlement_line tính tới hết ngày as_of giờ VN."
+    description: "Kết quả đối soát theo từng dòng của batch hiện hành trong settlement_line tính tới hết ngày as_of giờ VN; dòng mức batch (payout...) là not_applicable."
     data_tests:
       - unique:
           arguments:
@@ -240,13 +354,66 @@ models:
       - name: settlement_date
         data_tests: [not_null]
       - name: external_ref
+        data_tests:
+          - not_null:
+              config:
+                where: "status <> 'not_applicable'"
+      - name: status
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["matched", "missing_internal", "duplicate", "not_applicable"]
+      - name: as_of
+        data_tests: [not_null]
+
+  - name: bank_statement_line
+    description: "Dòng sao kê ngân hàng hiện hành (file mới nhất theo tên, khử trùng theo file_hash và line_no), số tiền đổi về minor, description tách thành batch_refs/batch_ids theo counterparty; dòng không đọc được ghép theo số tiền (matched_by_amount nếu duy nhất, ngược lại unidentified)."
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "file_name || '|' || cast(line_no as varchar)"
+          config:
+            enabled: "{{ var('ci_guards', false) | as_bool }}"
+    columns:
+      - name: file_name
+        data_tests: [not_null]
+      - name: line_no
+        data_tests: [not_null]
+      - name: amount_minor
+        data_tests: [not_null]
+      - name: counterparty
+        data_tests: [not_null]
+      - name: ref_status
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["identified", "matched_by_amount", "unidentified"]
+
+  - name: recon_bank_batch
+    description: "Đối soát từng batch có payout dương với sao kê ngân hàng (spec Lát B §7.4); dựng lại mỗi run, diff_minor = số tiền sao kê trừ payout kỳ vọng."
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "connector || '|' || batch_id || '|' || currency"
+          config:
+            enabled: "{{ var('ci_guards', false) | as_bool }}"
+    columns:
+      - name: connector
+        data_tests: [not_null]
+      - name: batch_id
+        data_tests: [not_null]
+      - name: currency
+        data_tests: [not_null]
+      - name: payout_minor
         data_tests: [not_null]
       - name: status
         data_tests:
           - not_null
           - accepted_values:
               arguments:
-                values: ["matched", "missing_internal", "duplicate"]
+                values: ["matched", "amount_diff", "merged", "matched_by_amount", "pending", "missing_in_bank"]
       - name: as_of
         data_tests: [not_null]
 
@@ -264,7 +431,7 @@ models:
           - not_null
           - accepted_values:
               arguments:
-                values: ["capture_event", "file_line"]
+                values: ["money_event", "file_line", "bank_batch"]
       - name: subject_key
         data_tests: [not_null]
       - name: status
@@ -272,12 +439,12 @@ models:
           - not_null
           - accepted_values:
               arguments:
-                values: ["matched", "matched_with_diff", "pending", "missing_in_file", "missing_internal", "duplicate"]
+                values: ["matched", "matched_with_diff", "pending", "missing_in_file", "missing_internal", "duplicate", "not_applicable", "amount_diff", "merged", "missing_in_bank", "matched_by_amount"]
       - name: diff_type
         data_tests:
           - accepted_values:
               arguments:
-                values: ["amount", "fee", "both"]
+                values: ["amount", "fee", "both", "fx", "fee_downgrade"]
               config:
                 where: "diff_type is not null"
       - name: as_of

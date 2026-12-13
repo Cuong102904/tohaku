@@ -1,41 +1,27 @@
-from datetime import date
+"""Settle plans from the money-event ledger alone; it matches what the backfill wrote."""
+from pathlib import Path
 
 import pytest
 
-from tests.conftest import SEED
-from tohaku_sim.engine import run_backfill
-from tohaku_sim.settle.plan import plan_settlement, read_ibis_captures
-from tohaku_sim.writers.postgres import PostgresSink
+from tohaku_sim.cli import main
+from tohaku_sim.ledger.money_events import read_days
+from tohaku_sim.settle.plan import plan_settlement, read_ledger_events
 
 pytestmark = pytest.mark.integration
 
 
-def test_read_ibis_captures_from_one_week_backfill(pg, cfg):
-    run_backfill(cfg, SEED, date(2025, 10, 13), date(2025, 10, 20), PostgresSink(pg))
+def test_ibis_ledger_events_match_the_backfill_ledger(pg_dsn, tmp_path: Path):
+    answers = tmp_path / "a"
+    assert main(["backfill", "--dsn", pg_dsn, "--answers-dir", str(answers),
+                 "--from", "2025-10-13", "--to", "2025-10-20", "--truncate"]) == 0
 
-    captures = read_ibis_captures(pg)
-    assert len(captures) > 0
+    events = read_ledger_events(answers, "ibis")
+    assert events
+    assert {e.event_type for e in events} >= {"settled"}
 
-    db_rows = pg.execute(
-        "SELECT attempt_id, connector_transaction_id, merchant_id, amount, currency::text, card_network, modified_at "
-        "FROM payment_attempt WHERE connector = 'ibis' AND status = 'charged' "
-        "ORDER BY modified_at, attempt_id"
-    ).fetchall()
+    ledger_ibis = [r for r in read_days(answers) if r["connector"] == "ibis"]
+    assert len(events) == len(ledger_ibis)
 
-    assert len(captures) == len(db_rows)
-    assert len({c.attempt_id for c in captures}) == len(captures)
-    assert [(c.captured_at_utc, c.attempt_id) for c in captures] == sorted(
-        (c.captured_at_utc, c.attempt_id) for c in captures
-    )
-    for cap, db_row in zip(captures, db_rows, strict=False):
-        assert cap.attempt_id == db_row[0]
-        assert cap.connector_transaction_id == db_row[1]
-        assert cap.merchant_id == db_row[2]
-        assert cap.amount_minor == db_row[3]
-        assert cap.currency == db_row[4]
-        assert cap.card_network == db_row[5]
-        assert cap.captured_at_utc == db_row[6]
-        assert cap.captured_at_utc.tzinfo is None
-
-    planned = plan_settlement(captures)
-    assert len(planned) == len(captures)
+    planned = plan_settlement(events)
+    assert len(planned) == len(events)
+    assert all(p.gross_minor >= 0 for p in planned)

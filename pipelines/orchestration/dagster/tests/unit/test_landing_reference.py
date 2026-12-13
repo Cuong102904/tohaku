@@ -19,10 +19,18 @@ def test_reference_connector_cost_valid() -> None:
         "card_scheme": "Visa",
         "region_type": "",
         "card_funding": "",
+        "pricing_model": "BLENDED",
         "expected_fee_pct": "1.8500",
+        "interchange_pct": "",
+        "scheme_fee_pct": "",
+        "markup_pct": "",
         "expected_fixed_fee_minor": "0",
+        "fx_fee_pct": "0",
+        "chargeback_fee_minor": "0",
         "currency": "VND",
         "settlement_delay_days": "3",
+        "new_merchant_delay_days": "7",
+        "day_cutoff_tz": "Asia/Ho_Chi_Minh",
         "effective_from": "2026-01-01",
         "effective_to": "2026-04-01",
         "data_origin": "reference_pattern",
@@ -65,6 +73,11 @@ def test_reference_business_calendar_valid() -> None:
         (
             "connector_cost",
             b"connector,card_scheme,region_type,card_funding,expected_fee_pct,expected_fixed_fee_minor,currency,settlement_delay_days,effective_from,effective_to,extra_col,data_origin\n",
+        ),
+        # v1 header (spec 2026-12-10 Lát A §3.3): rejected once v2 is the contract.
+        (
+            "connector_cost",
+            b"connector,card_scheme,region_type,card_funding,expected_fee_pct,expected_fixed_fee_minor,currency,settlement_delay_days,effective_from,effective_to,data_origin\n",
         ),
     ],
 )

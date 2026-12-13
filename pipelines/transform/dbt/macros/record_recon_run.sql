@@ -59,7 +59,13 @@
     source_lsn_max,
     ingested_at_prev,
     source_lsn_prev,
-    computed_at
+    computed_at,
+    captures_lsn_max,
+    captures_lsn_prev,
+    refund_lsn_max,
+    refund_lsn_prev,
+    dispute_lsn_max,
+    dispute_lsn_prev
   )
   SELECT
     run_id,
@@ -69,6 +75,12 @@
     source_lsn_max,
     ingested_at_prev,
     source_lsn_prev,
-    CAST(CURRENT_TIMESTAMP AS timestamp(6) with time zone) AS computed_at
+    CAST(CURRENT_TIMESTAMP AS timestamp(6) with time zone) AS computed_at,
+    captures_lsn_max,
+    captures_lsn_prev,
+    refund_lsn_max,
+    refund_lsn_prev,
+    dispute_lsn_max,
+    dispute_lsn_prev
   FROM {{ recon_run_input_rel }}
 {%- endmacro %}

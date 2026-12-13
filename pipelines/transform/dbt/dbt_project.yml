@@ -11,6 +11,12 @@ seed-paths: ["seeds"]
 target-path: "target"
 clean-targets: ["target", "dbt_packages"]
 
+# A test runs only when every model it reads is selected or upstream of the selection: a partial
+# build (tag:recon) must not pull in tests of models it did not build, but keeps guards that also
+# read its staging inputs.
+flags:
+  indirect_selection: buildable
+
 on-run-end:
   - "{{ record_recon_run(results) }}"
 
@@ -62,6 +68,8 @@ models:
       fx_rate:
         +materialized: table
         +on_table_exists: replace
+        # recon_internal compares the Kestrel file rate with it (spec Lát B §7.2).
+        +tags: ['recon']
       mcc:
         +materialized: table
         +on_table_exists: replace

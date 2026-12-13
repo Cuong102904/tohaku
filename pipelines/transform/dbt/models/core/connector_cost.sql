@@ -8,9 +8,12 @@
 {%- set reporting_date = require_as_of() -%}
 {%- set ctx = fromjson(recon_load_run_context()) -%}
 
+-- Only v2 snapshots (spec 2026-12-10 Lát A §3.3): rows of v1 files have no pricing_model, and the
+-- parser now rejects v1 headers, so a v1 snapshot can only be an old row in the append-only raw table.
 WITH cost_hashes AS (
   SELECT DISTINCT file_hash
   FROM {{ source('raw', 'ref_connector_cost') }}
+  WHERE pricing_model IS NOT NULL
 ),
 
 latest_snapshot AS (
@@ -45,10 +48,18 @@ SELECT
   r.card_scheme,
   NULLIF(r.region_type, '') AS region_type,
   NULLIF(r.card_funding, '') AS card_funding,
+  r.pricing_model,
   CAST(r.expected_fee_pct AS decimal(9, 4)) AS expected_fee_pct,
+  CAST(NULLIF(r.interchange_pct, '') AS decimal(9, 4)) AS interchange_pct,
+  CAST(NULLIF(r.scheme_fee_pct, '') AS decimal(9, 4)) AS scheme_fee_pct,
+  CAST(NULLIF(r.markup_pct, '') AS decimal(9, 4)) AS markup_pct,
   CAST(r.expected_fixed_fee_minor AS bigint) AS expected_fixed_fee_minor,
+  CAST(r.fx_fee_pct AS decimal(9, 4)) AS fx_fee_pct,
+  CAST(r.chargeback_fee_minor AS bigint) AS chargeback_fee_minor,
   r.currency,
   CAST(r.settlement_delay_days AS integer) AS settlement_delay_days,
+  CAST(r.new_merchant_delay_days AS integer) AS new_merchant_delay_days,
+  r.day_cutoff_tz,
   CAST(r.effective_from AS date) AS effective_from,
   CAST(NULLIF(r.effective_to, '') AS date) AS effective_to,
   r.data_origin,

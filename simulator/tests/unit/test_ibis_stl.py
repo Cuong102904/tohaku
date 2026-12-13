@@ -20,7 +20,7 @@ from tohaku_sim.writers.ibis_stl import (
 def _line(
     transaction_id: str = "ibis_txn_001",
     *,
-    event: str = "payment",
+    event: str = "settled",
     initiated_at: datetime = datetime(2026, 1, 2, 10, 0, tzinfo=VN_TZ),
     completed_at: datetime = datetime(2026, 1, 2, 10, 1, tzinfo=VN_TZ),
     direction: str = "CR",
@@ -73,8 +73,8 @@ def test_record_order() -> None:
 
 def test_footer_totals_match_body() -> None:
     lines = [
-        _line("txn_cr_1", event="payment", direction="CR", gross_minor=100_000, fee_minor=2_100),
-        _line("txn_cr_2", event="payment", direction="CR", gross_minor=250_000, fee_minor=5_250),
+        _line("txn_cr_1", event="settled", direction="CR", gross_minor=100_000, fee_minor=2_100),
+        _line("txn_cr_2", event="settled", direction="CR", gross_minor=250_000, fee_minor=5_250),
         _line("txn_dr_payout", event="payout", direction="DR", gross_minor=342_650, fee_minor=0),
     ]
     rows = _parse_rows(render_stl(date(2026, 1, 5), 1, lines))
@@ -88,7 +88,7 @@ def test_footer_totals_match_body() -> None:
 
 def test_amounts_are_unsigned_minor() -> None:
     lines = [
-        _line("txn_cr", event="payment", direction="CR", gross_minor=125_000, fee_minor=3_000),
+        _line("txn_cr", event="settled", direction="CR", gross_minor=125_000, fee_minor=3_000),
         _line("txn_dr", event="payout", direction="DR", gross_minor=122_000, fee_minor=0),
     ]
     rows = _parse_rows(render_stl(date(2026, 1, 5), 1, lines))
@@ -101,7 +101,7 @@ def test_amounts_are_unsigned_minor() -> None:
     assert sb_rows[0][idx_dir] == "CR"
     assert sb_rows[0][idx_gross] == "125000"
     assert sb_rows[0][idx_fee] == "3000"
-    assert sb_rows[0][idx_code] == EVENT_CODES["payment"]
+    assert sb_rows[0][idx_code] == EVENT_CODES["settled"]
 
     assert sb_rows[1][idx_dir] == "DR"
     assert sb_rows[1][idx_gross] == "122000"

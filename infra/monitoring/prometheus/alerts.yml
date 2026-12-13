@@ -263,7 +263,36 @@ groups:
         labels: {severity: critical}
         annotations:
           summary: 'Chưa nhận thêm file settlement Ibis hợp lệ quá 5 ngày (có thể trễ > 2 ngày làm việc)'
-          runbook: 'Kiểm tra thư mục landing/ibis, sensor landing_sensor và check ibis_file_fresh trong Dagster; ở local alert này luôn đỏ vì dữ liệu giả lập dừng ở quá khứ'
+          runbook: 'Kiểm tra thư mục landing/ibis, sensor landing_sensor và check landing_fresh_ibis trong Dagster; ở local alert này luôn đỏ vì dữ liệu giả lập dừng ở quá khứ'
+
+      # Per-source landing freshness and contract (spec 2026-12-10 Lát B section 8). Thresholds are
+      # the SLA in calendar days with room for a weekend plus a holiday: 5 days for sources on a
+      # 2 business day SLA, 3 days for fraud reports (2 calendar days), 35 days for reference.
+      - alert: TohakuLandingStale
+        expr: |
+          tohaku_landing_last_file_age_seconds{source=~"ibis|kestrel|heron|bank_statement"} > 432000
+          or tohaku_landing_last_file_age_seconds{source="fraud_reports"} > 259200
+          or tohaku_landing_last_file_age_seconds{source="reference"} > 3024000
+        labels: {severity: critical}
+        annotations:
+          summary: 'Nguồn landing {{ $labels.source }} chưa có file hợp lệ mới quá hạn SLA'
+          runbook: 'Kiểm tra thư mục landing của nguồn, sensor landing_sensor và check landing_fresh_<nguồn> trong Dagster; ở local alert này luôn đỏ vì dữ liệu giả lập dừng ở quá khứ'
+
+      - alert: TohakuLandingSchemaMismatch
+        expr: increase(tohaku_landing_rejected_total{reason="schema_mismatch"}[24h]) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: 'Nguồn landing {{ $labels.source }} có file bị từ chối vì header sai (schema_mismatch)'
+          runbook: 'So header file với sổ hợp đồng landing/contracts.py; nguồn đổi định dạng thì sửa sổ hợp đồng, parser, staging và test cùng một PR, không tự thích nghi'
+
+      # tohaku_bank_batch_missing is the count of core.recon_bank_batch rows in missing_in_bank.
+      - alert: TohakuBankBatchMissing
+        expr: tohaku_bank_batch_missing > 0
+        for: 1h
+        labels: {severity: warning}
+        annotations:
+          summary: 'Có {{ $value }} batch quyết toán quá hạn mà sao kê ngân hàng chưa có (missing_in_bank)'
+          runbook: 'Xem core.recon_bank_batch (status missing_in_bank) và file bank_statement mới nhất; nếu sao kê chưa về thì xem alert TohakuLandingStale của nguồn bank_statement'
 
       - alert: LakeReconIncrementalDrift
         expr: tohaku_lake_recon_verify_diff_rows_total > 0

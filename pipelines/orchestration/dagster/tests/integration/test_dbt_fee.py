@@ -234,7 +234,7 @@ def test_fee_variance_ignores_a_one_unit_rounding_gap(recon_env) -> None:  # noq
     assert _rows(lake, "1", "fee_variance") == []
 
 
-def test_ibis_keys_are_a_superset_of_recon_capture_event(recon_env) -> None:  # noqa: F811
+def test_ibis_keys_are_a_superset_of_money_event_settled(recon_env) -> None:  # noqa: F811
     """Consistency with S6: fee_cost drops only is_test merchants; it adds only missing-tariff keys."""
     lake, catalog, root, target = recon_env
     _seed_world(lake, catalog, root)
@@ -242,8 +242,9 @@ def test_ibis_keys_are_a_superset_of_recon_capture_event(recon_env) -> None:  # 
     recon_keys = {
         r[0]
         for r in trino.query(
-            "SELECT connector_transaction_id FROM "
-            f"{qualified('core', 'recon_capture_event', lake.prefix)}",
+            "SELECT external_ref FROM "
+            f"{qualified('core', 'money_event', lake.prefix)} "
+            "WHERE connector = 'ibis' AND event_type = 'settled'",
             SETTINGS.trino_url,
         )
     }
@@ -265,7 +266,7 @@ def test_partial_charged_is_excluded_and_rolled_back_capture_is_kept(recon_env) 
     """Limit (spec 9.9): only status 'charged' counts, so partial_charged is excluded.
 
     stg_payment_attempt keeps every CDC version, so an attempt that was charged and later rolled
-    back to authorized still has a 'charged' row. recon_capture_event behaves the same, which keeps
+    back to authorized still has a 'charged' row. money_event behaves the same, which keeps
     fee_cost and S6 consistent; the case is pinned here so a change is deliberate.
     """
     lake, catalog, root, target = recon_env
@@ -295,8 +296,9 @@ def test_partial_charged_is_excluded_and_rolled_back_capture_is_kept(recon_env) 
     recon_keys = {
         r[0]
         for r in trino.query(
-            "SELECT connector_transaction_id FROM "
-            f"{qualified('core', 'recon_capture_event', lake.prefix)}",
+            "SELECT external_ref FROM "
+            f"{qualified('core', 'money_event', lake.prefix)} "
+            "WHERE connector = 'ibis' AND event_type = 'settled'",
             SETTINGS.trino_url,
         )
     }
@@ -306,7 +308,7 @@ def test_partial_charged_is_excluded_and_rolled_back_capture_is_kept(recon_env) 
 def test_attempt_with_several_charged_versions_gives_one_row_dated_by_the_first(recon_env) -> None:  # noqa: F811
     """stg_payment_attempt keeps every CDC version: a later update of an already charged attempt
     (different modified_at) must not add a row or move the VN date. Same rule as
-    recon_capture_event: the first charged version wins."""
+    money_event: the first charged version wins."""
     lake, catalog, root, target = recon_env
     _seed_world(lake, catalog, root)
     for lsn, hour_utc, day in ((20, 3, 1), (21, 3, 5)):

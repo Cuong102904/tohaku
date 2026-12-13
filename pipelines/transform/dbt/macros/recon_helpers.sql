@@ -22,7 +22,13 @@
         ELSE CAST(CAST(ingested_at_prev AT TIME ZONE 'UTC' AS timestamp(6)) AS varchar) || ' UTC'
       END,
       source_lsn_max,
-      source_lsn_prev
+      source_lsn_prev,
+      captures_lsn_max,
+      captures_lsn_prev,
+      refund_lsn_max,
+      refund_lsn_prev,
+      dispute_lsn_max,
+      dispute_lsn_prev
     FROM {{ ri_rel }}
     LIMIT 1
   {%- endset -%}
@@ -39,6 +45,12 @@
       'ingested_at_prev': r[3],
       'source_lsn_max': r[4],
       'source_lsn_prev': r[5],
+      'captures_lsn_max': r[6],
+      'captures_lsn_prev': r[7],
+      'refund_lsn_max': r[8],
+      'refund_lsn_prev': r[9],
+      'dispute_lsn_max': r[10],
+      'dispute_lsn_prev': r[11],
       'min_changed_cost_date': none,
       'min_changed_cal_date': none,
   } -%}
@@ -205,7 +217,7 @@
 {%- endmacro %}
 
 {#- Remove stale rows from core.recon_file_line whose (file_name, line_no) disappeared from
-    core.settlement_line (e.g. a correction batch replaced an older file or dropped part 02).
+    core.settlement_line (any event type; e.g. a correction batch replaced an older file or dropped part 02).
     Runs only on incremental runs when stale rows actually exist, so no-op runs write zero
     extra Iceberg snapshots. -#}
 {% macro cleanup_stale_recon_file_lines() %}
@@ -216,8 +228,7 @@
       WHERE NOT EXISTS (
         SELECT 1
         FROM {{ ref('settlement_line') }} sl
-        WHERE sl.event_type = 'settled'
-          AND sl.file_name = t.file_name
+        WHERE sl.file_name = t.file_name
           AND sl.line_no = t.line_no
       )
     {%- endset -%}
@@ -227,10 +238,22 @@
       WHERE NOT EXISTS (
         SELECT 1
         FROM {{ ref('settlement_line') }} AS sl
-        WHERE sl.event_type = 'settled'
-          AND sl.file_name = {{ this }}.file_name
+        WHERE sl.file_name = {{ this }}.file_name
           AND sl.line_no = {{ this }}.line_no
       )
     {%- endif -%}
   {%- endif -%}
 {% endmacro %}
+
+{#- Expected fee rounded half-up to minor units of the FILE's fee currency (spec 2026-12-10 Lát A
+    §5.2, the single rounding order): same currency -> half_up(exact); different currency (Kestrel
+    USD, fee in VND) -> half_up(exact x fx_rate / 100) with the line's own fx_rate (rate is per
+    whole USD, amounts in cents). The same rule is applied to each fee component. `exact` is a
+    non-negative decimal(38, 10); a missing rate on a cross-currency line gives NULL (no match). -#}
+{% macro fee_in_file_currency(exact, fx_rate, cross) -%}
+CASE
+  WHEN NOT ({{ cross }}) THEN CAST(floor({{ exact }} + DECIMAL '0.5') AS bigint)
+  WHEN {{ fx_rate }} IS NULL THEN CAST(NULL AS bigint)
+  ELSE CAST(floor({{ exact }} * CAST({{ fx_rate }} AS decimal(18, 8)) / DECIMAL '100' + DECIMAL '0.5') AS bigint)
+END
+{%- endmacro %}

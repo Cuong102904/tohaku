@@ -20,13 +20,13 @@ from dagster import (
 )
 
 from . import kafka_admin, schema_contract, trino
+from .landing.contracts import CONTRACTS, Cadence, SourceContract
 from .landing.store import require_aware_utc
 from .recon_verify import recon_incremental_matches_full_refresh
 from .resources import LakeResource
 from .sources import DEFAULT_DBT_PROJECT_DIR, NULLABLE_KEY_COLUMNS, SOURCE_TABLES, qualified
 
 VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
-IBIS_FILE_MAX_AGE_BUSINESS_DAYS = 2
 
 RAW_TO_EVENTS_MAX_LAG = timedelta(minutes=20)
 SINK_LAG_THRESHOLD = 1000  # messages
@@ -440,12 +440,12 @@ def landing_rejected_24h_sql(prefix: str = "", cutoff: datetime | None = None) -
     return f"SELECT count(*) FROM {table} WHERE status = 'rejected' AND {predicate}"
 
 
-def newest_ibis_file_sql(prefix: str = "") -> str:
-    """``delivered_at`` of the newest loaded Ibis settlement file."""
+def newest_source_file_sql(contract: SourceContract, prefix: str = "") -> str:
+    """``delivered_at`` of the newest loaded file of one landing source."""
     table = qualified("raw", "landing_file", prefix)
     return (
         f"SELECT max(delivered_at) FROM {table} "
-        "WHERE connector = 'ibis' AND kind = 'settlement' AND status = 'loaded'"
+        f"WHERE {contract.landing_predicate()} AND status = 'loaded'"
     )
 
 
@@ -474,14 +474,20 @@ def _parse_calendar(calendar_rows: Iterable[Mapping[str, Any]]) -> dict[date, bo
     return calendar
 
 
-def ibis_file_age_business_days(
-    now: datetime, newest_file: datetime, calendar_rows: Iterable[Mapping[str, Any]]
+def file_age_days(
+    now: datetime,
+    newest_file: datetime,
+    cadence: Cadence,
+    calendar_rows: Iterable[Mapping[str, Any]] = (),
 ) -> int:
-    """Business days in VN timezone (UTC+7) strictly after ``newest_file`` up to ``now``."""
+    """Days in VN timezone (UTC+7) strictly after ``newest_file`` up to ``now``: calendar days, or
+    business days (missing calendar dates fall back to Monday to Friday)."""
     now_vn = require_aware_utc(now, "now").astimezone(VN_TZ).date()
     newest_vn = require_aware_utc(newest_file, "newest_file").astimezone(VN_TZ).date()
     if now_vn <= newest_vn:
         return 0
+    if cadence == "calendar_day":
+        return (now_vn - newest_vn).days
     calendar = _parse_calendar(calendar_rows)
     business_days = 0
     cursor = newest_vn + timedelta(days=1)
@@ -491,6 +497,31 @@ def ibis_file_age_business_days(
             business_days += 1
         cursor += timedelta(days=1)
     return business_days
+
+
+def freshness_result(
+    contract: SourceContract,
+    newest: datetime | None,
+    now: datetime,
+    calendar_rows: Iterable[Mapping[str, Any]] = (),
+) -> AssetCheckResult:
+    """ERROR when the newest loaded file is older than the contract's SLA; ``now`` is a parameter
+    so tests can fix the clock. A source that never delivered passes with a note (local stacks)."""
+    if newest is None:
+        return AssetCheckResult(
+            passed=True, metadata={"note": f"no loaded {contract.source} file yet"}
+        )
+    age = file_age_days(now, newest, contract.cadence, calendar_rows)
+    return AssetCheckResult(
+        passed=age <= contract.sla_days,
+        severity=AssetCheckSeverity.ERROR,
+        metadata={
+            "age_days": age,
+            "sla_days": contract.sla_days,
+            "cadence": contract.cadence,
+            "newest_delivered_at": str(newest),
+        },
+    )
 
 
 @asset_check(
@@ -517,38 +548,61 @@ def landing_no_rejected_24h(
     )
 
 
-@asset_check(
-    asset=AssetKey(["raw", "ibis_stl_line"]),
-    description="newest loaded Ibis settlement file is at most 2 business days old",
-)
-def ibis_file_fresh(context: AssetCheckExecutionContext, lake: LakeResource) -> AssetCheckResult:
-    raw_tables = _existing(lake, "raw")
-    if not {"landing_file", "ibis_stl_line", "ref_business_calendar"} <= raw_tables:
-        return AssetCheckResult(
-            passed=True,
-            metadata={"note": "landing raw tables do not exist yet"},
-        )
-    newest_rows = trino.query(newest_ibis_file_sql(lake.schema_prefix), lake.trino_url)
-    newest = newest_rows[0][0] if newest_rows else None
-    if newest is None:
-        return AssetCheckResult(
-            passed=True,
-            metadata={"note": "no loaded ibis settlement file yet"},
-        )
-    cal_rows = [
-        {"date": d, "is_business_day": b}
-        for d, b in trino.query(latest_calendar_snapshot_sql(lake.schema_prefix), lake.trino_url)
-    ]
-    age = ibis_file_age_business_days(datetime.now(UTC), newest, cal_rows)
-    return AssetCheckResult(
-        passed=age <= IBIS_FILE_MAX_AGE_BUSINESS_DAYS,
-        severity=AssetCheckSeverity.ERROR,
-        metadata={
-            "age_business_days": age,
-            "max_age_business_days": IBIS_FILE_MAX_AGE_BUSINESS_DAYS,
-            "newest_delivered_at": str(newest),
-        },
+def _landing_fresh_check(contract: SourceContract):
+    @asset_check(
+        name=f"landing_fresh_{contract.source}",
+        asset=AssetKey(["raw", "landing_file"]),
+        description=(
+            f"newest loaded {contract.source} file is at most {contract.sla_days} "
+            f"{contract.cadence} days old"
+        ),
     )
+    def landing_fresh(context: AssetCheckExecutionContext, lake: LakeResource) -> AssetCheckResult:
+        if "landing_file" not in _existing(lake, "raw"):
+            return AssetCheckResult(
+                passed=True, metadata={"note": "raw.landing_file does not exist yet"}
+            )
+        rows = trino.query(newest_source_file_sql(contract, lake.schema_prefix), lake.trino_url)
+        newest = rows[0][0] if rows else None
+        calendar: list[dict[str, Any]] = []
+        if newest is not None and contract.cadence == "business_day":
+            if "ref_business_calendar" in _existing(lake, "raw"):
+                calendar = [
+                    {"date": d, "is_business_day": b}
+                    for d, b in trino.query(
+                        latest_calendar_snapshot_sql(lake.schema_prefix), lake.trino_url
+                    )
+                ]
+        return freshness_result(contract, newest, datetime.now(UTC), calendar)
+
+    return landing_fresh
+
+
+def bank_batch_missing_sql(prefix: str = "") -> str:
+    """Batches past their due date with no statement line (core.recon_bank_batch)."""
+    table = qualified("core", "recon_bank_batch", prefix)
+    return f"SELECT count(*) FROM {table} WHERE status = 'missing_in_bank'"
+
+
+@asset_check(
+    asset=AssetKey(["core", "recon_bank_batch"]),
+    name="bank_batch_missing",
+    description="no payout batch is missing_in_bank (feeds tohaku_bank_batch_missing)",
+)
+def bank_batch_missing(context: AssetCheckExecutionContext, lake: LakeResource) -> AssetCheckResult:
+    if "recon_bank_batch" not in _existing(lake, "core"):
+        return AssetCheckResult(
+            passed=True, metadata={"note": "core.recon_bank_batch does not exist yet"}
+        )
+    missing = int(trino.query(bank_batch_missing_sql(lake.schema_prefix), lake.trino_url)[0][0])
+    return AssetCheckResult(
+        passed=missing == 0,
+        severity=AssetCheckSeverity.WARN,
+        metadata={"missing_in_bank": missing},
+    )
+
+
+LANDING_FRESH_CHECKS = [_landing_fresh_check(c) for c in CONTRACTS]
 
 
 ALL_CHECKS = [
@@ -560,6 +614,7 @@ ALL_CHECKS = [
     sink_lag,
     raw_schema_matches_type_map,
     landing_no_rejected_24h,
-    ibis_file_fresh,
+    *LANDING_FRESH_CHECKS,
+    bank_batch_missing,
     recon_incremental_matches_full_refresh,
 ]

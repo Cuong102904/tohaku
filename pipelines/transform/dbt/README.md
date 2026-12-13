@@ -80,3 +80,42 @@ Gỡ:
 4. Mở PR và deploy.
 
 Không có cờ bỏ qua check: cách gỡ duy nhất là sửa type map qua PR.
+
+## Đổi khoá đối soát
+
+Lát A (spec `docs/superpowers/specs/2026-12-10-money-event-recon-ibis-fraud-design.md` §6, quyết định `docs/decisions/011`) đổi khoá đối soát từ `(connector, connector_transaction_id)` sang `(connector, event_type, external_ref)`, thay `core.recon_capture_event` bằng `core.money_event` và thêm watermark CDC theo bảng vào `core.recon_run`. Trước go-live không ánh xạ `subject_key` cũ sang mới: bảng cũ được giữ chỉ để đọc rồi dựng lại.
+
+Các bước trên một môi trường đã có dữ liệu (thay `<p>` bằng `schema_prefix`, rỗng ở production):
+
+1. Dừng `recon_automation_sensor` và `recon_dbt_daily` (Dagster UI), chờ run `recon_dbt` đang chạy kết thúc.
+2. Đổi tên bảng cũ sang `_v1` (Trino):
+
+   ```sql
+   ALTER TABLE iceberg.<p>core.recon_capture_event RENAME TO iceberg.<p>core.recon_capture_event_v1;
+   ALTER TABLE iceberg.<p>core.recon_internal RENAME TO iceberg.<p>core.recon_internal_v1;
+   ALTER TABLE iceberg.<p>core.recon_file_line RENAME TO iceberg.<p>core.recon_file_line_v1;
+   ALTER TABLE iceberg.<p>core.recon_status_history RENAME TO iceberg.<p>core.recon_status_history_v1;
+   ALTER TABLE iceberg.<p>core.recon_run RENAME TO iceberg.<p>core.recon_run_v1;
+   ```
+
+   `recon_run` cũng đổi tên: watermark cũ thuộc khoá cũ, run đầu tiên của bảng mới phải là run đầy đủ (không có `as_of_prev`). Lakekeeper không chuyển thư mục khi đổi tên, nên dữ liệu `_v1` vẫn nằm ở đường dẫn cũ; xoá các bảng `_v1` sau khi bằng chứng Lát A đã ghi vào `docs/STATUS.md`.
+3. Dựng lại bằng chuỗi `as_of` tăng theo tháng từ đầu cửa sổ dữ liệu (mỗi run nhỏ, tránh `Exit 137` của Trino 2–3 GB ghi ở S6):
+
+   ```bash
+   for as_of in 2026-01-31 2026-02-28 2026-03-31 ...; do
+     dbt build --select tag:recon --vars "{\"as_of\": \"$as_of\"}" || break
+   done
+   ```
+
+   Run đầu tạo `core.recon_run` mới với đủ cột watermark (`captures_lsn_max`, `refund_lsn_max`, `dispute_lsn_max` và `_prev`). Trên một `recon_run` đã có từ trước mà không đổi tên, `on_schema_change='append_new_columns'` thêm các cột này ở run kế tiếp; dòng cũ có NULL, nghĩa là run sau đó tính lại toàn bộ sự kiện của ba bảng này một lần (an toàn, chỉ tốn thời gian).
+4. So với một lần dựng đầy đủ vào schema riêng (job `recon_verify_job` làm đúng việc này, hoặc tay):
+
+   ```bash
+   dbt build --select tag:recon --full-refresh \
+     --vars '{"as_of": "<as_of cuối>", "recon_schema": "<p>core_verify"}'
+   ```
+
+   So `money_event`, `recon_internal`, `recon_file_line` theo cột của `COMPARE_COLUMNS` (`pipelines/orchestration/dagster/src/tohaku_lake/recon_verify.py`): kỳ vọng 0 dòng khác. Xoá `core_verify` sau khi so.
+5. Bật lại sensor và lịch. `docs/STATUS.md`: S6 về `UNVERIFIED` tới khi Lát A có bằng chứng mới.
+
+Sau go-live, đổi khoá không được bỏ lịch sử: phải ánh xạ `subject_key` cũ sang mới trong `recon_status_history` (luật ghi ở `docs/decisions/011`).

@@ -74,10 +74,16 @@ def test_all_checks_registered():
         "sink_lag",
         "raw_schema_matches_type_map",
         "landing_no_rejected_24h",
-        "ibis_file_fresh",
+        "landing_fresh_ibis",
+        "landing_fresh_kestrel",
+        "landing_fresh_heron",
+        "landing_fresh_bank_statement",
+        "landing_fresh_fraud_reports",
+        "landing_fresh_reference",
+        "bank_batch_missing",
         "recon_incremental_matches_full_refresh",
     }
-    assert len(ALL_CHECKS) == 10
+    assert len(ALL_CHECKS) == 16
 
 
 def test_unknown_table_is_rejected():
@@ -163,3 +169,13 @@ def test_schema_check_severity_follows_findings():
     assert schema_check_severity([Finding("WARN", "c", "m")]).name == "WARN"
     both = [Finding("WARN", "c", "m"), Finding("ERROR", "d", "m")]
     assert schema_check_severity(both).name == "ERROR"
+
+
+def test_newest_source_file_sql_filters_the_source():
+    from tohaku_lake.checks import newest_source_file_sql
+    from tohaku_lake.landing.contracts import CONTRACT_BY_SOURCE
+
+    sql = newest_source_file_sql(CONTRACT_BY_SOURCE["kestrel"], "test_x_")
+    assert "connector = 'kestrel'" in sql and "status = 'loaded'" in sql
+    assert 'iceberg.test_x_raw."landing_file"' in sql
+    assert "kind = 'bank_statement'" in newest_source_file_sql(CONTRACT_BY_SOURCE["bank_statement"])

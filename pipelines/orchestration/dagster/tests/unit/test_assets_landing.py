@@ -543,7 +543,7 @@ def test_checks_registered() -> None:
 
     names = {spec.name for check in ALL_CHECKS for spec in check.check_specs}
     assert "landing_no_rejected_24h" in names
-    assert "ibis_file_fresh" in names
+    assert "landing_fresh_ibis" in names
 
     lake_checks_job = defs.resolve_job_def("lake_checks_job")
     recon_verify_job = defs.resolve_job_def("recon_verify_job")
@@ -556,7 +556,10 @@ def test_checks_registered() -> None:
 
 
 def test_ibis_file_age_uses_given_now_and_latest_calendar() -> None:
-    from tohaku_lake.checks import ibis_file_age_business_days
+    from tohaku_lake.checks import file_age_days as _age
+
+    def ibis_file_age_business_days(now, newest, rows):
+        return _age(now, newest, "business_day", rows)
 
     calendar_rows = [
         {"date": "2026-04-29", "is_business_day": "true"},
@@ -595,3 +598,27 @@ def test_ibis_file_age_uses_given_now_and_latest_calendar() -> None:
 
     with pytest.raises(ValueError, match="timezone-aware"):
         ibis_file_age_business_days(datetime(2026, 5, 4, 3, 0), newest_file, calendar_rows)
+
+
+def test_freshness_per_source_with_fake_now() -> None:
+    """Every contract source: past SLA is ERROR, within SLA passes (Monday 2026-05-04 10:00 VN)."""
+    from dagster import AssetCheckSeverity
+
+    from tohaku_lake.checks import freshness_result
+    from tohaku_lake.landing.contracts import CONTRACTS
+
+    now = datetime(2026, 5, 4, 3, 0, tzinfo=UTC)
+    assert {c.source for c in CONTRACTS} == {
+        "ibis",
+        "kestrel",
+        "heron",
+        "bank_statement",
+        "fraud_reports",
+        "reference",
+    }
+    for c in CONTRACTS:
+        fresh = freshness_result(c, now - timedelta(days=c.sla_days - 1), now)
+        stale = freshness_result(c, now - timedelta(days=c.sla_days + 5), now)
+        assert fresh.passed and not stale.passed, c.source
+        assert stale.severity == AssetCheckSeverity.ERROR
+    assert freshness_result(CONTRACTS[0], None, now).passed

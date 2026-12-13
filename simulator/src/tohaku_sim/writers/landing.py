@@ -10,7 +10,7 @@ from pathlib import Path
 from tohaku_sim.clock import days, vn_datetime
 from tohaku_sim.config import SimConfig
 from tohaku_sim.world.calendar import HOLIDAYS, is_business_day
-from tohaku_sim.world.connector_cost import IBIS_COST
+from tohaku_sim.world.connector_cost import CONNECTOR_COST
 from tohaku_sim.world.fx_rate import FxRateRow
 from tohaku_sim.world.mcc import MccRow
 from tohaku_sim.world.merchant_ref import build_merchant_pricing, build_merchant_profiles
@@ -27,15 +27,24 @@ _CONNECTOR_COST_ORIGIN: dict[str, str] = {
     "JCB": "simulated",
 }
 
-_CONNECTOR_COST_COLUMNS = (
+# v2 contract (spec 2026-12-10 Lát A §3.3), one header for all three connectors.
+CONNECTOR_COST_COLUMNS = (
     "connector",
     "card_scheme",
     "region_type",
     "card_funding",
+    "pricing_model",
     "expected_fee_pct",
+    "interchange_pct",
+    "scheme_fee_pct",
+    "markup_pct",
     "expected_fixed_fee_minor",
+    "fx_fee_pct",
+    "chargeback_fee_minor",
     "currency",
     "settlement_delay_days",
+    "new_merchant_delay_days",
+    "day_cutoff_tz",
     "effective_from",
     "effective_to",
     "data_origin",
@@ -73,20 +82,32 @@ def write_atomic(path: Path, data: bytes, delivered_at: datetime) -> None:
 def _render_connector_cost_csv() -> bytes:
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\n")
-    writer.writerow(_CONNECTOR_COST_COLUMNS)
-    for row in IBIS_COST:
+    writer.writerow(CONNECTOR_COST_COLUMNS)
+
+    def opt(value: object) -> str:
+        return "" if value is None else str(value)
+
+    for row in CONNECTOR_COST:
         writer.writerow(
             [
                 row.connector,
                 row.card_scheme,
-                "",
-                "",
+                opt(row.region_type),
+                opt(row.card_funding),
+                row.pricing_model,
                 str(row.expected_fee_pct),
+                opt(row.interchange_pct),
+                opt(row.scheme_fee_pct),
+                opt(row.markup_pct),
                 str(row.expected_fixed_fee_minor),
+                str(row.fx_fee_pct),
+                str(row.chargeback_fee_minor),
                 row.currency,
                 str(row.settlement_delay_days),
+                str(row.new_merchant_delay_days),
+                row.day_cutoff_tz,
                 row.effective_from.isoformat(),
-                row.effective_to.isoformat() if row.effective_to is not None else "",
+                opt(row.effective_to),
                 _CONNECTOR_COST_ORIGIN[row.card_scheme],
             ]
         )
