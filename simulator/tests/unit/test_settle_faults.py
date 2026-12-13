@@ -413,6 +413,8 @@ def test_answers_roundtrip_csv(tmp_path) -> None:
             "file_gross_minor",
             "expected_fee_minor",
             "file_fee_minor",
+            "currency",
+            "delivered_at_utc",
         ]
         break_rows = list(break_reader)
     assert len(break_rows) == len(breaks)
@@ -445,6 +447,9 @@ def test_answers_roundtrip_csv(tmp_path) -> None:
             "currency",
             "file_name",
             "delivered_at_utc",
+            "card_network",
+            "settlement_date",
+            "contract_due_date",
         ]
         exp_rows = list(exp_reader)
     assert len(exp_rows) == len(planned)

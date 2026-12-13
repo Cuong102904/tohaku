@@ -60,6 +60,7 @@ class Planned:
     due_date: date
     gross_minor: int  # unsigned, as written in the file
     fee_minor: int  # unsigned
+    contract_due_date: date | None = None  # set when D3 moves due_date to a late delivery
 
     @property
     def event_type(self) -> str:

@@ -290,6 +290,18 @@ def write_settle_answers(
     def opt(value: object) -> str:
         return "" if value is None else str(value)
 
+    # Delivery time and line currency of every delivered file, for the break columns.
+    file_delivered: dict[str, str] = {}
+    line_currency: dict[tuple[str, str, str], str] = {}
+    for spec in specs:
+        fname = file_name_fn(spec.settlement_date, spec.part)
+        file_delivered.setdefault(fname, _format_utc_iso(spec.delivered_at))
+        for line in spec.lines:
+            key = line_key_fn(line)
+            if key is not None:
+                line_currency.setdefault((fname, *key), line.currency)
+    planned_currency = {(p.event_type, p.external_ref): p.currency for p in planned}
+
     with open(tmp / "recon_breaks.csv", "w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
         writer.writerow(
@@ -307,9 +319,14 @@ def write_settle_answers(
                 "file_gross_minor",
                 "expected_fee_minor",
                 "file_fee_minor",
+                "currency",
+                "delivered_at_utc",
             ]
         )
         for b in breaks:
+            ref = b.external_ref or b.connector_transaction_id
+            fname = b.file_name or ""
+            currency = line_currency.get((fname, b.event_type, ref)) or planned_currency.get((b.event_type, ref), "")
             writer.writerow(
                 [
                     v,
@@ -325,6 +342,8 @@ def write_settle_answers(
                     opt(b.file_gross_minor),
                     opt(b.expected_fee_minor),
                     opt(b.file_fee_minor),
+                    currency if fname else "",
+                    file_delivered.get(fname, ""),
                 ]
             )
 
@@ -345,7 +364,7 @@ def write_settle_answers(
         for line in spec.lines:
             key = line_key_fn(line)
             if key is not None:
-                settled_location.setdefault(key, (fname, delivered_str))
+                settled_location.setdefault(key, (fname, delivered_str, spec.settlement_date.isoformat()))
 
     with (
         gzip.GzipFile(tmp / "settlement_expected.csv.gz", "wb", mtime=0) as gz,
@@ -366,10 +385,13 @@ def write_settle_answers(
                 "currency",
                 "file_name",
                 "delivered_at_utc",
+                "card_network",
+                "settlement_date",
+                "contract_due_date",
             ]
         )
         for p in planned:
-            fname, delivered_str = settled_location.get((p.event_type, p.external_ref), ("", ""))
+            fname, delivered_str, settled_on = settled_location.get((p.event_type, p.external_ref), ("", "", ""))
             writer.writerow(
                 [
                     v,
@@ -384,6 +406,9 @@ def write_settle_answers(
                     p.currency,
                     fname,
                     delivered_str,
+                    p.event.card_network or "",
+                    settled_on,
+                    (p.contract_due_date or p.due_date).isoformat(),
                 ]
             )
 
@@ -435,3 +460,20 @@ def write_fraud_answers(answers_dir: Path, labels: Sequence[FraudLabel], files: 
     shutil.rmtree(final, ignore_errors=True)
     os.replace(tmp, final)
     return final
+
+
+RECON_META_FILE = "recon_meta.json"
+
+
+def write_recon_meta(answers_dir: Path, deliveries: Sequence[datetime]) -> Path:
+    """``answers/settle/recon_meta.json``: the VN date of the last file delivery of any connector,
+    the one ``as_of`` at which the settle answers describe what recon sees (spec 2026-12-13 §6)."""
+    if not deliveries:
+        raise ValueError("no deliveries")
+    last = max(deliveries).astimezone(VN_TZ).date()
+    out = answers_dir / "settle" / RECON_META_FILE
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(out.name + ".tmp")
+    tmp.write_text(json.dumps({"schema_version": 1, "last_delivery_vn": last.isoformat()}) + "\n", encoding="utf-8")
+    os.replace(tmp, out)
+    return out

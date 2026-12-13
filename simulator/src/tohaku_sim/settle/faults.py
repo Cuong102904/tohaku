@@ -163,7 +163,7 @@ def apply_d3(planned: Sequence[Planned], rng: np.random.Generator) -> tuple[list
         share = d3_share(p.event.event_date_vn) if p.event_type in _D3_EVENTS else 0.0
         if share > 0 and float(rng.random()) < share:
             days = int(rng.integers(D3_LATE_BUSINESS_DAYS[0], D3_LATE_BUSINESS_DAYS[1] + 1))
-            out.append(replace(p, due_date=add_business_days(p.event.event_date_vn, days)))
+            out.append(replace(p, due_date=add_business_days(p.event.event_date_vn, days), contract_due_date=p.due_date))
             late.add(idx)
         else:
             out.append(p)
