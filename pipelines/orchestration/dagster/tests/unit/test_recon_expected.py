@@ -16,6 +16,7 @@ from support.recon_expected import (
     expected_kpis,
     last_delivery_vn,
     load_rates,
+    rollback_settled_refs,
     to_vnd,
 )
 
@@ -288,3 +289,16 @@ def test_last_delivery_vn(tmp_path):
         json.dumps({"schema_version": 1, "last_delivery_vn": "2026-04-10"})
     )
     assert last_delivery_vn(tmp_path) == AS_OF
+
+
+def test_rollback_settled_refs_keeps_only_rollback_payments(tmp_path):
+    with gzip.open(tmp_path / "orders_index.csv.gz", "wt", newline="") as fh:
+        fh.write(
+            "payment_id,hour_index,k,path\npay_rb,1,0,status_rollback\npay_ok,1,1,auto_success\n"
+        )
+    (tmp_path / "money_events").mkdir()
+    head = "event_type,connector,external_ref,payment_id\n"
+    rows = "settled,heron,ch_rb,pay_rb\nrefund,heron,re_rb,pay_rb\nsettled,heron,ch_ok,pay_ok\n"
+    with gzip.open(tmp_path / "money_events" / "2026-04-06.csv.gz", "wt", newline="") as fh:
+        fh.write(head + rows)
+    assert rollback_settled_refs(tmp_path) == {("heron", "settled", "ch_rb")}

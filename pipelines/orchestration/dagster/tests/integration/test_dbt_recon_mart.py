@@ -31,6 +31,7 @@ from support.recon_expected import (
     expected_kpis,
     last_delivery_vn,
     load_rates,
+    rollback_settled_refs,
 )
 from test_dbt_fee_answers import _load_world
 from test_dbt_recon import _dbt
@@ -122,14 +123,15 @@ def _diff(name: str, expected: dict, actual: dict) -> list[str]:
 #  * kestrel_fee: core's expected Kestrel fee is below the simulator's tariff on about a fifth of the
 #    rows (false `fee` breaks), and core never labels the planted downgrades `fee_downgrade`, nor the
 #    planted fx breaks `fx` (fee wins the precedence). The mart reports core's status as it must.
-#  * sim_ledger_oltp: an event the simulator ledger settles while its OLTP attempt stays `authorized`;
-#    core then (rightly) sees the file line as `missing_internal`.
+#  * snapshot_rollback: a planted Heron status rollback (docs/05 §4.7: charged, then authorized). The
+#    harness streams the final OLTP row only, so core never sees `charged` and reports the file line
+#    `missing_internal`; real CDC carries both versions. Allowed only for keys the answers mark so.
 _KESTREL_FEE_KINDS = {"fee", "both"}
 
 
-def _known_gap(key, exp, got, file_only: set) -> str | None:
+def _known_gap(key, exp, got, file_only: set, rollbacks: set) -> str | None:
     if got is None:
-        return "sim_ledger_oltp" if key in file_only else None
+        return "snapshot_rollback" if key in file_only and key in rollbacks else None
     if key[0] != "kestrel":
         return None
     e_status, e_diff, e_gross, e_break, *e_rest = exp
@@ -230,6 +232,7 @@ def _check_against_answers(
             f"FROM {_t(lake, 'fct_recon_file_line')} WHERE status = 'missing_internal'"
         )
     }
+    rollbacks = rollback_settled_refs(answers_dir)
     clean_events, gap_keys = [], set()
     for e in events:
         key = (e.connector, e.event_type, e.external_ref)
@@ -246,7 +249,7 @@ def _check_against_answers(
         if got is not None and tuple(got) == exp:
             clean_events.append(e)
             continue
-        gap = _known_gap(key, exp, None if got is None else tuple(got), file_only)
+        gap = _known_gap(key, exp, None if got is None else tuple(got), file_only, rollbacks)
         if gap is None:
             errors.append(f"fct_recon_event {key}: expected {exp}, got {got}")
         else:
@@ -257,7 +260,7 @@ def _check_against_answers(
         f"fct_recon_event extra {k}: {v}" for k, v in actual.items() if k not in expected_keys
     ]
 
-    # A sim_ledger_oltp event is a missing_internal line on the file side, as core reports it.
+    # A snapshot_rollback event is a missing_internal line on the file side, as core reports it.
     by_key = {(e.connector, e.event_type, e.external_ref): e for e in events}
     for key in gap_keys:
         if key in file_only:
@@ -414,4 +417,4 @@ def test_recon_marts_end_to_end(e2e_world, tmp_path: Path, monkeypatch) -> None:
     assert row in ([("matched",)], [("matched_with_diff",)]), row
     gaps = _check_against_answers(lake, answers_dir, landing_dir, as_of_3)
     # The known gaps must stay what they are: a new kind of gap fails above, and Ibis has none.
-    assert set(gaps) <= {"kestrel_fee", "kestrel_fee_rounding", "sim_ledger_oltp"}, gaps
+    assert set(gaps) <= {"kestrel_fee", "kestrel_fee_rounding", "snapshot_rollback"}, gaps

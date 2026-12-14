@@ -272,3 +272,24 @@ def expected_kpis(
         "recon_04": {k: tuple(v) for k, v in k04.items()},
         "recon_05": recon_05,
     }
+
+
+def rollback_settled_refs(answers_dir: Path) -> set[tuple[str, str, str]]:
+    """``(connector, 'settled', external_ref)`` of the planted status rollbacks (docs/05 §4.7).
+
+    The attempt reaches ``charged`` and then goes back to ``authorized``: the ledger settles it (first
+    state reached), and CDC history carries both versions. A lake fed with the final OLTP row only
+    (the test harness, not real CDC) never sees ``charged``. Read from ``orders_index.csv.gz`` (path per
+    payment) and the money event ledger (``money_events/<day>.csv.gz``).
+    """
+    with gzip.open(answers_dir / "orders_index.csv.gz", "rt", encoding="utf-8", newline="") as fh:
+        payments = {r["payment_id"] for r in csv.DictReader(fh) if r["path"] == "status_rollback"}
+    refs: set[tuple[str, str, str]] = set()
+    for path in sorted((answers_dir / "money_events").glob("*.csv.gz")):
+        with gzip.open(path, "rt", encoding="utf-8", newline="") as fh:
+            refs |= {
+                (r["connector"], r["event_type"], r["external_ref"])
+                for r in csv.DictReader(fh)
+                if r["event_type"] == "settled" and r["payment_id"] in payments
+            }
+    return refs
