@@ -278,12 +278,43 @@ def fee_dbt(context: AssetExecutionContext, dbt: DbtCliResource, lake: LakeResou
     yield from dbt.cli(["build", "--vars", json.dumps(variables)], context=context).stream()
 
 
+class ReconMartTranslator(FeeTranslator):
+    """Keys ``marts/<model>``, group ``recon_mart``. No automation condition: the recon marts run after
+    recon in ``recon_fee_dbt_job`` (spec 2026-12-13-recon-analytics §5.5), never on their own."""
+
+    def get_group_name(self, dbt_resource_props: dict[str, Any]) -> str:
+        return "recon_mart"
+
+
+RECON_MART_TRANSLATOR = ReconMartTranslator(
+    settings=DagsterDbtTranslatorSettings(enable_asset_checks=False)
+)
+
+
+@dbt_assets(
+    manifest=_ensure_manifest(dbt_project),
+    project=dbt_project,
+    select="tag:recon_mart",
+    name="recon_mart_dbt",
+    dagster_dbt_translator=RECON_MART_TRANSLATOR,
+    pool=RECON_DBT_POOL,
+)
+def recon_mart_dbt(
+    context: AssetExecutionContext, dbt: DbtCliResource, lake: LakeResource
+) -> Iterator:
+    # The as_of of the last committed recon run: every age and due flag of the marts is measured
+    # against it, never against the clock or core's per-row as_of.
+    variables = recon_dbt_vars(lake.schema_prefix, as_of=recon_as_of(lake))
+    context.log.info(f"recon mart dbt vars: {variables}")
+    yield from dbt.cli(["build", "--vars", json.dumps(variables)], context=context).stream()
+
+
 # One run: recon first, then the fee marts. Dagster starts the fee step only when the recon step
 # succeeded, and the marts have their own tag (not ``recon``), so a mart failure never stops
 # ``record_recon_run`` (the S6 watermark).
 recon_fee_dbt_job = define_asset_job(
     "recon_fee_dbt_job",
-    selection=AssetSelection.assets(recon_dbt, fee_dbt).without_checks(),
+    selection=AssetSelection.assets(recon_dbt, fee_dbt, recon_mart_dbt).without_checks(),
     tags=RECON_DBT_RUN_TAGS,
 )
 

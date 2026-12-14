@@ -72,8 +72,6 @@ def _load_world(dsn, producer, sink, lake, tmp_path: Path, *, source3: bool = Fa
         [
             *sim,
             "settle",
-            "--dsn",
-            dsn,
             "--truncate",
             "--all-deliveries",
             "--landing-dir",

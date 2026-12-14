@@ -135,6 +135,7 @@ jobs:
           tests/integration/test_dbt_perf_current.py
           tests/integration/test_dbt_perf.py
           tests/integration/test_dbt_perf_answers.py
+          tests/integration/test_dbt_recon_mart.py
 
       - name: Container logs
         if: failure()

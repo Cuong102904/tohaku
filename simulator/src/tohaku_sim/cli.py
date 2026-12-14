@@ -50,6 +50,7 @@ from tohaku_sim.writers.answers import (
     settle_answers_dir,
     write_answers,
     write_fraud_answers,
+    write_recon_meta,
     write_run_identity,
     write_settle_answers,
 )
@@ -418,6 +419,8 @@ def _settle(args: argparse.Namespace) -> int:
                      args.all_deliveries)
             write_heron_answers(args.answers_dir, planned, specs, breaks, file_events)
         summary.append(f"{c}: {len(planned)} money events, {len(specs)} deliveries, {len(breaks)} breaks")
+
+    write_recon_meta(args.answers_dir, [s.delivered_at for c in connectors for s in results[c][1]])
 
     batches = [b for c in CONNECTORS for b in batches_from_specs(c, results[c][1])]
     bank = plan_bank_statement(batches, rng_for(args.seed, Domain.SETTLE, 4))

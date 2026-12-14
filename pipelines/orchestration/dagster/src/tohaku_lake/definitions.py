@@ -30,6 +30,7 @@ from .assets_dbt import (
     recon_dbt,
     recon_dbt_job,
     recon_fee_dbt_job,
+    recon_mart_dbt,
 )
 from .assets_landing import (
     fx_rate_daily_job,
@@ -130,7 +131,16 @@ recon_automation_sensor = AutomationConditionSensorDefinition(
 )
 
 defs = Definitions(
-    assets=[lake_dbt, recon_dbt, fraud_dbt, fee_dbt, perf_dbt, landing_ingest, *raw_sources],
+    assets=[
+        lake_dbt,
+        recon_dbt,
+        fraud_dbt,
+        fee_dbt,
+        recon_mart_dbt,
+        perf_dbt,
+        landing_ingest,
+        *raw_sources,
+    ],
     asset_checks=ALL_CHECKS,
     jobs=[
         lake_dbt_job,
