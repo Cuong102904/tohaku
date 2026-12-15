@@ -845,3 +845,32 @@ tests:
       - eval_time: 20m
         alertname: ReconFeeNeverSucceeded
         exp_alerts: []
+
+  # The delivery path itself: Alertmanager down for 5 minutes, or an email that failed to send.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="alertmanager", instance="alertmanager:9093"}'
+        values: '0x10'
+      - series: 'alertmanager_notifications_failed_total{integration="email", instance="alertmanager:9093", job="alertmanager"}'
+        values: '0 0 0 1 1 1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: AlertmanagerDown
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: AlertmanagerDown
+        exp_alerts:
+          - exp_labels: {job: alertmanager, instance: 'alertmanager:9093', severity: critical}
+            exp_annotations:
+              summary: 'Alertmanager không scrape được trong 5 phút: không có email cảnh báo nào được gửi'
+              runbook: 'docker compose --profile monitoring ps alertmanager; xem log alertmanager. Trong lúc này chỉ xem alert trên Prometheus/Grafana'
+      - eval_time: 2m
+        alertname: AlertEmailFailing
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: AlertEmailFailing
+        exp_alerts:
+          - exp_labels: {job: alertmanager, instance: 'alertmanager:9093', integration: email, severity: critical}
+            exp_annotations:
+              summary: 'Alertmanager gửi email thất bại trong 15 phút qua'
+              runbook: 'Xem log alertmanager (lỗi SMTP: smarthost, TLS, mật khẩu trong /run/secrets/alertmanager-smtp-password). Email về lỗi này có thể không tới: xem trên Prometheus/Grafana'

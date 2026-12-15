@@ -90,3 +90,13 @@ jobs:
           docker run --rm --entrypoint promtool
           -v "$PWD/infra/monitoring/prometheus:/rules:ro"
           prom/prometheus:v3.5.0 test rules /rules/alerts.test.yml
+      - name: promtool check config
+        run: >
+          docker run --rm --entrypoint promtool
+          -v "$PWD/infra/monitoring/prometheus:/etc/prometheus:ro"
+          prom/prometheus:v3.5.0 check config /etc/prometheus/prometheus.yml
+      - name: amtool check-config
+        run: >
+          docker run --rm --entrypoint amtool
+          -v "$PWD/infra/monitoring/alertmanager:/etc/alertmanager:ro"
+          prom/alertmanager:v0.35.1 check-config /etc/alertmanager/alertmanager.yml

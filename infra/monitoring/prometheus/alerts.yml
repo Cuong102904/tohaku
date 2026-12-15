@@ -353,3 +353,22 @@ groups:
         annotations:
           summary: 'recon_fee_dbt_job chưa từng thành công (exporter Dagster vẫn chạy)'
           runbook: 'Kiểm lịch recon_dbt_daily đã bật chưa (TOHAKU_DAGSTER_SCHEDULES) và run recon_fee_dbt_job gần nhất'
+
+  # The delivery path itself (spec §5.6). A failing email channel cannot report itself: production
+  # needs a second channel or a dead-man's switch (infra/README.md, "Yêu cầu môi trường thật").
+  - name: tohaku-alerting
+    rules:
+      - alert: AlertmanagerDown
+        expr: up{job="alertmanager"} == 0
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: 'Alertmanager không scrape được trong 5 phút: không có email cảnh báo nào được gửi'
+          runbook: 'docker compose --profile monitoring ps alertmanager; xem log alertmanager. Trong lúc này chỉ xem alert trên Prometheus/Grafana'
+
+      - alert: AlertEmailFailing
+        expr: increase(alertmanager_notifications_failed_total{integration="email"}[15m]) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: 'Alertmanager gửi email thất bại trong 15 phút qua'
+          runbook: 'Xem log alertmanager (lỗi SMTP: smarthost, TLS, mật khẩu trong /run/secrets/alertmanager-smtp-password). Email về lỗi này có thể không tới: xem trên Prometheus/Grafana'

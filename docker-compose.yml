@@ -131,6 +131,25 @@ services:
       - grafana-data:/var/lib/grafana
     ports: ["127.0.0.1:${TOHAKU_GRAFANA_PORT:-13000}:3000"]
     mem_limit: 512m
+  # Sends every Prometheus alert by email (spec 2026-12-15-alert-email-delivery). The default
+  # config is LOCAL ONLY (Mailpit, no TLS); production mounts its own via TOHAKU_ALERTMANAGER_CONFIG.
+  alertmanager:
+    image: prom/alertmanager:v0.35.1
+    profiles: [monitoring]
+    command: ["--config.file=/etc/alertmanager/alertmanager.yml", "--storage.path=/alertmanager"]
+    volumes:
+      - ${TOHAKU_ALERTMANAGER_CONFIG:-./infra/monitoring/alertmanager/alertmanager.yml}:/etc/alertmanager/alertmanager.yml:ro
+      - ./infra/monitoring/alertmanager/email.tmpl:/etc/alertmanager/email.tmpl:ro
+      # Silences and the notification log survive a restart, so mails are not sent twice.
+      - alertmanager-data:/alertmanager
+    ports: ["127.0.0.1:${TOHAKU_ALERTMANAGER_PORT:-19093}:9093"]
+    mem_limit: 128m
+  # LOCAL/CI ONLY: a fake inbox that keeps every mail (UI and API on 8025); nothing leaves the host.
+  mailpit:
+    image: axllent/mailpit:v1.35.1
+    profiles: [monitoring]
+    ports: ["127.0.0.1:${TOHAKU_MAILPIT_PORT:-18025}:8025"]
+    mem_limit: 128m
   # Lakehouse (profile `lake`): RustFS (S3) + Lakekeeper (Iceberg REST catalog) + Trino.
   # `docker compose --profile lake up -d`. Core CDC keeps working when this profile is off.
   rustfs:
@@ -368,3 +387,4 @@ volumes:
   registry-db-data:
   prometheus-data:
   grafana-data:
+  alertmanager-data:
