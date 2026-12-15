@@ -4,7 +4,13 @@ import json
 import re
 from pathlib import Path
 
-from .policy import column_include_list, load_policy, message_key_columns_param
+from .policy import (
+    CONVERTERS,
+    column_include_list,
+    converter_columns,
+    load_policy,
+    message_key_columns_param,
+)
 from .registry import check_registry, make_client
 from .settings import CdcError
 from .source import inspect_source
@@ -29,6 +35,11 @@ def _default_policy():
         else Path(__file__).resolve().parents[2] / "connectors/column-policy.yaml"
     )
     return load_policy(path)
+
+
+def signal_topic(prefix):
+    """Input topic for Debezium signals; not an output topic, created by the Kafka bootstrap."""
+    return f"{prefix}.signal"
 
 
 def output_topics(prefix, policy=None):
@@ -71,6 +82,23 @@ def render_connector(settings, policy):
     msg_keys = message_key_columns_param(policy)
     if msg_keys:
         updates["message.key.columns"] = msg_keys
+    names = sorted({n for cols in converter_columns(policy).values() for n in cols.values()})
+    if names:
+        updates["converters"] = ",".join(names)
+        for name in names:
+            updates[f"{name}.type"] = CONVERTERS[name].java_class
+            updates[f"{name}.selector"] = CONVERTERS[name].selector
+    # Incremental snapshots (back-fill after a converter change) are triggered over Kafka, so the
+    # connector never writes a signal table into the source (read-only watermarking).
+    updates.update(
+        {
+            "signal.enabled.channels": "kafka",
+            "signal.kafka.topic": signal_topic(settings.topic_prefix),
+            "signal.kafka.bootstrap.servers": settings.kafka_bootstrap,
+            "signal.kafka.groupId": f"{settings.connector_name}-signal",
+            "read.only": "true",
+        }
+    )
     config.update(updates)
     return config
 

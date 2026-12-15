@@ -397,6 +397,18 @@ class TestContext:
         """Populate every excluded column on a base row for end-to-end leak testing."""
         values = self.base_row(table, suffix)
         for rule in self._policy.tables[table]:
+            if rule.converter:
+                # Converter columns carry the allowed scalar next to canaries in every dropped key.
+                values[rule.name] = {
+                    "card": {
+                        "card_issuing_country_code": "VN",
+                        **{
+                            k: canary
+                            for k in ("last4", "card_isin", "card_exp_month", "card_exp_year")
+                        },
+                    }
+                }
+                continue
             if rule.include:
                 continue
             upper = rule.pg_type.upper()

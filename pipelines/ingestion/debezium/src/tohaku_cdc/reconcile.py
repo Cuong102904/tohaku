@@ -14,7 +14,7 @@ from confluent_kafka import Consumer, KafkaException, TopicPartition
 
 from .avro import AvroDecoder
 from .events import consumer_config, decode_event
-from .policy import ColumnPolicy, effective_keys, normalize_pg_type
+from .policy import ColumnPolicy, converter_columns, effective_keys, normalize_pg_type
 from .settings import CdcError, Event, Settings
 
 SAMPLE_LIMIT = 20
@@ -167,12 +167,28 @@ def _read_topic(
         consumer.close()
 
 
+# Independent of the Java converter: what PostgreSQL says the scalar must be.
+_CONVERTER_SQL = {
+    "card_issuing_country": (
+        "CASE WHEN \"{c}\"->'card'->>'card_issuing_country_code' ~ '^[A-Z]{{2}}$' "
+        "THEN \"{c}\"->'card'->>'card_issuing_country_code' END AS \"{c}\""
+    ),
+}
+
+
+def _select_expr(column: str, converted: dict[str, str]) -> str:
+    if column in converted:
+        return _CONVERTER_SQL[converted[column]].format(c=column)
+    return f'"{column}"'
+
+
 def _read_table(conn, policy: ColumnPolicy, table: str) -> dict:
     columns = included_columns(policy, table)
     types = {c.name: c.pg_type for c in policy.tables[table]}
     keys = effective_keys(policy, table)
+    converted = converter_columns(policy).get(table, {})
     schema, name = table.split(".")
-    select = ", ".join(f'"{c}"' for c in columns)
+    select = ", ".join(_select_expr(c, converted) for c in columns)
     rows = {}
     with conn.cursor(name=f"reconcile_{name}") as cur:
         cur.itersize = 10000

@@ -709,8 +709,9 @@
         "name": "payment_method_data",
         "pg_type": "JSONB",
         "nullable": true,
-        "include": false,
-        "reason": "Loại payload hoặc scalar nhạy cảm theo đặc tả §6.2."
+        "include": true,
+        "converter": "card_issuing_country",
+        "reason": "Chỉ đi qua converter card_issuing_country: một mã quốc gia hai chữ cái hoặc NULL; last4, card_isin, card_exp_* bị bỏ trong worker Connect (decisions/014)."
       },
       {
         "name": "straight_through_algorithm",

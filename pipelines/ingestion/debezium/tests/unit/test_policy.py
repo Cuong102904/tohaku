@@ -5,6 +5,7 @@ import pytest
 import yaml
 
 from tohaku_cdc.policy import (
+    CONVERTERS,
     column_include_list,
     effective_keys,
     load_policy,
@@ -26,7 +27,7 @@ def test_policy_covers_all_13_oltp_tables_and_487_columns(policy):
         "public.gateway_status_map": (20, 17),
         "public.merchant_account": (37, 19),
         "public.merchant_connector_account": (29, 15),
-        "public.payment_attempt": (97, 69),
+        "public.payment_attempt": (97, 70),
         "public.payment_intent": (82, 57),
         "public.refund": (39, 27),
     }
@@ -92,6 +93,46 @@ def test_forbids_text_array_include_and_keyless_without_message_keys(tmp_path):
         load_policy(p)
 
 
+def _jsonb_policy(tmp_path, **extra):
+    col = {
+        "name": "doc",
+        "pg_type": "JSONB",
+        "nullable": True,
+        "include": True,
+        "reason": "x",
+        **extra,
+    }
+    key = {
+        "name": "id",
+        "pg_type": "VARCHAR(64)",
+        "nullable": False,
+        "include": True,
+        "reason": "k",
+    }
+    p = tmp_path / "policy.yaml"
+    p.write_text(
+        yaml.safe_dump({"tables": {"public.demo": [key, col]}, "keys": {"public.demo": ["id"]}})
+    )
+    return p
+
+
+def test_jsonb_include_needs_a_registered_converter(tmp_path):
+    with pytest.raises(CdcError):
+        load_policy(_jsonb_policy(tmp_path))
+    with pytest.raises(CdcError):
+        load_policy(_jsonb_policy(tmp_path, converter="unregistered"))
+    with pytest.raises(CdcError):  # converter on an excluded column makes no sense
+        load_policy(_jsonb_policy(tmp_path, converter="card_issuing_country", include=False))
+    ok = load_policy(_jsonb_policy(tmp_path, converter="card_issuing_country"))
+    assert ok.tables["public.demo"][1].converter == "card_issuing_country"
+
+
+def test_converter_only_on_jsonb(tmp_path):
+    p = _jsonb_policy(tmp_path, converter="card_issuing_country", pg_type="VARCHAR(64)")
+    with pytest.raises(CdcError):
+        load_policy(p)
+
+
 def test_manifest(policy):
     assert len(policy.tables["public.payment_intent"]) == 82
     assert len(policy.tables["public.payment_attempt"]) == 97
@@ -103,10 +144,11 @@ def test_manifest(policy):
             if c.name in policy.keys[table]:
                 assert c.include
             if c.pg_type.lower() in {"bytea", "json", "jsonb", "jsonb[]"}:
-                assert not c.include
-    assert not next(
+                assert not c.include or c.converter in CONVERTERS
+    pmd = next(
         c for c in policy.tables["public.payment_attempt"] if c.name == "payment_method_data"
-    ).include
+    )
+    assert pmd.include and pmd.converter == "card_issuing_country"
     assert r"public\.payment_attempt\.merchant_id" in column_include_list(policy)
     assert all(c.ok for c in validate_schema(policy.tables, policy))
 
@@ -206,7 +248,7 @@ def test_no_sensitive_column_is_captured(policy):
         f"{table}.{c.name}"
         for table, cols in policy.tables.items()
         for c in cols
-        if c.include and SENSITIVE_COLUMN.match(c.name)
+        if c.include and SENSITIVE_COLUMN.match(c.name) and c.converter not in CONVERTERS
     ]
     assert not leaked, (
         f"{leaked} would put card or personal data into the lake. Set include: false in "

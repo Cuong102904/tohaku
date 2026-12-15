@@ -16,6 +16,25 @@ class ColumnRule:
     nullable: bool
     include: bool
     reason: str
+    converter: str | None = None
+
+
+@dataclass(frozen=True)
+class ConverterSpec:
+    java_class: str
+    selector: str  # regex over fully qualified column names, as Debezium expects it
+
+
+# Reviewed Debezium converters that reduce a jsonb column to a non-sensitive scalar
+# (pipelines/ingestion/debezium/converters, docs/decisions/014). A jsonb column may only be
+# included when it names one of these.
+CONVERTERS = {
+    "card_issuing_country": ConverterSpec(
+        "io.tohaku.cdc.converters.CardIssuingCountryConverter",
+        r"public\.payment_attempt\.payment_method_data",
+    ),
+}
+_PAYLOAD_TYPES = {"bytea", "json", "jsonb", "json[]", "jsonb[]", "text[]"}
 
 
 @dataclass(frozen=True)
@@ -79,11 +98,12 @@ def load_policy(path: Path) -> ColumnPolicy:
                     raise ValueError()
                 if (c.name in keys[table] or c.name in msg_cols) and not c.include:
                     raise ValueError()
-                if (
-                    normalize_pg_type(c.pg_type)
-                    in {"bytea", "json", "jsonb", "json[]", "jsonb[]", "text[]"}
-                    and c.include
+                pg_type = normalize_pg_type(c.pg_type)
+                if c.converter is not None and (
+                    c.converter not in CONVERTERS or pg_type != "jsonb" or not c.include
                 ):
+                    raise ValueError()
+                if pg_type in _PAYLOAD_TYPES and c.include and c.converter is None:
                     raise ValueError()
         return ColumnPolicy(tables, keys, message_keys)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, yaml.YAMLError):
@@ -136,3 +156,12 @@ def message_key_columns_param(policy: ColumnPolicy) -> str:
         for table in sorted(policy.message_keys)
         if policy.message_keys[table]
     )
+
+
+def converter_columns(policy: ColumnPolicy) -> dict[str, dict[str, str]]:
+    """{table: {column: converter name}} for included columns that go through a converter."""
+    return {
+        table: {c.name: c.converter for c in cols if c.converter}
+        for table, cols in policy.tables.items()
+        if any(c.converter for c in cols)
+    }
