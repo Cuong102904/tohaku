@@ -25,9 +25,9 @@ from tohaku_sim.settle.faults import (
     _compute_fee_diff,
     _pick_indices,
 )
-from tohaku_sim.settle.plan import LedgerEvent, Planned, plan_settlement
+from tohaku_sim.settle.plan import LedgerEvent, Planned, event_cost, plan_settlement
 from tohaku_sim.world.calendar import add_business_days
-from tohaku_sim.world.connector_cost import cost_for, fee_minor, match_cost
+from tohaku_sim.world.connector_cost import cost_for, fee_minor
 from tohaku_sim.world.connectors import connector_transaction_id
 from tohaku_sim.world.merchant_ref import build_merchant_profiles
 from tohaku_sim.writers.answers import write_settle_answers
@@ -89,7 +89,7 @@ def onboarded_by_merchant(cfg: SimConfig) -> dict[str, date]:
 def heron_due_date(event: LedgerEvent, onboarded_on: date | None) -> date:
     """Settlement date: UTC day of the event + n business days (VN calendar)."""
     utc_day = event.event_at_utc.astimezone(UTC).date()
-    cost = match_cost(event.connector, event.card_network, event.currency, event.event_date_vn)
+    cost = event_cost(event)
     if event.event_type in _DISPUTE_EVENTS:
         delay = 1  # docs/05 §7.1 dispute money moves T+1
     elif onboarded_on is not None and event.event_date_vn < onboarded_on + timedelta(days=NEW_MERCHANT_DAYS):

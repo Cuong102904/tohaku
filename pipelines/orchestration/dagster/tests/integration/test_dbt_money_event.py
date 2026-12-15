@@ -17,6 +17,7 @@ from integration.test_dbt_recon import (
     SETTINGS,
     _assert_recon_matches_full_refresh,
     _dbt,
+    _default_connector_cost_csv,
     _ingest_stl,
     _run_recon_build,
     _seed_refs,
@@ -466,3 +467,62 @@ def test_due_date_contract_tz_new_merchant_and_early_morning(env) -> None:
     )
     assert rows["tx_old"] == (date(2026, 4, 2), date(2026, 4, 2), date(2026, 4, 7))  # +3 bdays
     assert rows["tx_new"][2] == date(2026, 4, 13)  # within 90 days of onboarding: +7 bdays
+
+
+def _kestrel_cost_csv() -> bytes:
+    """Default tariff plus a Kestrel Visa credit VND pair: wildcard region (domestic price) and INTERNATIONAL."""
+    rows = [
+        "kestrel,Visa,,credit,IC_PLUS_PLUS,1.9700,1.5500,0.1200,0.3000,500,0,250000,VND,1,7,"
+        "Asia/Ho_Chi_Minh,2025-10-01,,simulated",
+        "kestrel,Visa,INTERNATIONAL,credit,IC_PLUS_PLUS,2.8200,1.5500,0.9700,0.3000,500,0,250000,VND,1,7,"
+        "Asia/Ho_Chi_Minh,2025-10-01,,simulated",
+    ]
+    return _default_connector_cost_csv() + ("\n".join(rows) + "\n").encode("utf-8")
+
+
+def test_region_type_from_issuer_country_picks_the_tariff_row(env) -> None:
+    """Spec Lát B §3.2: VN is DOMESTIC, any other code INTERNATIONAL, NULL keeps the wildcard row.
+
+    a_late has no code on its first version and gets it from a later snapshot (`op=r`) version,
+    the backfill shape of the incremental snapshot: region_type fills in, event_at_utc stays.
+    """
+    lake, catalog, root, target, cdc = env
+    _seed_refs(
+        catalog,
+        lake.raw_namespace,
+        root,
+        datetime(2026, 1, 1, tzinfo=UTC),
+        cost_csv=_kestrel_cost_csv(),
+    )
+    kes = {"connector": "kestrel", "status": "charged", "merchant_connector_id": "mca_kes_01"}
+    cdc.attempt("a_dom", T0, connector_transaction_id="tx_dom", payment_method_data="VN", **kes)
+    cdc.attempt("a_intl", T0, connector_transaction_id="tx_intl", payment_method_data="US", **kes)
+    cdc.attempt("a_none", T0, connector_transaction_id="tx_none", **kes)
+    cdc.attempt("a_late", T0, connector_transaction_id="tx_late", **kes)
+    _run_recon_build(lake, target, as_of="2026-04-02")
+
+    sql = (
+        "SELECT external_ref, region_type, expected_fee_minor, event_at_utc "
+        f"FROM {qualified('core', 'money_event', lake.prefix)}"
+    )
+    first = {r[0]: tuple(r[1:]) for r in trino.query(sql, SETTINGS.trino_url)}
+    # 100,000 VND: 1.97% + 500 = 2,470 (wildcard row); 2.82% + 500 = 3,320 (INTERNATIONAL row).
+    assert first["tx_dom"][:2] == ("DOMESTIC", 2470)
+    assert first["tx_intl"][:2] == ("INTERNATIONAL", 3320)
+    assert first["tx_none"][:2] == (None, 2470)
+    assert first["tx_late"][:2] == (None, 2470)
+
+    cdc.attempt(
+        "a_late",
+        T0 + timedelta(days=1),
+        connector_transaction_id="tx_late",
+        payment_method_data="SG",
+        **kes,
+    )
+    _run_recon_build(lake, target, as_of="2026-04-03")
+    second = {r[0]: tuple(r[1:]) for r in trino.query(sql, SETTINGS.trino_url)}
+    assert second["tx_late"] == ("INTERNATIONAL", 3320, first["tx_late"][2])
+    assert {k: v for k, v in second.items() if k != "tx_late"} == {
+        k: v for k, v in first.items() if k != "tx_late"
+    }
+    _assert_recon_matches_full_refresh(lake, target, as_of="2026-04-03")

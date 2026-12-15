@@ -113,6 +113,21 @@ def read_ledger_events(answers_dir: Path, connector: str) -> list[LedgerEvent]:
     return events
 
 
+def region_of(issuer_country: str) -> str | None:
+    """Spec Lát B §3.2: issued in VN is DOMESTIC, any other country INTERNATIONAL, unknown None."""
+    if not issuer_country:
+        return None
+    return "DOMESTIC" if issuer_country == "VN" else "INTERNATIONAL"
+
+
+def event_cost(ev: LedgerEvent) -> CostRow:
+    """The tariff row of ``ev`` by the same rule as core.money_event (region and funding, wildcards)."""
+    return match_cost(
+        ev.connector, ev.card_network, ev.currency, ev.event_date_vn,
+        region_type=region_of(ev.issuer_country), card_funding=ev.card_funding or None,
+    )
+
+
 def _expected_fee(event: LedgerEvent, cost: CostRow) -> int:
     if event.event_type == "settled":
         return fee_minor(event.amount_minor, cost)
@@ -127,7 +142,7 @@ def plan_settlement(events: Iterable[LedgerEvent]) -> list[Planned]:
     planned: list[Planned] = []
     for ev in events:
         event_date = ev.event_date_vn
-        cost = match_cost(ev.connector, ev.card_network, ev.currency, event_date)
+        cost = event_cost(ev)
         delay = _DISPUTE_DELAY_DAYS if ev.event_type in _DISPUTE_EVENTS else cost.settlement_delay_days
         planned.append(
             Planned(

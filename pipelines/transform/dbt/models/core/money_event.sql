@@ -126,6 +126,9 @@ attempt AS (
     max_by(v.connector_transaction_id, v.source_lsn) FILTER (WHERE v.connector_transaction_id IS NOT NULL) AS txn_id,
     max_by(v.card_network, v.source_lsn) FILTER (WHERE v.card_network IS NOT NULL) AS card_network,
     max_by(v.payment_method_type, v.source_lsn) FILTER (WHERE v.payment_method_type IS NOT NULL) AS card_funding,
+    -- payment_method_data reaches the lake only as the issuer's ISO alpha-2 code (Debezium converter
+    -- card_issuing_country, decisions/014); immutable per attempt, so any non-NULL version holds it.
+    max_by(v.payment_method_data, v.source_lsn) FILTER (WHERE v.payment_method_data IS NOT NULL) AS issuer_country,
     COALESCE(min_by(v.capture_method, v.source_lsn) FILTER (WHERE v.capture_method IS NOT NULL), 'automatic') AS capture_method,
     min_by(v.merchant_connector_id, v.source_lsn) FILTER (WHERE v.merchant_connector_id IS NOT NULL) AS merchant_connector_id,
     min(v.modified_at) FILTER (WHERE v.status IN ('authorized', 'charged')) AS authorized_at_utc,
@@ -255,8 +258,12 @@ scoped AS (
     ev.merchant_id,
     a.card_network,
     a.card_funding,
-    -- Attribute of the attempt; filled from Lát B (spec §5.2).
-    CAST(NULL AS varchar) AS region_type,
+    -- Spec Lát B §3.2: domestic means issued in VN; NULL (no code yet) matches the wildcard tariff row.
+    CASE
+      WHEN a.issuer_country IS NULL THEN CAST(NULL AS varchar)
+      WHEN a.issuer_country = 'VN' THEN 'DOMESTIC'
+      ELSE 'INTERNATIONAL'
+    END AS region_type,
     ev.amount_minor,
     ev.currency,
     ev.event_at_utc,

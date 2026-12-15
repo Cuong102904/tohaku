@@ -120,15 +120,13 @@ def _diff(name: str, expected: dict, actual: dict) -> list[str]:
 
 # Pre-existing gaps of core / the simulator (not of the marts), found by this test on 2026-12-13 and
 # reported in the S11 PR: allowed only in exactly these shapes, counted, and printed.
-#  * kestrel_fee: core's expected Kestrel fee is below the simulator's tariff on about a fifth of the
-#    rows (false `fee` breaks), and core never labels the planted downgrades `fee_downgrade`, nor the
-#    planted fx breaks `fx` (fee wins the precedence). The mart reports core's status as it must.
 #  * snapshot_rollback: a planted Heron status rollback (docs/05 §4.7: charged, then authorized). The
 #    harness streams the final OLTP row only, so core never sees `charged` and reports the file line
 #    `missing_internal`; real CDC carries both versions. Allowed only for keys the answers mark so.
-_KESTREL_FEE_KINDS = {"fee", "both"}
-
-
+#  * snapshot_downgrade: same cause. With one (final) attempt version core's authorized_at equals the
+#    capture time, so the "capture > 48 h after authorize" condition of fee_downgrade never holds and
+#    a planted downgrade is labelled `fee`. The three conditions are tested on CDC history in
+#    test_dbt_recon.py::test_fee_downgrade_needs_all_three_conditions.
 def _known_gap(key, exp, got, file_only: set, rollbacks: set) -> str | None:
     if got is None:
         return "snapshot_rollback" if key in file_only and key in rollbacks else None
@@ -139,11 +137,11 @@ def _known_gap(key, exp, got, file_only: set, rollbacks: set) -> str | None:
     if e_gross != g_gross or e_rest != g_rest:
         return None
     if (
-        g_status == "matched_with_diff"
-        and g_diff in _KESTREL_FEE_KINDS
-        and e_status in ("matched", "matched_with_diff")
+        e_status == g_status == "matched_with_diff"
+        and (e_diff, g_diff) == ("fee_downgrade", "fee")
+        and abs((e_break or 0) - (g_break or 0)) <= 300
     ):
-        return "kestrel_fee"
+        return "snapshot_downgrade"
     if (
         e_status == g_status == "matched_with_diff"
         and e_diff == g_diff
@@ -287,8 +285,9 @@ def _check_against_answers(
         exp_lines[k] = exp_lines.get(k, 0) + 1
     errors += _diff("fct_recon_file_line", exp_lines, {tuple(r[:4]): r[4] for r in file_rows})
 
-    # KPI cells: against the answers where core agrees with them (ibis, heron), and for every
-    # connector against the same formulas recomputed in Python from the fact rows.
+    # KPI cells: against the answers for ibis and heron, and for every connector against the same
+    # formulas recomputed in Python from the fact rows. Kestrel facts are checked key by key above;
+    # its snapshot_downgrade / rounding gaps shift KPI-02..04 cells, so its cells use the facts.
     strict = {"ibis", "heron"}
     answer_lines = [ln for ln in lines if ln.connector in strict]
     k = expected_kpis(
@@ -417,4 +416,4 @@ def test_recon_marts_end_to_end(e2e_world, tmp_path: Path, monkeypatch) -> None:
     assert row in ([("matched",)], [("matched_with_diff",)]), row
     gaps = _check_against_answers(lake, answers_dir, landing_dir, as_of_3)
     # The known gaps must stay what they are: a new kind of gap fails above, and Ibis has none.
-    assert set(gaps) <= {"kestrel_fee", "kestrel_fee_rounding", "snapshot_rollback"}, gaps
+    assert set(gaps) <= {"kestrel_fee_rounding", "snapshot_downgrade", "snapshot_rollback"}, gaps

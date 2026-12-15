@@ -313,7 +313,9 @@ def test_flatten_guards_only_declared_toast_columns():
     sql = _render("payment_attempt", incremental=False)
     assert "fail('payment_attempt.payment_method: unavailable TOAST value')" in sql
     assert "fail('payment_attempt.preprocessing_step_id: unavailable TOAST value')" in sql
-    assert sql.count("__debezium_unavailable_value") == 2
+    # The converter passes the TOAST placeholder through unchanged (decisions/014).
+    assert "fail('payment_attempt.payment_method_data: unavailable TOAST value')" in sql
+    assert sql.count("__debezium_unavailable_value") == 3
 
 
 def test_missing_raw_table_renders_empty_events_contract():

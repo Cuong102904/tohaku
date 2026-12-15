@@ -251,3 +251,12 @@ Compaction bảng `core` theo Lát A §9. **Bảng `raw` của landing** (`ibis_
 - Tên thuộc tính `<tên>.selector` của Debezium 3.3 chưa kiểm trên worker thật (BLOCKED như trên).
 - Task 3: connector sinh `signal.kafka.topic` = `<topic.prefix>.signal` (không nằm trong `output_topics`). Broker không tự tạo topic, nên `infra/services/kafka/init-topics.sh` phải tạo topic này trước khi áp cấu hình (chưa làm, thuộc Task 4/5; chưa kiểm vì `test-stack.sh source` BLOCKED).
 - Task 3: `test_source_overlay.py` có 2 ca fail sẵn ở `feat/money-event-recon` (`docker compose config` lỗi trong môi trường này), không do Lát B.
+- **2026-12-15, Task 4–5 (phần không cần nguồn bàn giao):**
+  - `money_event.region_type` lấy từ `payment_method_data` (đã qua converter, mã alpha-2): `VN` là `DOMESTIC`, mã khác là `INTERNATIONAL`, NULL thì khớp dòng wildcard.
+  - Image Connect thêm stage Maven build jar converter. CI `cdc.yml` thêm job `converter` (`mvn verify`).
+  - Type map được sinh lại: chỉ thêm 1 cột. `column_handling` đặt TOAST `fail`.
+  - Fixture `payment_attempt.Value.avsc` được thêm tay trường `payment_method_data` (ghi trong README fixture), phải export lại khi có nguồn.
+  - Harness test (`_stream_oltp_table`) áp đúng hợp đồng converter bằng SQL.
+  - Phát hiện lỗi simulator: settlement Heron (và `plan_settlement` chung) bỏ qua `region_type`, nên luôn tính giá trong nước. Đã sửa, dùng chung `event_cost` với Kestrel.
+  - Kết quả `test_dbt_recon_mart.py`: Kestrel khớp đáp án từng sự kiện, trừ 1.052 khoản giảm hạng phí (harness chỉ có phiên bản cuối nên `authorized_at` bằng thời điểm capture; điều kiện "quá 48 giờ" được test có lịch sử ở `test_fee_downgrade_needs_all_three_conditions`) và 2 khoản lệch làm tròn USD.
+  - Vẫn **BLOCKED**: spike và `test-stack.sh source`, export lại Avro, kiểm tương thích registry, privacy canary, incremental snapshot điền ngược, digest mới của image trong `versions.lock.json`.
