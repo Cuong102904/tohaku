@@ -32,6 +32,8 @@ scrape_configs:
   # Lakekeeper serves Prometheus metrics on its separate metrics port (9000), not on 8181.
   # Dagster state (tohaku_lake/metrics.py): dbt, maintenance, checks, raw data versions.
   - job_name: dagster-status
+    # The exporter sets job to the Dagster job name; keep it instead of renaming it exported_job.
+    honor_labels: true
     static_configs: [{targets: ["dagster-status-exporter:9406"]}]
   - job_name: lakekeeper
     static_configs: [{targets: ["lakekeeper:9000"]}]
