@@ -8,7 +8,7 @@
 | `services/postgres/` | **Chỉ** hợp đồng yêu cầu với nguồn (WAL, role, quyền monitor); không deploy PostgreSQL |
 | `services/rustfs/`, `services/lakekeeper/`, `services/trino/` | Profile `lake`: object storage S3, Iceberg REST catalog (+ bootstrap warehouse `tohaku`, namespace `raw`, `events`, `core`), engine truy vấn. Bật bằng `docker compose --profile lake up -d`; kiểm tra bằng `services/lake/smoke.sh` |
 | `services/versions.lock.json` | Checksum artifact (JMX agent, Debezium, Apicurio converter, Iceberg sink), digest image gốc và id image tự build trên máy dựng |
-| `monitoring/` | Prometheus (scrape, alert rules `tohaku-cdc` và `tohaku-lake`, test promtool, query slot), Grafana provisioning, dashboard `Tohaku CDC` và `Tohaku Lake` |
+| `monitoring/` | Prometheus (scrape, alert rules `tohaku-cdc`, `tohaku-lake`, `tohaku-readiness`, `tohaku-alerting`, test promtool, query slot), Alertmanager gửi email (`alertmanager/`, Mailpit ở local), test gửi thư (`tests/`), Grafana provisioning, dashboard `Tohaku CDC` và `Tohaku Lake` |
 
 Dagster (profile `lake`, UI `127.0.0.1:13001`): `dagster-db` (Postgres), `dagster-code`, `dagster-webserver`, `dagster-daemon` và `dagster-status-exporter`, cùng image build từ `pipelines/orchestration/dagster/Dockerfile` (README module).
 
@@ -33,8 +33,29 @@ alert sau **luôn bắn** và đó là điều đã biết, không phải sự c
 `LakeSinkTaskNotRunning` và `LakeSinkNoCommit` **không** bắn: exporter `connect-status-exporter-lake` nằm trong
 profile `lake` (không phải `monitoring`), nên khi lake tắt không có series `tohaku_lake_sink_*` nào; JMX của Connect
 cũng không có series của connector `tohaku-iceberg-cdc`. Compose không biểu diễn được "lake VÀ monitoring", nên
-exporter này chạy cả khi chỉ bật `lake` (không ai scrape, 128 MB). Stack chưa có Alertmanager nên chưa có cách
-silence; muốn không thấy các alert này thì bật cả hai profile.
+exporter này chạy cả khi chỉ bật `lake` (không ai scrape, 128 MB). Các alert này cũng được gửi email (Mailpit ở
+local); muốn không nhận thì bật cả hai profile, hoặc tạo silence trên Alertmanager (`127.0.0.1:19093`).
+
+### Gửi alert qua email
+
+Prometheus gửi mọi alert sang Alertmanager, Alertmanager gửi email (spec
+`docs/superpowers/specs/2026-12-15-alert-email-delivery-design.md`). Gom theo `alertname`, chờ 30 giây, nhắc lại mỗi
+4 giờ, có thư `[RESOLVED]` khi hết lỗi. Tiêu đề thư: `[FIRING:CRITICAL] <alert>`, `[FIRING:WARNING] <alert>`,
+`[RESOLVED] <alert>`.
+
+- Local: cấu hình mặc định `monitoring/alertmanager/alertmanager.yml` gửi vào **Mailpit**, hộp thư giả không gửi ra
+  ngoài. Xem thư ở `http://127.0.0.1:18025` (`TOHAKU_MAILPIT_PORT`). Alertmanager UI ở `http://127.0.0.1:19093`.
+- Môi trường thật: đặt `TOHAKU_ALERTMANAGER_CONFIG` trỏ tới file cấu hình riêng (SMTP thật, `smtp_require_tls: true`,
+  `auth_username`, `auth_password_file: /run/secrets/alertmanager-smtp-password`, địa chỉ nhận thật). Không sửa code.
+- Alert giờ sẵn sàng (`tohaku-readiness`): `ReconFeeNotReadyBy07` (`warning`) và `ReconFeeNotReadyBy08`
+  (`critical`) khi `recon_fee_dbt_job` chưa thành công từ nửa đêm VN, ngoài khung 00:00–06:59 VN; alert 08 chặn
+  alert 07 để chỉ còn một thư. `ReconFeeNeverSucceeded` khi job chưa từng chạy thành công.
+- Test gửi thư (cần `alertmanager` và `mailpit` đang chạy):
+
+```bash
+docker compose --profile monitoring up -d alertmanager mailpit
+uv run --no-project --with pytest --with httpx pytest -q infra/monitoring/tests/test_alert_email.py
+```
 
 Secret cục bộ cần có trong `.secrets/` trước khi `up` (thiếu file thì Docker tạo thư mục tại đường dẫn đó):
 `registry-db-password`, `registry.properties` (stack lõi), `rustfs-root`, `lakekeeper-db-password`,
@@ -70,7 +91,8 @@ chọn vậy và môi trường thật phải làm gì. Spec: `docs/superpowers/
 | Secret qua `env_file`/biến môi trường (Lakekeeper, Dagster) thấy được bằng `docker inspect` | Image không đọc secret từ file | Secret manager | lát hạ tầng |
 | Backup catalog (`.data/lake/catalog-backup`), backup registry, quarantine bản ghi hỏng (`.data/lake/quarantine`) cùng máy | Một máy | Lưu ngoài máy: bucket riêng có retention, không cùng failure domain | lát hạ tầng |
 | Giới hạn bộ nhớ: Trino heap 1536M (`query.max-memory=1GB`), Kafka/Connect/Trino/`dagster-code` 2 GB, RustFS và Lakekeeper 512 MB, Postgres catalog/Dagster 256 MB | Vừa máy dev, dữ liệu test nhỏ | Tính lại theo tải đo được (mục quy mô dưới), đặt request/limit theo đo đạc | lát hạ tầng |
-| Không có Alertmanager | Monitoring tuỳ chọn ở local | Alertmanager và kênh thông báo (on-call) cho mọi alert `critical` | lát vận hành |
+| Alertmanager gửi vào Mailpit, `smtp_require_tls: false`, địa chỉ giả `alerts@tohaku.local` | Thử được đường gửi thư mà không gửi ra ngoài | File cấu hình riêng qua `TOHAKU_ALERTMANAGER_CONFIG`: SMTP thật có TLS, `auth_password_file`, người nhận thật. File này nằm ngoài repo nên CI không `amtool check-config` nó: phải tự kiểm khi đổi | lát hạ tầng |
+| Chỉ có kênh email, không có kênh đánh thức người | Một kênh đủ cho giai đoạn này | Kênh on-call cho `critical`; kênh thứ hai hoặc dead-man's switch (alert `Watchdog` luôn bắn, hệ bên ngoài báo khi nó im), vì `AlertEmailFailing` đi qua chính đường email đang hỏng | lát vận hành |
 | `core.stg_<bảng>` là view, window trên toàn bộ `events` | Dữ liệu nhỏ (spike S3: 180 nghìn dòng) | Chuyển sang bảng nạp tăng dần khi `events.<bảng>` vượt 50 triệu dòng hoặc truy vấn `stg_` quá 30 giây (ngưỡng đề xuất) | lát silver |
 | Checksum plugin Iceberg sink (Confluent Hub) lấy từ chính file tải về | Hub không công bố checksum | Build sink từ source Apache Iceberg có ký, hoặc mirror nội bộ có kiểm | lát hạ tầng |
 | Dagster một instance, run chạy trong code server | Một máy | Run launcher tách tiến trình (K8s/Docker launcher có health check), Postgres có backup | lát vận hành |
