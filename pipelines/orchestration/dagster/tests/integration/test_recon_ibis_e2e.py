@@ -99,6 +99,17 @@ def _to_epoch_us(value: datetime) -> int:
     return (aware - _EPOCH_UTC) // timedelta(microseconds=1)
 
 
+# The Debezium converter card_issuing_country (pipelines/ingestion/debezium/converters, decisions/014)
+# turns payment_method_data into the issuer's ISO alpha-2 code or NULL; this harness reads Postgres
+# directly, so it applies the same contract in SQL (as reconcile.py does for its digest).
+_CONVERTED = {
+    ("payment_attempt", "payment_method_data"): (
+        "CASE WHEN payment_method_data->'card'->>'card_issuing_country_code' ~ '^[A-Z]{2}$' "
+        "THEN payment_method_data->'card'->>'card_issuing_country_code' END"
+    ),
+}
+
+
 def _avro_fields(table: str) -> list[str]:
     schema = json.loads((AVRO_DIR / f"{table}.Value.avsc").read_text(encoding="utf-8"))
     return [field["name"] for field in schema["fields"]]
@@ -114,7 +125,7 @@ def _stream_oltp_table(
 ) -> tuple[int, int]:
     """Read all rows from Postgres ``table`` and produce Avro snapshot ``r`` events."""
     fields = _avro_fields(table)
-    col_sql = ", ".join(f'"{col}"' for col in fields)
+    col_sql = ", ".join(_CONVERTED.get((table, col), f'"{col}"') for col in fields)
     kafka_producer = producer._kafka()
     lsn = start_lsn
     count = 0

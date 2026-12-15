@@ -20,7 +20,7 @@ import numpy as np
 from tohaku_sim.clock import vn_datetime
 from tohaku_sim.ledger.money_events import SCHEMA_VERSION
 from tohaku_sim.settle.faults import Break, FileEvent, FileSpec
-from tohaku_sim.settle.plan import LedgerEvent, Planned
+from tohaku_sim.settle.plan import LedgerEvent, Planned, event_cost
 from tohaku_sim.settle.reserve import Reserve, plan_reserves
 from tohaku_sim.world.calendar import add_business_days
 from tohaku_sim.world.connector_cost import CostRow, match_cost
@@ -114,17 +114,8 @@ class KestrelPlanned(Planned):
     downgrade: bool = False
 
 
-def _region(issuer_country: str) -> str | None:
-    if not issuer_country:
-        return None
-    return "DOMESTIC" if issuer_country == "VN" else "INTERNATIONAL"
-
-
 def _cost(ev: LedgerEvent) -> CostRow:
-    return match_cost(
-        "kestrel", ev.card_network, ev.currency, ev.event_date_vn,
-        region_type=_region(ev.issuer_country), card_funding=ev.card_funding or None,
-    )
+    return event_cost(ev)
 
 
 def _fee(ev: LedgerEvent, rate: Decimal | None, *, downgrade: bool = False) -> KFee:

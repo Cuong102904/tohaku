@@ -145,3 +145,32 @@ def test_output_topics_match_runtime_topic_bootstrap(policy):
         (Path(__file__).resolve().parents[2] / "connectors/payments.json").read_text()
     )
     assert "unavailable.value.placeholder" not in payments_template
+
+
+def test_connector_config_has_converter_and_kafka_signal(policy, tmp_path):
+    c = render_connector(
+        Settings("source", 5432, "payments_test", "cdc", tmp_path / "secret"), policy
+    )
+    assert c["converters"] == "card_issuing_country"
+    assert c["card_issuing_country.type"] == "io.tohaku.cdc.converters.CardIssuingCountryConverter"
+    assert c["card_issuing_country.selector"] == r"public\.payment_attempt\.payment_method_data"
+    assert c["signal.enabled.channels"] == "kafka"
+    assert c["signal.kafka.topic"] == "tohaku.oltp.signal"
+    assert c["signal.kafka.bootstrap.servers"] == "kafka:9092"
+    assert c["read.only"] == "true"
+    assert "signal.data.collection" not in c  # no signal table in the source
+    assert r"public\.payment_attempt\.payment_method_data" in c["column.include.list"]
+
+
+def test_converter_properties_absent_without_converter_columns(policy, tmp_path):
+    from dataclasses import replace
+
+    plain = {
+        t: tuple(replace(r, converter=None, include=False) if r.converter else r for r in cols)
+        for t, cols in policy.tables.items()
+    }
+    c = render_connector(
+        Settings("source", 5432, "payments_test", "cdc", tmp_path / "secret"),
+        replace(policy, tables=plain),
+    )
+    assert "converters" not in c

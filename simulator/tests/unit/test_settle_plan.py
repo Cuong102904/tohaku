@@ -1,4 +1,5 @@
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 
 import numpy as np
 import pytest
@@ -177,3 +178,22 @@ def test_assert_no_test_merchant_ibis(cfg):
     bad_cfg = cfg.model_copy(update={"test_merchants": [bad_test]})
     with pytest.raises(ValueError, match="ibis"):
         assert_no_test_merchant_ibis(bad_cfg)
+
+
+def test_heron_fee_uses_the_international_row_for_a_foreign_card():
+    # Heron prices by region (spec 2026-12-10 §4): base 1.70 domestic / 2.40 international + markup.
+    from dataclasses import replace
+
+    from tohaku_sim.world.connector_cost import match_cost
+
+    day = datetime(2026, 4, 2, 3, 0)
+    base = replace(_capture(captured_at_utc=day), connector="heron")
+    dom, intl, unknown = plan_settlement(
+        [replace(base, issuer_country="VN"), replace(base, issuer_country="US"), base]
+    )
+    on = date(2026, 4, 2)
+    wildcard = match_cost("heron", "Visa", "VND", on)
+    international = match_cost("heron", "Visa", "VND", on, region_type="INTERNATIONAL")
+    assert international.expected_fee_pct - wildcard.expected_fee_pct == Decimal("0.70")
+    assert dom.fee_minor == unknown.fee_minor == fee_minor(100_000, wildcard)
+    assert intl.fee_minor == fee_minor(100_000, international)
