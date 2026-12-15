@@ -325,7 +325,8 @@ groups:
   # Readiness of the numbers people read (spec 2026-12-15-alert-email-delivery §5.5): recon and fee
   # for day D-1 come from recon_fee_dbt_job (schedule recon_dbt_daily, 06:15 VN). VN is UTC+7 with
   # no DST: VN midnight today is time() - (time()+25200) % 86400; 07:00 VN = 00:00 UTC.
-  # hour() < 17 skips 00:00-06:59 VN, before the job is due.
+  # hour() < 17 skips 00:00-06:59 VN, before the job is due. Gated on the exporter being up, so an
+  # exporter outage does not send a misleading [RESOLVED] (LakeDagsterExporterDown reports it).
   - name: tohaku-readiness
     rules:
       - alert: ReconFeeNotReadyBy07
@@ -333,6 +334,7 @@ groups:
           tohaku_lake_job_last_success_timestamp_seconds{job="recon_fee_dbt_job"}
             < time() - (time() + 25200) % 86400
           and on() (hour() < 17)
+          and on() tohaku_lake_exporter_up == 1
         labels: {severity: warning}
         annotations: &recon_fee_not_ready
           summary: 'Đối soát và phí của ngày hôm qua chưa có (recon_fee_dbt_job chưa thành công từ nửa đêm VN)'
@@ -343,6 +345,7 @@ groups:
           tohaku_lake_job_last_success_timestamp_seconds{job="recon_fee_dbt_job"}
             < time() - (time() + 25200) % 86400
           and on() (hour() >= 1 and hour() < 17)
+          and on() tohaku_lake_exporter_up == 1
         labels: {severity: critical}
         annotations: *recon_fee_not_ready
 

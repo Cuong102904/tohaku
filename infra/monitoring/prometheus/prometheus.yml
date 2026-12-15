@@ -38,6 +38,7 @@ scrape_configs:
   # Dagster state (tohaku_lake/metrics.py): dbt, maintenance, checks, raw data versions.
   - job_name: dagster-status
     # The exporter sets job to the Dagster job name; keep it instead of renaming it exported_job.
+    # It must never emit an instance label: honor_labels would let it override the target's.
     honor_labels: true
     static_configs: [{targets: ["dagster-status-exporter:9406"]}]
   - job_name: lakekeeper

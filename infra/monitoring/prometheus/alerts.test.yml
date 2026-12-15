@@ -807,10 +807,46 @@ tests:
         exp_alerts: []
 
   # Ca B: success at 06:15 VN today (-2700, after VN midnight -25200): ready, nothing fires.
+  # The next day the threshold moves to VN midnight 61200: at 00:00 VN (17h) still silent (night
+  # window), at 07:30 / 08:30 VN (24h30m / 25h30m) the same old success is late again.
   - interval: 1m
     input_series:
       - series: 'tohaku_lake_job_last_success_timestamp_seconds{job="recon_fee_dbt_job"}'
-        values: '-2700x100'
+        values: '-2700x1600'
+      - series: 'tohaku_lake_exporter_up'
+        values: '1x1600'
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: ReconFeeNotReadyBy07
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: ReconFeeNotReadyBy08
+        exp_alerts: []
+      - eval_time: 17h
+        alertname: ReconFeeNotReadyBy07
+        exp_alerts: []
+      - eval_time: 24h30m
+        alertname: ReconFeeNotReadyBy07
+        exp_alerts:
+          - exp_labels: {job: recon_fee_dbt_job, severity: warning}
+            exp_annotations: *recon_fee_not_ready
+      - eval_time: 24h30m
+        alertname: ReconFeeNotReadyBy08
+        exp_alerts: []
+      - eval_time: 25h30m
+        alertname: ReconFeeNotReadyBy08
+        exp_alerts:
+          - exp_labels: {job: recon_fee_dbt_job, severity: critical}
+            exp_annotations: *recon_fee_not_ready
+
+  # Exporter down while the job is late: the series is stale anyway, but even with a stale-free
+  # series no readiness alert fires (LakeDagsterExporterDown covers this), so no misleading mail.
+  - interval: 1m
+    input_series:
+      - series: 'tohaku_lake_job_last_success_timestamp_seconds{job="recon_fee_dbt_job"}'
+        values: '-30000x100'
+      - series: 'tohaku_lake_exporter_up'
+        values: '0x100'
     alert_rule_test:
       - eval_time: 90m
         alertname: ReconFeeNotReadyBy07

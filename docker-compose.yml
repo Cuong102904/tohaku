@@ -140,6 +140,8 @@ services:
     volumes:
       - ${TOHAKU_ALERTMANAGER_CONFIG:-./infra/monitoring/alertmanager/alertmanager.yml}:/etc/alertmanager/alertmanager.yml:ro
       - ./infra/monitoring/alertmanager/email.tmpl:/etc/alertmanager/email.tmpl:ro
+      # SMTP password for the production config (auth_password_file); local Mailpit needs none.
+      - ${TOHAKU_ALERTMANAGER_SMTP_PASSWORD_FILE:-/dev/null}:/run/secrets/alertmanager-smtp-password:ro
       # Silences and the notification log survive a restart, so mails are not sent twice.
       - alertmanager-data:/alertmanager
     ports: ["127.0.0.1:${TOHAKU_ALERTMANAGER_PORT:-19093}:9093"]

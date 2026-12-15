@@ -3,10 +3,11 @@
 Needs the `monitoring` profile's alertmanager and mailpit services:
 
     docker compose --profile monitoring up -d alertmanager mailpit
-    uv run --with pytest --with httpx pytest -q infra/monitoring/tests/test_alert_email.py
+    uv run --no-project --with pytest --with httpx pytest -q infra/monitoring/tests/test_alert_email.py
 
 Ports follow TOHAKU_ALERTMANAGER_PORT / TOHAKU_MAILPIT_PORT (defaults 19093 / 18025). The tests
-clear the Mailpit inbox: Mailpit is a local fake inbox, never a real one.
+clear the Mailpit inbox: Mailpit is a local fake inbox, never a real one. Never point them at a
+shared Alertmanager: test 3 posts alerts named like the real ReconFeeNotReadyBy07/08.
 """
 
 from __future__ import annotations
@@ -76,7 +77,8 @@ def test_firing_then_resolved_email(run_id: str) -> None:
 
     _post(labels)
     subjects = _wait_for_subject("[FIRING:WARNING]", "TohakuEmailSmokeTest")
-    firing = [x for x in subjects if "[FIRING" in x]
+    # Other alerts may be firing on the same stack: count only this test's mails.
+    firing = [x for x in subjects if "[FIRING" in x and "TohakuEmailSmokeTest" in x]
     assert len(firing) == 1, subjects  # one group, one mail
 
     _post(labels, resolved=True)

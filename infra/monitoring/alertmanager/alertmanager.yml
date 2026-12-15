@@ -35,3 +35,4 @@ receivers:
 inhibit_rules:
   - source_matchers: [alertname="ReconFeeNotReadyBy08"]
     target_matchers: [alertname="ReconFeeNotReadyBy07"]
+    equal: [job]

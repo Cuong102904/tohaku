@@ -46,7 +46,11 @@ Prometheus gửi mọi alert sang Alertmanager, Alertmanager gửi email (spec
 - Local: cấu hình mặc định `monitoring/alertmanager/alertmanager.yml` gửi vào **Mailpit**, hộp thư giả không gửi ra
   ngoài. Xem thư ở `http://127.0.0.1:18025` (`TOHAKU_MAILPIT_PORT`). Alertmanager UI ở `http://127.0.0.1:19093`.
 - Môi trường thật: đặt `TOHAKU_ALERTMANAGER_CONFIG` trỏ tới file cấu hình riêng (SMTP thật, `smtp_require_tls: true`,
-  `auth_username`, `auth_password_file: /run/secrets/alertmanager-smtp-password`, địa chỉ nhận thật). Không sửa code.
+  `auth_username`, `auth_password_file: /run/secrets/alertmanager-smtp-password`, địa chỉ nhận thật) và
+  `TOHAKU_ALERTMANAGER_SMTP_PASSWORD_FILE` trỏ tới file mật khẩu SMTP (mặc định `/dev/null`). File cấu hình production
+  phải giữ `templates: [/etc/alertmanager/email.tmpl]` (template luôn mount từ repo). Không sửa code. Profile
+  `monitoring` vẫn bật `mailpit`; ở production không dùng thì không start nó (`up -d prometheus grafana alertmanager`).
+  Chưa đặt `--web.external-url`, nên nút "View In Alertmanager" trong thư trỏ tới tên container.
 - Alert giờ sẵn sàng (`tohaku-readiness`): `ReconFeeNotReadyBy07` (`warning`) và `ReconFeeNotReadyBy08`
   (`critical`) khi `recon_fee_dbt_job` chưa thành công từ nửa đêm VN, ngoài khung 00:00–06:59 VN; alert 08 chặn
   alert 07 để chỉ còn một thư. `ReconFeeNeverSucceeded` khi job chưa từng chạy thành công.
