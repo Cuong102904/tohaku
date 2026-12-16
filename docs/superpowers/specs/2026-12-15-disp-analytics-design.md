@@ -104,9 +104,9 @@ Theo phương án A ở §4.1.
 - Ngày dùng để join (builder chốt 2026-12-16): `is_test` của merchant theo ngày mở vụ (`opened_date_vn`); tỷ giá quy VND theo ngày lên chargeback, chưa lên thì theo ngày mở vụ.
 - Cột `is_chargeback`: đúng khi `dispute_stage_at` không NULL.
 - Cột `month_chargeback_vn`: tháng VN của `dispute_stage_at`.
-- Cột `reason_category` và `is_fraud`: map từ `connector_reason_code` qua seed `seeds/dispute_reason.csv`.
+- Cột `reason_category` và `is_fraud`: map từ `connector_reason_code` qua model `models/core/dispute_reason.sql` (bảng dòng viết sẵn, như `perf_error_group`; không dùng dbt seed vì nạp lại seed lỗi trên Lakekeeper).
   - Seed viết tay theo `docs/05` §6, không import simulator.
-  - Một test unit phía simulator so seed này với `CATALOG` (`world/dispute_reasons.py`). Test đọc CSV bằng đường dẫn file, nên không vi phạm `banned-api`.
+  - Một test unit phía simulator so các dòng của model này với `CATALOG` (`world/dispute_reasons.py`). Test đọc file `.sql` bằng đường dẫn, nên không vi phạm `banned-api`.
 - `chargeback_fee_minor`: phí thật, `fee_total_minor` của dòng `chargeback_fee` trong `core.settlement_line`.
   - Join qua `external_ref`. Builder xác minh `external_ref` của dòng chargeback trỏ tới `connector_dispute_id` hay tới giao dịch gốc, bằng cách đọc ba writer.
   - Áp dụng cho cả ba connector.
