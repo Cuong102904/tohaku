@@ -107,8 +107,9 @@ def _state(alertname: str, run_id: str) -> dict:
 
 
 def test_by08_mutes_by07_but_by07_alone_is_sent(run_id: str) -> None:
-    by07 = {"alertname": "ReconFeeNotReadyBy07", "severity": "warning", "run_id": run_id}
-    by08 = {"alertname": "ReconFeeNotReadyBy08", "severity": "critical", "run_id": run_id}
+    job = {"job": "recon_fee_dbt_job", "run_id": run_id}
+    by07 = {"alertname": "ReconFeeNotReadyBy07", "severity": "warning", **job}
+    by08 = {"alertname": "ReconFeeNotReadyBy08", "severity": "critical", **job}
     try:
         _post(by07)
         time.sleep(1)
@@ -119,6 +120,20 @@ def test_by08_mutes_by07_but_by07_alone_is_sent(run_id: str) -> None:
         status = _state("ReconFeeNotReadyBy07", run_id)
         assert status["state"] == "suppressed" and status["inhibitedBy"], status
         assert _state("ReconFeeNotReadyBy08", run_id)["state"] == "active"
+    finally:
+        _post(by07, resolved=True)
+        _post(by08, resolved=True)
+
+
+def test_by08_of_another_job_does_not_mute_by07(run_id: str) -> None:
+    by07 = {"alertname": "ReconFeeNotReadyBy07", "severity": "warning", "run_id": run_id}
+    by08 = {"alertname": "ReconFeeNotReadyBy08", "severity": "critical", "run_id": run_id}
+    by07["job"], by08["job"] = "recon_fee_dbt_job", "another_job"  # inhibit is equal: [job]
+    try:
+        _post(by07)
+        _post(by08)
+        time.sleep(1)
+        assert _state("ReconFeeNotReadyBy07", run_id)["state"] == "active"
     finally:
         _post(by07, resolved=True)
         _post(by08, resolved=True)

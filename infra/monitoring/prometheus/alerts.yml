@@ -1,5 +1,5 @@
-# Local POC thresholds from the CDC slice 2 spec; shown in Prometheus/Grafana only, no
-# email/chat routing. Annotations carry service/slot names and values, never payloads.
+# Thresholds from the CDC slice 2 spec and the alert email design; Alertmanager routes them
+# to email (infra/monitoring/alertmanager). Annotations carry service/slot names and values, never payloads.
 groups:
   - name: tohaku-cdc
     rules:
