@@ -86,7 +86,11 @@ class DispWorld(PerfWorld):
         self._write("dispute", {**values, **over}, at=at)
 
     def build_disp(
-        self, as_of: str, fee_lines: list[tuple] = (), settled: list[tuple] = ()
+        self,
+        as_of: str,
+        fee_lines: list[tuple] = (),
+        settled: list[tuple] = (),
+        fee_currency: str = "VND",
     ) -> None:
         """Build the inputs, optionally add chargeback_fee settlement lines (connector, external_ref,
         batch_id, line_no, fee_minor, delivered_at) to core.settlement_line and settled money events
@@ -113,7 +117,7 @@ class DispWorld(PerfWorld):
                 "(connector, settlement_date, batch_id, part, event_type, external_ref, "
                 "fee_total_minor, fee_currency, file_name, line_no, delivered_at) VALUES "
                 f"('{connector}', DATE '{delivered.date()}', '{batch}', 1, 'chargeback_fee', '{ref}', "
-                f"{fee}, 'VND', 'STL-{batch}-{at}', {line_no}, "
+                f"{fee}, '{fee_currency}', 'STL-{batch}-{at}', {line_no}, "
                 f"CAST('{at} UTC' AS timestamp(6) with time zone))",
                 SETTINGS.trino_url,
             )
@@ -278,13 +282,36 @@ def test_kpi04_uses_reset_deadline(world: DispWorld) -> None:
     world.dispute("d2", _T0, challenge_required_by=cutoff + timedelta(days=2, hours=1))
     world.dispute("d3", _T0, challenge_required_by=cutoff + timedelta(days=3))  # just outside
     world.dispute("d4", _T0, challenge_required_by=cutoff - timedelta(seconds=1))  # already past
+    # a challenged dispute inside the window is no work for the team
+    world.dispute(
+        "d5",
+        _T0,
+        dispute_status="dispute_challenged",
+        challenge_required_by=cutoff + timedelta(days=1),
+    )
+    # expired in the as_of VN month (April) counts; expired in March does not
+    world.dispute("d6", _T0)
+    world.dispute("d6", datetime(2026, 4, 3, 2, 0, tzinfo=UTC), dispute_status="dispute_expired")
+    world.dispute("d7", _T0)
+    world.dispute("d7", datetime(2026, 3, 30, 2, 0, tzinfo=UTC), dispute_status="dispute_expired")
     world.build_disp(as_of)
     assert world.rows("dispute_work_list", "dispute_id, dispute_stage, days_left") == [
         ("d2", "dispute", 3)
     ]
     assert world.rows("kpi_disp_04", "as_of, due_in_3d_count, expired_count") == [
-        (date(2026, 4, 5), 1, 0)
+        (date(2026, 4, 5), 1, 1)
     ]
+
+
+def test_fee_fx_guard_fails_without_rate(world: DispWorld) -> None:
+    lost_at = datetime(2026, 4, 4, 2, 0, tzinfo=UTC)
+    world.dispute("d1", _T0)
+    world.dispute("d1", lost_at, dispute_status="dispute_lost")
+    # a USD fee from a file and no USD rate for 2026-04-04 (the fx_rate table is empty here)
+    with pytest.raises(AssertionError, match="assert_disp_fee_fx_present"):
+        world.build_disp(
+            "2026-04-10", fee_lines=[("ibis", "cd_d1", "B1", 1, 20000, lost_at)], fee_currency="USD"
+        )
 
 
 def test_kpi01_zero_gmv_is_null(world: DispWorld) -> None:
@@ -400,25 +427,31 @@ def _stream_disp_history(dsn: str, producer, answers_dir: Path) -> dict[str, int
                     tuple(row[fields.index(k)] for k in keys): dict(zip(fields, row, strict=True))
                     for row in cur
                 }
+            # type of each column from the non-None final cells (a None final cell has no type to copy)
+            types = {c: type(x) for rec in final.values() for c, x in rec.items() if x is not None}
             seen: set[tuple] = set()
             last: dict[tuple, dict] = {}
             lsn = 0
+            tracked: list[str] = []
             for v in _read(answers_dir / name):
+                tracked = [renamed.get(c, c) for c in v if c not in ("schema_version", "at_utc")]
                 key = tuple(v[k] for k in keys)
                 record = dict(final[key])
                 for col, cell in v.items():
                     col = renamed.get(col, col)
                     if col in ("schema_version", "at_utc") or col not in record:
                         continue
-                    old = record[col]
+                    kind = types.get(col, str)
                     if cell == "":
                         record[col] = None
-                    elif isinstance(old, datetime):
+                    elif kind is datetime:
                         record[col] = _ts(cell)
-                    elif old is not None and not isinstance(old, str):
-                        record[col] = type(old)(cell)
-                    else:
+                    elif kind is bool:
+                        record[col] = cell.lower() in ("true", "t", "1")
+                    elif kind is str:
                         record[col] = cell
+                    else:
+                        record[col] = kind(cell)
                 record["modified_at"] = _ts(v["at_utc"])
                 last[key] = record
                 out = {
@@ -442,7 +475,7 @@ def _stream_disp_history(dsn: str, producer, answers_dir: Path) -> dict[str, int
                         kafka.poll(0.1)
                 seen.add(key)
             # the replayed history must end on the row Postgres holds
-            tracked = [renamed.get(c, c) for c in v if c not in ("schema_version", "at_utc")]
+            assert lsn, f"{table}: the versions file is empty"
             drift = [
                 (k, c)
                 for k, rec in last.items()
@@ -561,6 +594,12 @@ def test_disp_marts_match_the_simulator_answers(e2e_world, tmp_path: Path, monke
         n = _check_disp_against_answers(lake, answers_dir, as_of)
         print(f"as_of {as_of}: rows {n}")
         work_rows += n["dispute_work_list"]
+        fee_counts = trino.query(
+            f"SELECT fee_status, count(*) FROM {qualified('marts', 'fct_dispute', lake.prefix)} "
+            "GROUP BY 1",
+            SETTINGS.trino_url,
+        )
+        print(f"as_of {as_of}: fee_status counts {dict(fee_counts)}")
         fee_statuses |= {
             r[0]
             for r in trino.query(

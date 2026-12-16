@@ -51,6 +51,8 @@ models:
 
   - name: kpi_disp_01
     description: KPI-DISP-01, refund ÷ GMV theo ngày refund VN (spec 2026-12-15-disp-analytics §5.4).
+    # NOTE: gmv_minor repeats on every refund-reason row of the same day, merchant and currency; never
+    # sum it across reasons (sum refund_amount_minor instead, or take one row per group).
   - name: kpi_disp_02
     description: KPI-DISP-02, chargeback ÷ capture thẻ theo tháng lên stage dispute, kèm level.
     columns:
