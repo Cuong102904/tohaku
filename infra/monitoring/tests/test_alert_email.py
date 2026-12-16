@@ -13,6 +13,8 @@ shared Alertmanager: test 3 posts alerts named like the real ReconFeeNotReadyBy0
 from __future__ import annotations
 
 import os
+import re
+import subprocess
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -137,3 +139,35 @@ def test_by08_of_another_job_does_not_mute_by07(run_id: str) -> None:
     finally:
         _post(by07, resolved=True)
         _post(by08, resolved=True)
+
+
+def _email_failures() -> float:
+    metrics = httpx.get(f"{AM}/metrics", timeout=5).text
+    # one series per failure reason: sum them
+    found = re.findall(
+        r'^alertmanager_notifications_failed_total\{[^}]*integration="email"[^}]*\} (\S+)$',
+        metrics,
+        re.M,
+    )
+    return sum(map(float, found))
+
+
+def test_smtp_down_counts_failed_email(run_id: str) -> None:
+    """The counter AlertEmailFailing watches rises when the SMTP server is unreachable."""
+    compose = ["docker", "compose", "--profile", "monitoring"]
+    before = _email_failures()
+    subprocess.run([*compose, "stop", "mailpit"], check=True, capture_output=True)
+    labels = {"alertname": "TohakuEmailSmokeTest", "severity": "warning", "run_id": run_id}
+    try:
+        _post(labels)
+        deadline = time.monotonic() + 90
+        while _email_failures() <= before and time.monotonic() < deadline:
+            time.sleep(2)
+        assert _email_failures() > before
+    finally:
+        _post(labels, resolved=True)
+        subprocess.run([*compose, "start", "mailpit"], check=True, capture_output=True)
+        for _ in range(30):
+            if _up(f"{MAILPIT}/api/v1/messages"):
+                break
+            time.sleep(1)
