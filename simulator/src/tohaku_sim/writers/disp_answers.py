@@ -95,7 +95,9 @@ def chargeback_fees(connector: str, specs: Sequence[Any]) -> list[tuple[str, int
     lines in delivered file specs (Ibis ``FileSpec``, Kestrel ``FileSpec``, ``HeronFileSpec``)."""
     out = []
     for spec in specs:
-        for ln in spec.lines:
+        # Truncated Ibis and Kestrel files render only the first N lines (raw lines count too).
+        cut = getattr(spec, "truncate_after", None)
+        for ln in spec.lines[:cut]:
             if ln.raw_override is not None:
                 continue
             if connector == "heron":

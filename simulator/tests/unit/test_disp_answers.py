@@ -120,3 +120,33 @@ def test_fee_rerun_of_one_connector_is_idempotent(tmp_path):
     append_chargeback_fees(tmp_path, "heron", [("cdsp_2", 2, "VND", DAY)])
     append_chargeback_fees(tmp_path, "ibis", [("cdsp_1", 1, "VND", DAY), ("cdsp_1", 1, "VND", DAY)])
     assert set(_kept_ids(tmp_path)) == {"cdsp_1", "cdsp_2"}
+
+
+def test_fee_answer_ignores_lines_past_truncate_after(tmp_path):
+    spec = FileSpec(DAY, 1, [_stl("cdsp_1", 1), _stl("cdsp_2", 2), _stl("cdsp_3", 3)], T0, truncate_after=2)
+    assert [f[0] for f in chargeback_fees("ibis", [spec])] == ["cdsp_1", "cdsp_2"]
+    spec = FileSpec(DAY, 1, [_kes("cdsp_1", 1), _kes("cdsp_2", 2)], T0, truncate_after=1)
+    assert [f[0] for f in chargeback_fees("kestrel", [spec])] == ["cdsp_1"]
+
+
+def test_fee_answer_matches_rendered_files_through_real_faults():
+    """Real fault injection (drops, truncation, resends): the answer is exactly what the files carry."""
+    from tests.unit.test_settle_faults import _make_planned
+    from tohaku_sim.settle.faults import build_files
+    from tohaku_sim.writers.ibis_stl import render_stl
+
+    planned = _make_planned(4000)
+    all_fees = {p.external_ref for p in planned if p.event_type == "chargeback_fee"}
+    missing_somewhere = False
+    for seed in range(5):
+        specs, _, _ = build_files(planned, np.random.default_rng(seed))
+        in_files = set()
+        for s in specs:
+            text = render_stl(s.settlement_date, s.part, s.lines, truncate_after=s.truncate_after)
+            for row in csv.reader(text.decode().splitlines()):
+                if len(row) > 5 and row[0] == "SB" and row[5] == "I0004":
+                    in_files.add(row[1])
+        got = {f[0] for f in chargeback_fees("ibis", specs)}
+        assert got == in_files
+        missing_somewhere |= got != all_fees
+    assert missing_somewhere
