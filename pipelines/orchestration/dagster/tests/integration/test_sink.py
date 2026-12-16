@@ -20,6 +20,7 @@ from support.runid import new_run_id
 from support.sink import SinkFixture
 
 from tohaku_lake import trino
+from tohaku_lake.landing.store import RAW_TABLES
 from tohaku_lake.registry import delete_subject
 from tohaku_lake.settings import Settings
 
@@ -204,7 +205,9 @@ def test_ic03_only_table_topics(run: Run):
     run.sink.register()
     run.sink.wait_commit(ATTEMPT_RAW, 1)
 
-    tables = {row[0] for row in trino.query(f"SHOW TABLES FROM iceberg.{run.sink.namespace}")}
+    # the landing tables are created empty by the fixture, not by the sink
+    shown = {row[0] for row in trino.query(f"SHOW TABLES FROM iceberg.{run.sink.namespace}")}
+    tables = shown - set(RAW_TABLES)
     assert tables <= {"payment_intent", "payment_attempt"}, tables
     assert "payment_attempt" in tables
     assert not any("heartbeat" in name for name in tables)
