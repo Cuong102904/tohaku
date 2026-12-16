@@ -139,6 +139,18 @@ models:
       # Refund and dispute marts (spec 2026-12-15-disp-analytics): facts rebuilt in full from stg_*.
       disp:
         +tags: ['disp']
+        kpi_disp_01:
+          +materialized: view
+        kpi_disp_02:
+          +materialized: view
+        kpi_disp_03:
+          +materialized: view
+        kpi_disp_04:
+          +materialized: view
+        kpi_disp_05:
+          +materialized: view
+        dispute_work_list:
+          +materialized: view
 
 seeds:
   tohaku_lake:
