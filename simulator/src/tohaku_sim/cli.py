@@ -61,6 +61,7 @@ from tohaku_sim.writers.bank_statement import (
     write_bank_answers,
     write_bank_statement,
 )
+from tohaku_sim.writers.disp_answers import DispCounter, append_chargeback_fees, chargeback_fees
 from tohaku_sim.writers.fraud_report import FRAUD_DIR, write_fraud_files
 from tohaku_sim.writers.heron_itemized import render_heron
 from tohaku_sim.writers.ibis_stl import render_stl, stl_file_name
@@ -147,6 +148,7 @@ def _parser() -> argparse.ArgumentParser:
 _STALE_ANSWER_FILES = (
     "run_info.csv", "expected_stats.json", "demo_orders.csv", "summary.md", "event_counts.csv",
     "perf_attempt_expected.csv", "perf_order_expected.csv", "perf_meta.json",
+    "disp_refund_versions.csv", "disp_dispute_versions.csv",
 )
 
 
@@ -208,6 +210,7 @@ def _backfill(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             write_world_init(conn, init_events)
         counter = EventCounter()
         perf = PerfCounter(vn_datetime(run_to))
+        disp = DispCounter()
         for ev in init_events:
             counter.add(ev)
         ledger = _fresh_ledger(args.answers_dir, world)
@@ -215,6 +218,7 @@ def _backfill(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         started = time.monotonic()
         def on_event(ev):
             counter.add(ev)
+            disp.add(ev)
             ledger.on_event(ev)
 
         def on_order(arrival, plan, path):
@@ -233,6 +237,7 @@ def _backfill(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     counter.write(args.answers_dir)
     duplicates.write(args.answers_dir)
     perf.write(args.answers_dir)
+    disp.write(args.answers_dir)
     write_answers(args.answers_dir, cfg, args.seed, run_from, run_to, stats, world.card_world)
     resumed = f" (resumed from {write_from})" if write_from else ""
     print(f"backfill {run_from}..{run_to}: {stats.orders} orders in {time.monotonic() - started:.0f}s{resumed}")
@@ -409,6 +414,7 @@ def _settle(args: argparse.Namespace) -> int:
             _deliver(out, specs, lambda s: stl_file_name(s.settlement_date, s.part),
                      lambda s: render_stl(s.settlement_date, s.part, s.lines, truncate_after=s.truncate_after),
                      args.all_deliveries)
+            append_chargeback_fees(args.answers_dir, "ibis", chargeback_fees("ibis", specs))
             write_settle_answers(args.answers_dir, breaks, file_events, specs, planned, d3_late=sorted(extra))
         elif c == "kestrel":
             _deliver(out, specs, lambda s, files=extra: files.file_name(s.settlement_date, s.part),
