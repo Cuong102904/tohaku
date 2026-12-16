@@ -1,0 +1,34 @@
+version: 2
+
+models:
+  - name: fct_refund
+    description: >
+      Một dòng cho mỗi refund (refund_id, merchant_id), trạng thái tính tới as_of. refund_date_vn là ngày
+      VN của phiên bản đầu tiên đạt success (spec 2026-12-15-disp-analytics §5.2).
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "refund_id || '|' || merchant_id"
+    columns:
+      - name: refund_id
+        data_tests: [not_null]
+      - name: merchant_id
+        data_tests: [not_null]
+      - name: created_date_vn
+        data_tests: [not_null]
+
+  - name: fct_dispute
+    description: >
+      Một dòng cho mỗi dispute, trạng thái và mốc thời gian tính tới as_of; phí chargeback lấy từ file
+      settlement (spec 2026-12-15-disp-analytics §5.3).
+    columns:
+      - name: dispute_id
+        data_tests: [unique, not_null]
+      - name: opened_date_vn
+        data_tests: [not_null]
+      - name: fee_status
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [from_file, pending_file, not_applicable]

@@ -25,6 +25,9 @@ vars:
   #   schema_prefix: prefix of every namespace and of the raw source; tests use test_<run_id>_.
   # Required for tag:recon models, no default (must be passed explicitly as YYYY-MM-DD):
   #   as_of: VN reporting date (Asia/Ho_Chi_Minh); enforced by require_as_of().
+  # Chargeback-rate levels of KPI-DISP-02 (card network monitoring thresholds, spec 2026-12-15 §5.4).
+  disp_warning_rate: 0.0065
+  disp_breach_rate: 0.009
 
 models:
   tohaku_lake:
@@ -133,7 +136,16 @@ models:
           +materialized: view
         recon_break_list:
           +materialized: view
+      # Refund and dispute marts (spec 2026-12-15-disp-analytics): facts rebuilt in full from stg_*.
+      disp:
+        +tags: ['disp']
 
 seeds:
   tohaku_lake:
     +schema: core
+    dispute_reason:
+      # Not tagged disp: a second seed load in the same namespace drops and recreates the Iceberg table,
+      # and on Lakekeeper the create right after the drop fails ("Failed to create transaction", see
+      # core/perf_error_group.sql). The lake flow (which excludes tag:disp) loads it once per change.
+      +column_types:
+        is_fraud: boolean
