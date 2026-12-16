@@ -7,19 +7,36 @@ values are written out here, not computed with the model's own SQL.
 
 from __future__ import annotations
 
+import csv
+import gzip
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
+import psycopg2
 import pytest
+import test_dbt_fee_answers as fee_answers
+from dagster import DagsterInstance, materialize
+from support.disp_expected import _read, _ts, expected_facts, expected_kpis
 from support.lake import LakeFixture
 from support.runid import new_run_id
+from test_dbt_fee_answers import _load_world
 from test_dbt_perf import PerfWorld, _profile
 from test_dbt_perf_current import create_events_table
 from test_dbt_recon import SETTINGS, _dbt
+from test_recon_ibis_e2e import (  # noqa: F401  (e2e_world is a pytest fixture)
+    _avro_fields,
+    _dbt_recon_build,
+    _key_fields,
+    _stream_oltp_table,
+    _to_epoch_us,
+    e2e_world,
+)
 
 from tohaku_lake import trino
+from tohaku_lake.assets_dbt import dbt_resource, lake_dbt
 from tohaku_lake.landing.store import ensure_tables, rest_catalog
+from tohaku_lake.resources import LakeResource
 from tohaku_lake.sources import qualified
 
 pytestmark = pytest.mark.lake
@@ -345,3 +362,211 @@ def test_kpi_views_second_run_unchanged(world: DispWorld) -> None:
     snaps.append([world.rows(v, "*") for v in views])
     assert all(snaps[0])
     assert snaps[0] == snaps[1] == snaps[2]
+
+
+# --- Acceptance against the simulator's answers (plan 2026-12-16-disp-analytics, Task 7) -------------
+
+# The 45-day e2e window: disputes open 15-120 days after capture (docs/05), a 14-day world has none.
+_WORLD_FROM, _WORLD_TO = "2026-03-16", "2026-04-30"
+_DISP_VIEWS = (
+    "kpi_disp_01",
+    "kpi_disp_02",
+    "kpi_disp_03",
+    "kpi_disp_04",
+    "kpi_disp_05",
+    "dispute_work_list",
+)
+
+
+def _stream_disp_history(dsn: str, producer, answers_dir: Path) -> dict[str, int]:
+    """Emit every version of refund and dispute as CDC events, in version order.
+
+    The harness reads Postgres, which holds only the final row; the milestones of fct_refund and
+    fct_dispute need the history a real Debezium feed carries (S2 is BLOCKED). The version files list
+    each version's tracked columns and time; the other columns come from the final OLTP row.
+    """
+    files = {"refund": "disp_refund_versions.csv", "dispute": "disp_dispute_versions.csv"}
+    renamed = {"challenge_required_by_utc": "challenge_required_by"}
+    counts: dict[str, int] = {}
+    kafka = producer._kafka()
+    with psycopg2.connect(dsn) as conn:
+        for table, name in files.items():
+            fields = _avro_fields(table)
+            keys = _key_fields(table)
+            with conn.cursor() as cur:
+                cols = ", ".join(f'"{f}"' for f in fields)
+                cur.execute(f'SELECT {cols} FROM "{table}"')
+                final = {
+                    tuple(row[fields.index(k)] for k in keys): dict(zip(fields, row, strict=True))
+                    for row in cur
+                }
+            seen: set[tuple] = set()
+            last: dict[tuple, dict] = {}
+            lsn = 0
+            for v in _read(answers_dir / name):
+                key = tuple(v[k] for k in keys)
+                record = dict(final[key])
+                for col, cell in v.items():
+                    col = renamed.get(col, col)
+                    if col in ("schema_version", "at_utc") or col not in record:
+                        continue
+                    old = record[col]
+                    if cell == "":
+                        record[col] = None
+                    elif isinstance(old, datetime):
+                        record[col] = _ts(cell)
+                    elif old is not None and not isinstance(old, str):
+                        record[col] = type(old)(cell)
+                    else:
+                        record[col] = cell
+                record["modified_at"] = _ts(v["at_utc"])
+                last[key] = record
+                out = {
+                    c: _to_epoch_us(x) if isinstance(x, datetime) else x for c, x in record.items()
+                }
+                lsn += 1
+                while True:
+                    try:
+                        producer.emit(
+                            table,
+                            "u" if key in seen else "c",
+                            {k: out[k] for k in keys},
+                            None,
+                            out,
+                            lsn=lsn,
+                            txid=lsn,
+                            ts_ms=out["modified_at"] // 1000,
+                        )
+                        break
+                    except BufferError:
+                        kafka.poll(0.1)
+                seen.add(key)
+            # the replayed history must end on the row Postgres holds
+            tracked = [renamed.get(c, c) for c in v if c not in ("schema_version", "at_utc")]
+            drift = [
+                (k, c)
+                for k, rec in last.items()
+                for c in tracked
+                if c in rec and _naive(rec[c]) != _naive(final[k][c])
+            ]
+            assert not drift, f"{table}: last version differs from the OLTP row: {drift[:5]}"
+            assert set(last) == set(final), f"{table}: OLTP rows without a version"
+            counts[table] = lsn
+    producer.flush()
+    return counts
+
+
+def _naive(value):
+    # Postgres and Trino give naive UTC; the answers are aware
+    if isinstance(value, datetime) and value.tzinfo is not None:
+        return value.astimezone(UTC).replace(tzinfo=None)
+    return value
+
+
+def _multiset(rows: list[tuple]) -> list[tuple]:
+    return sorted(rows, key=repr)
+
+
+def _check_disp_against_answers(lake, answers_dir: Path, as_of: date) -> dict[str, int]:
+    def q(sql: str) -> list[tuple]:
+        return trino.query(sql, SETTINGS.trino_url)
+
+    errors: list[str] = []
+    refunds, disputes = expected_facts(answers_dir, as_of)
+    # Known harness gap (as in S11 snapshot_rollback): payment_attempt is streamed as its final row,
+    # so a planted charged -> authorized rollback never reaches money_event as settled.
+    with gzip.open(answers_dir / "orders_index.csv.gz", "rt", encoding="utf-8", newline="") as fh:
+        rollbacks = frozenset(
+            r["payment_id"] for r in csv.DictReader(fh) if r["path"] == "status_rollback"
+        )
+    kpis = expected_kpis(answers_dir, as_of, skip_payments=rollbacks)
+    print(
+        f"as_of {as_of}: {len(rollbacks)} planted status-rollback payments left out of the ledger GMV"
+    )
+    tables = {"fct_refund": refunds, "fct_dispute": disputes, **kpis}
+    for table, rows in tables.items():
+        if not rows:
+            got = q(f"SELECT count(*) FROM {qualified('marts', table, lake.prefix)}")[0][0]
+            if got:
+                errors.append(f"{table}: expected no row, got {got}")
+            continue
+        cols = list(rows[0])
+        exp = _multiset([tuple(_naive(r[c]) for c in cols) for r in rows])
+        got = _multiset(
+            q(f"SELECT {', '.join(cols)} FROM {qualified('marts', table, lake.prefix)}")
+        )
+        if exp != got:
+            only_e = [r for r in exp if r not in got]
+            only_g = [r for r in got if r not in exp]
+            errors.append(
+                f"{table} (as_of {as_of}): {len(only_e)} expected rows missing, {len(only_g)} extra; "
+                f"first missing {only_e[:3]}, first extra {only_g[:3]}"
+            )
+    assert not errors, "\n".join(errors)
+    return {t: len(r) for t, r in tables.items()}
+
+
+def test_disp_marts_match_the_simulator_answers(e2e_world, tmp_path: Path, monkeypatch) -> None:  # noqa: F811
+    monkeypatch.setattr(fee_answers, "_WINDOW_FROM", _WORLD_FROM)
+    monkeypatch.setattr(fee_answers, "_WINDOW_TO", _WORLD_TO)
+    dsn, producer, sink, lake = e2e_world
+    answers_dir = _load_world(dsn, producer, sink, lake, tmp_path, source3=True)
+
+    counts = _stream_disp_history(dsn, producer, answers_dir)
+    with psycopg2.connect(dsn) as conn:
+        counts["captures"], _ = _stream_oltp_table(
+            conn, producer, "captures", ("capture_id",), "modified_at, capture_id", 0
+        )
+    for table, count in counts.items():
+        sink.wait_commit(table, count, timeout_s=1800)
+    lake_resource = LakeResource(
+        trino_url=SETTINGS.trino_url,
+        kafka_bootstrap=SETTINGS.kafka_bootstrap,
+        topic_prefix=sink.topic_prefix,
+        sink_connector=sink.name,
+        schema_prefix=lake.prefix,
+        landing_dir=str(tmp_path / "landing"),
+        lakekeeper_url=SETTINGS.lakekeeper_url,
+        warehouse=SETTINGS.warehouse,
+    )
+    with DagsterInstance.ephemeral() as instance:
+        assert materialize(
+            [lake_dbt], resources={"lake": lake_resource, "dbt": dbt_resource()}, instance=instance
+        ).success
+
+    target = tmp_path / "dbt_target"
+    last = date.fromisoformat(_WORLD_TO)
+    work_rows, fee_statuses = 0, set()
+    for as_of in (last - timedelta(days=5), last):  # recon is incremental: forward in time only
+        _dbt_recon_build(lake, target, as_of=as_of.isoformat())
+        snaps = []
+        for _ in range(2):
+            _dbt(
+                lake,
+                target,
+                "build",
+                "--select",
+                "tag:disp",
+                variables={"as_of": as_of.isoformat(), "ci_guards": True},
+            )
+            snaps.append(
+                [
+                    trino.query(
+                        f"SELECT * FROM {qualified('marts', t, lake.prefix)}", SETTINGS.trino_url
+                    )
+                    for t in ("fct_refund", "fct_dispute", *_DISP_VIEWS)
+                ]
+            )
+        assert [_multiset(s) for s in snaps[0]] == [_multiset(s) for s in snaps[1]]
+        n = _check_disp_against_answers(lake, answers_dir, as_of)
+        print(f"as_of {as_of}: rows {n}")
+        work_rows += n["dispute_work_list"]
+        fee_statuses |= {
+            r[0]
+            for r in trino.query(
+                f"SELECT DISTINCT fee_status FROM {qualified('marts', 'fct_dispute', lake.prefix)}",
+                SETTINGS.trino_url,
+            )
+        }
+    assert work_rows > 0, "no dispute due within 3 days at either as_of: the check is empty"
+    assert {"from_file", "pending_file"} <= fee_statuses, fee_statuses

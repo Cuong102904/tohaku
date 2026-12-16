@@ -263,8 +263,11 @@ def expected_kpis(
     warning: float = 0.0065,
     breach: float = 0.009,
     landing_dir: Path | None = None,
+    skip_payments: frozenset[str] = frozenset(),
 ) -> dict[str, list[dict]]:
-    """Rows of kpi_disp_01..05 and dispute_work_list, with the same grouping keys and columns."""
+    """Rows of kpi_disp_01..05 and dispute_work_list, with the same grouping keys and columns.
+    ``skip_payments``: ledger payments a final-row test harness cannot show as captured (the planted
+    status rollbacks, docs/05 §4.7); real CDC carries them, so production callers pass nothing."""
     landing_dir = landing_dir or answers_dir.parent / "landing"
     refunds, disputes = expected_facts(answers_dir, as_of, landing_dir)
     rates = load_rates(landing_dir)
@@ -275,6 +278,8 @@ def expected_kpis(
     card_attempts: dict[tuple, set] = defaultdict(set)
     for e in _ledger(answers_dir):
         day = _vn(_ts(e["event_at_utc"]))
+        if e["payment_id"] in skip_payments:
+            continue
         if e["event_type"] != "settled" or day > as_of or _is_test(profiles, e["merchant_id"], day):
             continue
         gmv[(day, e["merchant_id"], e["currency"])] += int(e["amount_minor"])
