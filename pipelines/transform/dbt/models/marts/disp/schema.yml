@@ -16,6 +16,12 @@ models:
         data_tests: [not_null]
       - name: created_date_vn
         data_tests: [not_null]
+      - name: refund_amount_vnd
+        description: A foreign currency without core.fx_rate fails the build.
+        data_tests:
+          - not_null:
+              config:
+                where: "currency <> 'VND'"
 
   - name: fct_dispute
     description: >
@@ -24,8 +30,18 @@ models:
     columns:
       - name: dispute_id
         data_tests: [unique, not_null]
+      - name: merchant_id
+        data_tests: [not_null]
+      - name: connector
+        data_tests: [not_null]
       - name: opened_date_vn
         data_tests: [not_null]
+      - name: dispute_amount_vnd
+        description: A foreign currency without core.fx_rate fails the build.
+        data_tests:
+          - not_null:
+              config:
+                where: "dispute_currency <> 'VND'"
       - name: fee_status
         data_tests:
           - not_null

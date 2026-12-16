@@ -1,24 +1,24 @@
-"""The dbt dispute_reason seed must match the simulator catalog (docs/05 section 6)."""
+"""The dbt dispute_reason rows must match the simulator catalog (docs/05 section 6).
+
+The rows are read from the model file by path (no import across the simulator/platform boundary).
+"""
 
 from __future__ import annotations
 
-import csv
+import re
 from pathlib import Path
 
 from tohaku_sim.world.dispute_reasons import CATALOG
 
-SEED_PATH = Path(__file__).parents[3] / "pipelines/transform/dbt/seeds/dispute_reason.csv"
+MODEL_PATH = Path(__file__).parents[3] / "pipelines/transform/dbt/models/core/dispute_reason.sql"
+_ROW = re.compile(r"^\s*\('([^']*)', '([^']*)', '([^']*)', (true|false)\),?\s*$", re.MULTILINE)
 
 
 def test_seed_matches_catalog() -> None:
-    with SEED_PATH.open(newline="") as f:
-        rows = list(csv.DictReader(f))
+    rows = _ROW.findall(MODEL_PATH.read_text(encoding="utf-8"))
 
-    seed = {
-        (r["connector"], r["connector_reason_code"], r["reason_category"], r["is_fraud"] == "true")
-        for r in rows
-    }
+    model = {(c, code, cat, fraud == "true") for c, code, cat, fraud in rows}
     catalog = {(r.connector, r.code, r.category, r.is_fraud) for r in CATALOG}
 
     assert len(rows) == len(CATALOG) == 18
-    assert seed == catalog
+    assert model == catalog

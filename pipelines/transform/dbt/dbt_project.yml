@@ -143,9 +143,3 @@ models:
 seeds:
   tohaku_lake:
     +schema: core
-    dispute_reason:
-      # Not tagged disp: a second seed load in the same namespace drops and recreates the Iceberg table,
-      # and on Lakekeeper the create right after the drop fails ("Failed to create transaction", see
-      # core/perf_error_group.sql). The lake flow (which excludes tag:disp) loads it once per change.
-      +column_types:
-        is_fraud: boolean

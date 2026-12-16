@@ -18,7 +18,9 @@ from test_dbt_perf import PerfWorld, _profile
 from test_dbt_perf_current import create_events_table
 from test_dbt_recon import SETTINGS, _dbt
 
+from tohaku_lake import trino
 from tohaku_lake.landing.store import ensure_tables, rest_catalog
+from tohaku_lake.sources import qualified
 
 pytestmark = pytest.mark.lake
 
@@ -26,8 +28,6 @@ _T0 = datetime(2026, 4, 1, 3, 0, tzinfo=UTC)  # 10:00 VN on 2026-04-01
 
 
 class DispWorld(PerfWorld):
-    _seeded = False
-
     def refund(self, refund_id: str, at: datetime, **over) -> None:
         values = {
             "refund_id": refund_id,
@@ -68,7 +68,9 @@ class DispWorld(PerfWorld):
         }
         self._write("dispute", {**values, **over}, at=at)
 
-    def build_disp(self, as_of: str) -> None:
+    def build_disp(self, as_of: str, fee_lines: list[tuple] = ()) -> None:
+        """Build the inputs, optionally add chargeback_fee settlement lines (connector, external_ref,
+        batch_id, line_no, fee_minor, delivered_at) to core.settlement_line, then build tag:disp."""
         _dbt(
             self.lake,
             self.target,
@@ -83,9 +85,17 @@ class DispWorld(PerfWorld):
             "+settlement_line",
             variables={"as_of": as_of},
         )
-        if not self._seeded:  # loaded once, like the lake flow (see dbt_project.yml)
-            _dbt(self.lake, self.target, "seed", "--select", "dispute_reason")
-            self._seeded = True
+        for connector, ref, batch, line_no, fee, delivered in fee_lines:
+            at = delivered.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")
+            trino.execute(
+                f"INSERT INTO {qualified('core', 'settlement_line', self.lake.prefix)} "
+                "(connector, settlement_date, batch_id, part, event_type, external_ref, "
+                "fee_total_minor, fee_currency, file_name, line_no, delivered_at) VALUES "
+                f"('{connector}', DATE '{delivered.date()}', '{batch}', 1, 'chargeback_fee', '{ref}', "
+                f"{fee}, 'VND', 'STL-{batch}-{at}', {line_no}, "
+                f"CAST('{at} UTC' AS timestamp(6) with time zone))",
+                SETTINGS.trino_url,
+            )
         _dbt(
             self.lake,
             self.target,
@@ -197,4 +207,23 @@ def test_second_run_unchanged(world: DispWorld) -> None:
     for _ in range(2):
         world.build_disp("2026-04-05")
         snaps.append([world.rows(t, "*", order="1, 2") for t in ("fct_refund", "fct_dispute")])
-    assert snaps[0] == snaps[1] and all(snaps[0])
+    assert [len(t) for t in snaps[0]] == [1, 1]
+    assert snaps[0] == snaps[1]
+
+
+def test_fct_dispute_sums_distinct_fee_lines(world: DispWorld) -> None:
+    world.dispute("d1", _T0)
+    first = datetime(2026, 4, 2, 1, 0, tzinfo=UTC)
+    resent = first + timedelta(hours=5)  # same file again: line 1 must count once
+    world.build_disp(
+        "2026-04-05",
+        fee_lines=[
+            ("ibis", "cd_d1", "B1", 1, 15000, first),
+            ("ibis", "cd_d1", "B1", 2, 5000, first),
+            ("ibis", "cd_d1", "B1", 1, 15000, resent),
+            ("ibis", "cd_other", "B1", 3, 9999, first),
+        ],
+    )
+    assert world.rows("fct_dispute", "fee_status, chargeback_fee_minor, fee_currency") == [
+        ("from_file", 20000, "VND")
+    ]

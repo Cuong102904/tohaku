@@ -63,8 +63,10 @@ latest_mca AS (
   GROUP BY merchant_connector_id
 ),
 
--- settlement_line already keeps only files delivered by as_of; a resent file wins over the older one
-fee AS (
+-- settlement_line already keeps only files delivered by as_of. A resent file repeats the same line:
+-- per line identity (Heron source_line_id; Ibis and Kestrel have none, so batch, part and line number)
+-- the latest delivery wins, then every distinct fee line of the dispute is summed.
+fee_line AS (
   SELECT
     connector,
     external_ref,
@@ -72,6 +74,15 @@ fee AS (
     max_by(fee_currency, delivered_at) AS fee_currency
   FROM {{ ref('settlement_line') }}
   WHERE event_type = 'chargeback_fee'
+  GROUP BY
+    connector,
+    external_ref,
+    COALESCE(source_line_id, batch_id || '|' || CAST(part AS varchar) || '|' || CAST(line_no AS varchar))
+),
+
+fee AS (
+  SELECT connector, external_ref, sum(fee_minor) AS fee_minor, arbitrary(fee_currency) AS fee_currency
+  FROM fee_line
   GROUP BY connector, external_ref
 ),
 

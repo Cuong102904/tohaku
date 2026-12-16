@@ -101,6 +101,7 @@ Theo phương án A ở §4.1.
   - `dispute_stage_at`: lần đầu ở stage `dispute`;
   - `closed_at`: lần đầu vào một trạng thái cuối (won, lost, accepted, expired, cancelled).
 - `challenge_required_by` lấy từ phiên bản hiện tại.
+- Ngày dùng để join (builder chốt 2026-12-16): `is_test` của merchant theo ngày mở vụ (`opened_date_vn`); tỷ giá quy VND theo ngày lên chargeback, chưa lên thì theo ngày mở vụ.
 - Cột `is_chargeback`: đúng khi `dispute_stage_at` không NULL.
 - Cột `month_chargeback_vn`: tháng VN của `dispute_stage_at`.
 - Cột `reason_category` và `is_fraud`: map từ `connector_reason_code` qua seed `seeds/dispute_reason.csv`.
