@@ -116,7 +116,8 @@ DBT_POOL = "dbt_lake"
     # recon and fraud have their own assets: no dbt node may belong to two assets.
     # tag:perf: the performance current-state tables (core.attempt_current, intent_current) run in
     # perf_dbt, not in this eager loading path (spec 2026-12-10-perf-analytics, section 5.0).
-    exclude="tag:recon tag:fraud tag:perf",
+    # tag:disp: the refund/dispute facts and marts run in disp_dbt (S12), likewise.
+    exclude="tag:recon tag:fraud tag:perf tag:disp",
     name="lake_dbt",
     dagster_dbt_translator=TRANSLATOR,
     # Op-level guard for any run of these assets (UI launches carry no job tag): the pool's
@@ -400,4 +401,37 @@ SCHEDULE_STATUS = (
     DefaultScheduleStatus.RUNNING
     if os.environ.get("TOHAKU_DAGSTER_SCHEDULES", "").strip().lower() == "running"
     else DefaultScheduleStatus.STOPPED
+)
+
+
+class DispTranslator(PerfTranslator):
+    """Keys ``core/<model>`` and ``marts/<model>`` of the refund/dispute analytics (S12). No
+    automation condition: they run in ``disp_dbt_job`` (daily), never on a raw commit."""
+
+    def get_group_name(self, dbt_resource_props: dict[str, Any]) -> str:
+        return "disp"
+
+
+DISP_TRANSLATOR = DispTranslator(settings=DagsterDbtTranslatorSettings(enable_asset_checks=False))
+
+
+@dbt_assets(
+    manifest=_ensure_manifest(dbt_project),
+    project=dbt_project,
+    select="tag:disp",
+    name="disp_dbt",
+    dagster_dbt_translator=DISP_TRANSLATOR,
+    pool=RECON_DBT_POOL,
+)
+def disp_dbt(context: AssetExecutionContext, dbt: DbtCliResource, lake: LakeResource) -> Iterator:
+    # Same cut-off as perf: the last complete VN day.
+    variables = recon_dbt_vars(lake.schema_prefix, as_of=perf_as_of())
+    context.log.info(f"disp dbt vars: {variables}")
+    yield from dbt.cli(["build", "--vars", json.dumps(variables)], context=context).stream()
+
+
+disp_dbt_job = define_asset_job(
+    "disp_dbt_job",
+    selection=AssetSelection.assets(disp_dbt).without_checks(),
+    tags=RECON_DBT_RUN_TAGS,
 )

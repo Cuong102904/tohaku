@@ -21,6 +21,8 @@ from .assets_dbt import (
     RECON_DBT_RUN_TAGS,
     SCHEDULE_STATUS,
     dbt_resource,
+    disp_dbt,
+    disp_dbt_job,
     fee_dbt,
     fraud_dbt,
     lake_dbt,
@@ -78,6 +80,16 @@ perf_dbt_daily = ScheduleDefinition(
     default_status=SCHEDULE_STATUS,
 )
 
+# Daily refund/dispute analytics (S12), after perf_dbt_daily: both use the RECON dbt pool (one run
+# at a time), so the offset keeps the second from queueing behind the first.
+disp_dbt_daily = ScheduleDefinition(
+    name="disp_dbt_daily",
+    job=disp_dbt_job,
+    cron_schedule="45 6 * * *",
+    execution_timezone="Asia/Ho_Chi_Minh",
+    default_status=SCHEDULE_STATUS,
+)
+
 # The checks on their own (spec 2026-11-12 section 4.4): a failed dbt run skips the checks it
 # carries, which is exactly when raw_to_events_lag, sink_lag and events_watermark_valid matter.
 # No pool: the checks only read. The checks also stay in lake_dbt_job, so each load reports at once.
@@ -102,6 +114,7 @@ SCHEDULES = [
     lake_checks_schedule,
     recon_dbt_daily,
     perf_dbt_daily,
+    disp_dbt_daily,
     recon_verify_schedule,
     fx_rate_daily_schedule,
 ]
@@ -138,6 +151,7 @@ defs = Definitions(
         fee_dbt,
         recon_mart_dbt,
         perf_dbt,
+        disp_dbt,
         landing_ingest,
         *raw_sources,
     ],
@@ -147,6 +161,7 @@ defs = Definitions(
         recon_dbt_job,
         recon_fee_dbt_job,
         perf_dbt_job,
+        disp_dbt_job,
         recon_verify_job,
         landing_ingest_job,
         fx_rate_daily_job,
