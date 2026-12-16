@@ -26,6 +26,7 @@ from tohaku_sim.world.calendar import add_business_days
 from tohaku_sim.world.connector_cost import CostRow, match_cost
 from tohaku_sim.world.connectors import connector_transaction_id
 from tohaku_sim.writers.answers import write_settle_answers
+from tohaku_sim.writers.disp_answers import append_chargeback_fees, chargeback_fees
 from tohaku_sim.writers.kestrel_sdr import (
     COMPANY_ACCOUNT,
     SDR_COLUMNS,
@@ -556,6 +557,7 @@ def write_kestrel_answers(answers_dir: Path, planned: Sequence[KestrelPlanned], 
     reserve = [
         [v, m, entry, day.isoformat(), ref, str(amount), "VND"] for m, entry, day, ref, amount in sorted(files.reserve_rows)
     ]
+    append_chargeback_fees(answers_dir, "kestrel", chargeback_fees("kestrel", files.specs))
     return write_settle_answers(
         answers_dir, files.breaks, files.file_events, files.specs, planned,
         connector="kestrel", d3_late=files.d4, scenario="D4", file_name_fn=files.file_name,

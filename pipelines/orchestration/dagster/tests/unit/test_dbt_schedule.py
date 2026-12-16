@@ -336,3 +336,28 @@ def test_recon_mart_dbt_builds_with_the_as_of_of_the_last_committed_recon_run(mo
     import json
 
     assert json.loads(calls[0][2])["as_of"] == "2026-04-06"
+
+
+# -- disp_dbt (spec S12 refund/dispute analytics) --------------------------------------------------
+
+
+def test_disp_assets_disjoint():
+    from tohaku_lake.assets_dbt import disp_dbt, fee_dbt, perf_dbt, recon_mart_dbt
+
+    disp_keys = set(disp_dbt.keys)
+    assert disp_keys
+    for other in (perf_dbt, fee_dbt, recon_mart_dbt, lake_dbt):
+        assert not disp_keys & set(other.keys)
+    assert {spec.group_name for spec in disp_dbt.specs} == {"disp"}
+    assert all(spec.automation_condition is None for spec in disp_dbt.specs)
+
+
+def test_disp_schedule_registered():
+    from tohaku_lake.assets_dbt import RECON_DBT_RUN_TAGS
+    from tohaku_lake.definitions import defs, disp_dbt_daily, perf_dbt_daily
+
+    assert disp_dbt_daily in defs.schedules
+    assert disp_dbt_daily.job_name == "disp_dbt_job"
+    assert disp_dbt_daily.cron_schedule != perf_dbt_daily.cron_schedule
+    assert disp_dbt_daily.execution_timezone == "Asia/Ho_Chi_Minh"
+    assert dict(defs.resolve_job_def("disp_dbt_job").tags) == RECON_DBT_RUN_TAGS

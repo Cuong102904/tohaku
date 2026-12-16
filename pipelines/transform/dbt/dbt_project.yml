@@ -25,6 +25,9 @@ vars:
   #   schema_prefix: prefix of every namespace and of the raw source; tests use test_<run_id>_.
   # Required for tag:recon models, no default (must be passed explicitly as YYYY-MM-DD):
   #   as_of: VN reporting date (Asia/Ho_Chi_Minh); enforced by require_as_of().
+  # Chargeback-rate levels of KPI-DISP-02 (card network monitoring thresholds, spec 2026-12-15 §5.4).
+  disp_warning_rate: 0.0065
+  disp_breach_rate: 0.009
 
 models:
   tohaku_lake:
@@ -132,6 +135,21 @@ models:
         kpi_recon_05:
           +materialized: view
         recon_break_list:
+          +materialized: view
+      # Refund and dispute marts (spec 2026-12-15-disp-analytics): facts rebuilt in full from stg_*.
+      disp:
+        +tags: ['disp']
+        kpi_disp_01:
+          +materialized: view
+        kpi_disp_02:
+          +materialized: view
+        kpi_disp_03:
+          +materialized: view
+        kpi_disp_04:
+          +materialized: view
+        kpi_disp_05:
+          +materialized: view
+        dispute_work_list:
           +materialized: view
 
 seeds:
