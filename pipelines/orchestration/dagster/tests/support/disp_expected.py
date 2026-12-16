@@ -122,6 +122,40 @@ def _first_at(versions: list[dict[str, str]], pred) -> datetime | None:
     return next((_ts(v["at_utc"]) for v in versions if pred(v)), None)
 
 
+def _fees(answers_dir: Path, as_of: date) -> dict[tuple[str, str], tuple[int, str]]:
+    """``(connector, connector_dispute_id) -> (fee_minor, fee_currency)`` as fct_dispute.sql sees it: files
+    delivered before the cut-off; for Ibis and Kestrel only the latest file of a (batch, part), as
+    core.settlement_line keeps it; per line identity the latest delivery; the lines of a dispute summed."""
+    cut = _cutoff(as_of)
+    rows = [
+        r
+        for r in _read(answers_dir / "settle" / "disp_chargeback_fee_expected.csv")
+        if _ts(r["delivered_at_utc"]) < cut
+    ]
+
+    def file_key(r: dict[str, str]) -> tuple[str, str]:
+        batch, part, _ = r["line_id"].split("|")
+        return r["connector"], f"{batch}|{part}"
+
+    latest_file: dict[tuple[str, str], datetime] = {}
+    for r in rows:
+        if r["connector"] != "heron":
+            k = file_key(r)
+            latest_file[k] = max(
+                latest_file.get(k, _ts(r["delivered_at_utc"])), _ts(r["delivered_at_utc"])
+            )
+    lines: dict[tuple[str, str, str], dict[str, str]] = {}
+    for r in sorted(rows, key=lambda r: _ts(r["delivered_at_utc"])):
+        if r["connector"] != "heron" and _ts(r["delivered_at_utc"]) < latest_file[file_key(r)]:
+            continue
+        lines[(r["connector"], r["connector_dispute_id"], r["line_id"])] = r
+    out: dict[tuple[str, str], tuple[int, str]] = {}
+    for (connector, dispute, _), r in lines.items():
+        prev = out.get((connector, dispute), (0, r["fee_currency"]))
+        out[(connector, dispute)] = (prev[0] + int(r["fee_minor"]), prev[1])
+    return out
+
+
 def expected_facts(
     answers_dir: Path, as_of: date, landing_dir: Path | None = None
 ) -> tuple[list[dict], list[dict]]:
@@ -138,7 +172,7 @@ def expected_facts(
         answers_dir / "disp_refund_versions.csv", ("merchant_id", "refund_id"), as_of
     ).items():
         last = vs[-1]
-        # GIVEN: created_at is the time of the INSERT version
+        # the simulator's refund INSERT sets created_at to its event time (behavior/post_capture.py)
         created_at = _ts(vs[0]["at_utc"])
         success_at = _first_at(vs, lambda v: v["refund_status"] == "success")
         if _is_test(profiles, merchant_id, _vn(success_at or created_at)):
@@ -163,14 +197,7 @@ def expected_facts(
             }
         )
 
-    fees: dict[tuple[str, str], tuple[int, str]] = {}
-    for r in _read(answers_dir / "settle" / "disp_chargeback_fee_expected.csv"):
-        # shortcut: settlement_date stands in for the delivery date, exact while files are not delivered late
-        if date.fromisoformat(r["settlement_date"]) <= as_of:
-            fees[(r["connector"], r["connector_dispute_id"])] = (
-                int(r["fee_minor"]),
-                r["fee_currency"],
-            )
+    fees = _fees(answers_dir, as_of)
     reasons = _reasons()
 
     disputes = []

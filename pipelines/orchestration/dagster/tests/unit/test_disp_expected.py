@@ -92,7 +92,12 @@ def _dispute(did: str, stage: str, status: str, deadline: str, at: str) -> list[
     ]
 
 
-def _world(tmp_path: Path, refunds: list[list[str]], disputes: list[list[str]]) -> Path:
+def _world(
+    tmp_path: Path,
+    refunds: list[list[str]],
+    disputes: list[list[str]],
+    fees: list[list[str]] = (),
+) -> Path:
     answers = tmp_path / "answers"
     _csv(answers / "disp_refund_versions.csv", _REFUND, refunds)
     _csv(answers / "disp_dispute_versions.csv", _DISPUTE, disputes)
@@ -105,8 +110,10 @@ def _world(tmp_path: Path, refunds: list[list[str]], disputes: list[list[str]]) 
             "fee_minor",
             "fee_currency",
             "settlement_date",
+            "delivered_at_utc",
+            "line_id",
         ],
-        [],
+        list(fees),
     )
     _csv(
         answers / "money_events" / "2026-04-01.csv.gz",
@@ -245,3 +252,35 @@ def test_fee_pending_when_absent(tmp_path):
         None,
         7000,
     )
+
+
+def _fee(fee: str, delivered: str, line_id: str = "7|1|2") -> list[str]:
+    return ["1", "kestrel", "c_d1", fee, "VND", "2026-04-02", delivered, line_id]
+
+
+_CB = [
+    _dispute("d1", "dispute", "dispute_opened", "", "2026-04-01T03:00:00Z"),
+    _dispute("d1", "dispute", "dispute_lost", "", "2026-04-03T03:00:00Z"),
+]
+
+
+def test_late_fee_pending_until_delivered(tmp_path):
+    # delivered 18:00 UTC on 04-10 = 01:00 VN on 04-11
+    answers = _world(tmp_path, [], _CB, [_fee("300", "2026-04-10T18:00:00Z")])
+    _, (before,) = expected_facts(answers, date(2026, 4, 10))
+    _, (after,) = expected_facts(answers, date(2026, 4, 11))
+    assert (before["fee_status"], before["chargeback_fee_minor"]) == ("pending_file", None)
+    assert (after["fee_status"], after["chargeback_fee_minor"]) == ("from_file", 300)
+
+
+def test_resent_fee_line_uses_latest_delivery(tmp_path):
+    fees = [
+        _fee("300", "2026-04-02T03:00:00Z"),
+        _fee("350", "2026-04-04T03:00:00Z"),
+        _fee("20", "2026-04-04T03:00:00Z", line_id="7|1|3"),
+    ]
+    answers = _world(tmp_path, [], _CB, fees)
+    _, (fact,) = expected_facts(answers, date(2026, 4, 10))
+    assert fact["chargeback_fee_minor"] == 370
+    (row,) = expected_kpis(answers, date(2026, 4, 10))["kpi_disp_05"]
+    assert (row["chargeback_fee_vnd"], row["lost_amount_vnd"]) == (370, 7370)
