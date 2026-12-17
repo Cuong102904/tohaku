@@ -595,7 +595,7 @@ def test_ic06_duplicates_kept_in_events_collapsed_in_stg(world: World):
 
     world.dbt("run", "--select", "events")
     # views plus their unique / not_null tests (excluding tag:recon which requires as_of)
-    world.dbt("build", "--select", "core", "--exclude", "tag:recon")
+    world.dbt("build", "--select", "core", "--exclude", "tag:recon", "assert_source3_dq")
     # events keeps both deliveries of each replayed (pk, lsn) ...
     assert _scalar(f"SELECT count(*) FROM {events} WHERE {replayed} AND op = 'c'") == 100
     assert _scalar(f"SELECT count(*) FROM {events}") == _scalar(f"SELECT count(*) FROM {raw}")

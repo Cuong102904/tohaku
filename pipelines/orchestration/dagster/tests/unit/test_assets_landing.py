@@ -600,6 +600,19 @@ def test_ibis_file_age_uses_given_now_and_latest_calendar() -> None:
         ibis_file_age_business_days(datetime(2026, 5, 4, 3, 0), newest_file, calendar_rows)
 
 
+def test_lake_dbt_creates_landing_tables_on_a_fresh_lake(monkeypatch) -> None:
+    from tohaku_lake import assets_dbt
+    from tohaku_lake.resources import LakeResource
+
+    calls = []
+    monkeypatch.setattr(assets_dbt.store, "rest_catalog", lambda **kw: ("catalog", kw))
+    monkeypatch.setattr(assets_dbt.store, "ensure_tables", lambda c, ns: calls.append((c, ns)))
+    lake = LakeResource.from_settings(schema_prefix="p_")
+    assets_dbt.ensure_landing_tables(lake)
+    assert len(calls) == 1 and calls[0][1] == lake.namespace("raw")
+    assert calls[0][0][1]["lakekeeper_url"] == lake.lakekeeper_url
+
+
 def test_freshness_per_source_with_fake_now() -> None:
     """Every contract source: past SLA is ERROR, within SLA passes (Monday 2026-05-04 10:00 VN)."""
     from dagster import AssetCheckSeverity

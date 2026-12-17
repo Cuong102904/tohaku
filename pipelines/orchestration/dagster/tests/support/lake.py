@@ -5,6 +5,7 @@ from urllib.parse import quote
 
 import httpx
 
+from tohaku_lake.landing.store import ensure_tables, rest_catalog
 from tohaku_lake.settings import Settings
 
 from .runid import require_run_id
@@ -54,6 +55,9 @@ class LakeFixture:
             )
             if response.status_code != 409:  # 409: already exists
                 response.raise_for_status()
+        # core reads the landing tables (fx_rate, mcc, merchant_*), which landing_ingest creates
+        # in a real lake: create them empty so every test can build core.
+        ensure_tables(rest_catalog(lakekeeper_url=self._url), self.raw_namespace)
 
     def drop_namespaces(self) -> None:
         """Purge every table and view of this run's namespaces, then the namespaces."""

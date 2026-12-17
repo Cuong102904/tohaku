@@ -33,6 +33,7 @@ from dagster_dbt import (
 )
 
 from . import trino
+from .landing import store
 from .resources import LakeResource
 from .schema_contract import assert_contract
 
@@ -109,6 +110,12 @@ def dbt_vars(schema_prefix: str) -> dict[str, str]:
 DBT_POOL = "dbt_lake"
 
 
+def ensure_landing_tables(lake: LakeResource) -> None:
+    """core reads the landing tables; create them empty if landing_ingest never ran (fresh lake)."""
+    catalog = store.rest_catalog(lakekeeper_url=lake.lakekeeper_url, warehouse=lake.warehouse)
+    store.ensure_tables(catalog, lake.namespace("raw"))
+
+
 @dbt_assets(
     manifest=_ensure_manifest(dbt_project),
     project=dbt_project,
@@ -125,6 +132,7 @@ DBT_POOL = "dbt_lake"
     pool=DBT_POOL,
 )
 def lake_dbt(context: AssetExecutionContext, dbt: DbtCliResource, lake: LakeResource) -> Iterator:
+    ensure_landing_tables(lake)
     variables = dbt_vars(lake.schema_prefix)
     context.log.info(f"dbt vars: {variables}")
     assert_contract(lake, DBT_PROJECT_DIR)  # raises SchemaContractError before dbt touches events
