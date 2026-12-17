@@ -5,8 +5,9 @@
 # nothing is written outside .venv/ and uv caches. It answers one question:
 # "is the repo green right now, and what can I not verify without the source?"
 #
-# Usage: scripts/init.sh [--quick]
-#   --quick   skip unit tests (tool and lockfile checks only)
+# Usage: scripts/init.sh [--quick] [--install-hooks]
+#   --quick          skip unit tests (tool and lockfile checks only)
+#   --install-hooks  configure local .githooks/ via scripts/setup-hooks.sh before checking
 #
 # Exit code: 0 when every CRITICAL check passes, 1 otherwise. BLOCKED and
 # WARN items never fail the run; they are listed so nobody mistakes them for PASS.
@@ -14,7 +15,17 @@ set -uo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 quick=0
-[[ ${1:-} == "--quick" ]] && quick=1
+install_hooks=0
+for arg in "$@"; do
+  case "$arg" in
+    --quick) quick=1 ;;
+    --install-hooks) install_hooks=1 ;;
+  esac
+done
+
+if ((install_hooks == 1)); then
+  "$root/scripts/setup-hooks.sh"
+fi
 
 pass=0 fail=0 warn=0 blocked=0
 report=()
@@ -70,6 +81,13 @@ if [[ -n $(git -C "$root" status --porcelain 2>/dev/null) ]]; then
   record WARN "git: working tree" "uncommitted changes present (agents must not overwrite them)"
 else
   record PASS "git: working tree" "clean"
+fi
+
+hooks_path=$(git -C "$root" config --get core.hooksPath 2>/dev/null || true)
+if [[ "$hooks_path" == ".githooks" ]]; then
+  record PASS "git: hooksPath" ".githooks"
+else
+  record WARN "git: hooksPath" "not configured (run: scripts/setup-hooks.sh or scripts/init.sh --install-hooks)"
 fi
 
 if [[ -f $root/.env ]]; then

@@ -16,7 +16,7 @@ Giai đoạn đầu của dự án thật: hoàn thiện nghiệp vụ và logic
 
 - Không có lựa chọn "chỉ dành cho POC". Nếu một thiết lập tạm thời buộc phải dùng ở local, ghi rõ nó là gì, vì sao, và môi trường thật phải làm gì; không để nó trở thành mặc định.
 - Mọi bước pipeline idempotent, chịu được dữ liệu trùng, đến muộn và file gửi lại (`docs/decisions/006` mục 3). Xử lý cả đường lỗi, không chỉ đường thuận.
-- Trước khi báo xong, chạy `scripts/check-gates.sh` (agent nào cũng chạy được; Claude Code tự chạy qua Stop hook). Lỗi in ra đã nêu cách sửa. Quy tắc nào phải nhắc lần thứ hai thì biến thành kiểm tra tự động (lint, test, CI), không thêm văn bản ở đây. Ranh giới import simulator và nền tảng nằm ở `banned-api` trong `pyproject.toml` từng project; CI (`security.yml`, `lake.yml`, `simulator.yml`) là lớp chặn cuối, độc lập với agent.
+- Trước khi báo xong, chạy `scripts/check-gates.sh` (agent nào cũng chạy được; Claude Code tự chạy qua Stop hook; git `pre-commit` hook trong `.githooks/` tự chạy sau khi cài bằng `scripts/setup-hooks.sh` hoặc `scripts/init.sh --install-hooks`). Lỗi in ra đã nêu cách sửa. Quy tắc nào phải nhắc lần thứ hai thì biến thành kiểm tra tự động (lint, test, CI), không thêm văn bản ở đây. Ranh giới import simulator và nền tảng nằm ở `banned-api` trong `pyproject.toml` từng project; CI (`security.yml`, `lake.yml`, `simulator.yml`) là lớp chặn cuối, độc lập với agent.
 - Có hợp đồng dữ liệu (schema, kiểm tra toàn vẹn, kiểm tra tương thích khi nguồn đổi) cho mỗi nguồn đầu vào.
 - Có test tự động cho từng lát và test toàn tuyến; độ đúng của đối soát và phí được kiểm bằng đáp án của simulator.
 - Secret không nằm trong repo; không để dữ liệu nhạy cảm vào lake.
@@ -29,7 +29,7 @@ Giai đoạn đầu của dự án thật: hoàn thiện nghiệp vụ và logic
 3. Đưa 2–4 phương án, trong đó có "dùng tính năng sẵn có của công cụ" và "giữ nguyên". Mỗi phương án nêu cách hoạt động, chi phí vận hành, rủi ro dữ liệu, độ phức tạp; kết thúc bằng khuyến nghị.
 4. Mỗi thiết kế dữ liệu trả lời: idempotent không, chạy lại và backfill thế nào, dữ liệu đến muộn và schema đổi ra sao, múi giờ (ngày VN so với UTC), kiểm chứng bằng phép kiểm tra nào, đáp án kiểm chứng có độc lập với code được kiểm không.
 5. Không thêm abstraction, config hay tầng mới khi chưa có yêu cầu cụ thể cần nó.
-6. Sau khi ghi spec hoặc plan vào `docs/superpowers/`, cho subagent `plan-critic` (`.claude/agents/plan-critic.md`) review rồi sửa mọi BLOCKER và MAJOR trước khi trình bày. Claude Code tự nhắc việc này qua hook `.claude/hooks/review-plan.sh`; agent khác đọc file prompt đó và làm tay.
+6. Sau khi ghi spec hoặc plan vào `docs/superpowers/`, cho subagent `plan-critic` (`docs/agents/plan-critic.md`, symlink tại `.claude/agents/plan-critic.md`) review rồi sửa mọi BLOCKER và MAJOR trước khi trình bày. Claude Code tự nhắc việc này qua hook `.claude/hooks/review-plan.sh`; agent khác đọc file prompt đó và làm tay.
 
 7. Mỗi model dbt mới hoặc đổi logic phải có test tích hợp trong `pipelines/orchestration/dagster/tests/integration/test_dbt_*.py` chạy model hai lần liền và khẳng định lần hai không đổi kết quả (mẫu: `test_second_run_without_new_input_merges_zero_rows`). Cổng `scripts/check-gates.sh` chỉ chạy `dbt parse` offline; test tích hợp cần stack `lake` nên chạy ở CI `lake-integration` hoặc tay.
 
