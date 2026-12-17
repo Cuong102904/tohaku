@@ -758,3 +758,155 @@ tests:
               summary: 'API VCB trả dữ liệu cũ (stale) liên tiếp 2 ngày làm việc'
               runbook: 'Kiểm tra trường Date trong phản hồi API Vietcombank của fx_rate_daily_job'
 
+
+  # Readiness of recon + fee (recon_fee_dbt_job, 06:15 VN). eval_time counts from epoch 0 =
+  # 07:00 VN on 1970-01-01, so VN midnight of that day is -25200 and of the next day is 61200.
+  # Ca A: last success before VN midnight (-30000) -> warning from 07:00 VN, critical from 08:00 VN.
+  # Ca C: same series at 00:30 VN next day (17h30m): night window, nothing fires; the 16h50m
+  # (23:50 VN) control proves the series is still alive there.
+  - interval: 1m
+    input_series:
+      - series: 'tohaku_lake_job_last_success_timestamp_seconds{job="recon_fee_dbt_job"}'
+        values: '-30000x1100'
+      - series: 'tohaku_lake_exporter_up'
+        values: '1x1100'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: ReconFeeNotReadyBy07
+        exp_alerts:
+          - exp_labels: {job: recon_fee_dbt_job, severity: warning}
+            exp_annotations: &recon_fee_not_ready
+              summary: 'Đối soát và phí của ngày hôm qua chưa có (recon_fee_dbt_job chưa thành công từ nửa đêm VN)'
+              runbook: 'Nếu LakeLandingStale hoặc check landing_fresh_ibis cũng đỏ: chưa có file Ibis, liên hệ acquirer. Nếu không: xem run recon_fee_dbt_job gần nhất trong Dagster (lịch recon_dbt_daily 06:15 VN)'
+      - eval_time: 30m
+        alertname: ReconFeeNotReadyBy08
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: ReconFeeNotReadyBy07
+        exp_alerts:
+          - exp_labels: {job: recon_fee_dbt_job, severity: warning}
+            exp_annotations: *recon_fee_not_ready
+      - eval_time: 90m
+        alertname: ReconFeeNotReadyBy08
+        exp_alerts:
+          - exp_labels: {job: recon_fee_dbt_job, severity: critical}
+            exp_annotations: *recon_fee_not_ready
+      - eval_time: 16h50m
+        alertname: ReconFeeNotReadyBy07
+        exp_alerts:
+          - exp_labels: {job: recon_fee_dbt_job, severity: warning}
+            exp_annotations: *recon_fee_not_ready
+      - eval_time: 17h30m
+        alertname: ReconFeeNotReadyBy07
+        exp_alerts: []
+      - eval_time: 17h30m
+        alertname: ReconFeeNotReadyBy08
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: ReconFeeNeverSucceeded
+        exp_alerts: []
+
+  # Ca B: success at 06:15 VN today (-2700, after VN midnight -25200): ready, nothing fires.
+  # The next day the threshold moves to VN midnight 61200: at 00:00 VN (17h) still silent (night
+  # window), at 07:30 / 08:30 VN (24h30m / 25h30m) the same old success is late again.
+  - interval: 1m
+    input_series:
+      - series: 'tohaku_lake_job_last_success_timestamp_seconds{job="recon_fee_dbt_job"}'
+        values: '-2700x1600'
+      - series: 'tohaku_lake_exporter_up'
+        values: '1x1600'
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: ReconFeeNotReadyBy07
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: ReconFeeNotReadyBy08
+        exp_alerts: []
+      - eval_time: 17h
+        alertname: ReconFeeNotReadyBy07
+        exp_alerts: []
+      - eval_time: 24h30m
+        alertname: ReconFeeNotReadyBy07
+        exp_alerts:
+          - exp_labels: {job: recon_fee_dbt_job, severity: warning}
+            exp_annotations: *recon_fee_not_ready
+      - eval_time: 24h30m
+        alertname: ReconFeeNotReadyBy08
+        exp_alerts: []
+      - eval_time: 25h30m
+        alertname: ReconFeeNotReadyBy08
+        exp_alerts:
+          - exp_labels: {job: recon_fee_dbt_job, severity: critical}
+            exp_annotations: *recon_fee_not_ready
+
+  # Exporter down while the job is late: the series is stale anyway, but even with a stale-free
+  # series no readiness alert fires (LakeDagsterExporterDown covers this), so no misleading mail.
+  - interval: 1m
+    input_series:
+      - series: 'tohaku_lake_job_last_success_timestamp_seconds{job="recon_fee_dbt_job"}'
+        values: '-30000x100'
+      - series: 'tohaku_lake_exporter_up'
+        values: '0x100'
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: ReconFeeNotReadyBy07
+        exp_alerts: []
+      - eval_time: 90m
+        alertname: ReconFeeNotReadyBy08
+        exp_alerts: []
+
+  # Ca D: the job never succeeded while the exporter is up: pending at 5m, firing after for: 15m.
+  - interval: 1m
+    input_series:
+      - series: 'tohaku_lake_exporter_up'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ReconFeeNeverSucceeded
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: ReconFeeNeverSucceeded
+        exp_alerts:
+          - exp_labels: {job: recon_fee_dbt_job, severity: warning, reason: never_succeeded}
+            exp_annotations:
+              summary: 'recon_fee_dbt_job chưa từng thành công (exporter Dagster vẫn chạy)'
+              runbook: 'Kiểm lịch recon_dbt_daily đã bật chưa (TOHAKU_DAGSTER_SCHEDULES) và run recon_fee_dbt_job gần nhất'
+
+  # Ca E: exporter down: absence of the series means nothing, so no never-succeeded alert.
+  - interval: 1m
+    input_series:
+      - series: 'tohaku_lake_exporter_up'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: ReconFeeNeverSucceeded
+        exp_alerts: []
+
+  # The delivery path itself: Alertmanager down for 5 minutes, or an email that failed to send.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="alertmanager", instance="alertmanager:9093"}'
+        values: '0x10'
+      - series: 'alertmanager_notifications_failed_total{integration="email", instance="alertmanager:9093", job="alertmanager"}'
+        values: '0 0 0 1 1 1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: AlertmanagerDown
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: AlertmanagerDown
+        exp_alerts:
+          - exp_labels: {job: alertmanager, instance: 'alertmanager:9093', severity: critical}
+            exp_annotations:
+              summary: 'Alertmanager không scrape được trong 5 phút: không có email cảnh báo nào được gửi'
+              runbook: 'docker compose --profile monitoring ps alertmanager; xem log alertmanager. Trong lúc này chỉ xem alert trên Prometheus/Grafana'
+      - eval_time: 2m
+        alertname: AlertEmailFailing
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: AlertEmailFailing
+        exp_alerts:
+          - exp_labels: {job: alertmanager, instance: 'alertmanager:9093', integration: email, severity: critical}
+            exp_annotations:
+              summary: 'Alertmanager gửi email thất bại trong 15 phút qua'
+              runbook: 'Xem log alertmanager (lỗi SMTP: smarthost, TLS, mật khẩu trong /run/secrets/alertmanager-smtp-password). Email về lỗi này có thể không tới: xem trên Prometheus/Grafana'

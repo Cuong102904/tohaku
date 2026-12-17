@@ -1,0 +1,38 @@
+# LOCAL ONLY (spec 2026-12-15-alert-email-delivery §5.3): mail goes to Mailpit, a fake inbox with
+# no TLS and a placeholder address. Production mounts its own file through TOHAKU_ALERTMANAGER_CONFIG:
+# a real SMTP smarthost, require_tls: true, auth_username and
+# auth_password_file: /run/secrets/alertmanager-smtp-password, real recipients.
+global:
+  smtp_smarthost: mailpit:1025
+  smtp_from: tohaku-alerts@tohaku.local
+  smtp_require_tls: false
+
+templates: [/etc/alertmanager/email.tmpl]
+
+route:
+  receiver: email
+  group_by: [alertname]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    # Only for the delivery smoke test (infra/monitoring/tests): one group per run, sent at once.
+    - matchers: [alertname="TohakuEmailSmokeTest"]
+      receiver: email
+      group_by: [alertname, run_id]
+      group_wait: 0s
+      group_interval: 10s
+
+receivers:
+  - name: email
+    email_configs:
+      - to: alerts@tohaku.local
+        send_resolved: true
+        headers:
+          Subject: '{{ template "tohaku.subject" . }}'
+
+# After 08:00 VN one mail is enough: the critical alert mutes its own 07:00 warning.
+inhibit_rules:
+  - source_matchers: [alertname="ReconFeeNotReadyBy08"]
+    target_matchers: [alertname="ReconFeeNotReadyBy07"]
+    equal: [job]
