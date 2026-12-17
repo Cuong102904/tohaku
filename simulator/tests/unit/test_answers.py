@@ -107,7 +107,11 @@ def test_write_heron_answers_into_its_own_folder(tmp_path):
     out = write_heron_answers(tmp_path, planned, specs, breaks, events)
     assert out == tmp_path / "settle" / "heron"
     assert {p.name for p in out.iterdir()} == {
-        "recon_breaks.csv", "file_events.csv", "settlement_expected.csv.gz", "scenarios.csv",
+        "recon_breaks.csv",
+        "file_events.csv",
+        "settlement_expected.csv.gz",
+        "scenarios.csv",
+        "fee_expected.csv",
     }
     assert not (tmp_path / "settle" / "heron.tmp").exists()
     with gzip.open(out / "settlement_expected.csv.gz", "rt", encoding="utf-8", newline="") as f:

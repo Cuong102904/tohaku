@@ -143,9 +143,14 @@ def test_marts_and_current_tables_expire_like_the_others():
     from tohaku_lake.maintenance import CURRENT_TABLES, MART_TABLES
 
     assert set(CURRENT_TABLES) == {"attempt_current", "intent_current"}
-    assert {"fct_payment_attempt", "fct_payment_order", "fee_cost", "fee_variance"} == set(
-        MART_TABLES
-    )
+    assert {
+        "fct_payment_attempt",
+        "fct_payment_order",
+        "fee_cost",
+        "fee_variance",
+        "fee_revenue",
+        "fee_margin_daily",
+    } == set(MART_TABLES)
     statements = expire_sql("marts", "fct_payment_attempt", "7d", "p_")
     assert statements[0].startswith(
         'ALTER TABLE iceberg.p_marts."fct_payment_attempt" EXECUTE expire_snapshots'

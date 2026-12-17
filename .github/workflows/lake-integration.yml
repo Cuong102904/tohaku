@@ -132,6 +132,7 @@ jobs:
           tests/integration/test_money_event_recon_e2e.py
           tests/integration/test_settlement_three_connectors_e2e.py
           tests/integration/test_dbt_fee.py
+          tests/integration/test_dbt_fee_variance.py
           tests/integration/test_dbt_fee_answers.py
           tests/integration/test_dbt_perf_current.py
           tests/integration/test_dbt_perf.py

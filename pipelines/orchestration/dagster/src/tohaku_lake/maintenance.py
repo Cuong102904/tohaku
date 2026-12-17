@@ -33,7 +33,14 @@ SNAPSHOT_RETENTION = "7d"
 # The marts are replaced on every run (CREATE OR REPLACE): compacting a table that is replaced
 # anyway is useless and can conflict with the replace, so they only expire snapshots.
 CURRENT_TABLES = ("attempt_current", "intent_current")
-MART_TABLES = ("fct_payment_attempt", "fct_payment_order", "fee_cost", "fee_variance")
+MART_TABLES = (
+    "fct_payment_attempt",
+    "fct_payment_order",
+    "fee_cost",
+    "fee_variance",
+    "fee_revenue",
+    "fee_margin_daily",
+)
 # raw keeps every snapshot back to the events watermark (spec 2026-11-12 section 3.1): never
 # below the catalog minimum, never above 30 days (past that, dbt has been down for a month and
 # alerts fired long ago; the watermark is then expired and --full-refresh rebuilds events).

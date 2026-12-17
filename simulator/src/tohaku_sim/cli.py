@@ -41,6 +41,7 @@ from tohaku_sim.trace import db_final_states, find_order, format_trace, read_run
 from tohaku_sim.world.fx_rate import backfill_vcb_rates
 from tohaku_sim.world.init_events import build_init_events
 from tohaku_sim.world.mcc import load_or_fetch_mcc
+from tohaku_sim.world.merchant_ref import build_merchant_pricing, build_merchant_profiles
 from tohaku_sim.writers.answers import (
     DuplicateCharges,
     EventCounter,
@@ -404,6 +405,8 @@ def _settle(args: argparse.Namespace) -> int:
 
     ref_as_of = first_event_date(results["ibis"][0]) or cfg.window_start
     ref_paths = export_reference(args.landing_dir, ref_as_of)
+    pricing_rows = build_merchant_pricing(cfg)
+    profile_rows = build_merchant_profiles(cfg)
 
     summary = []
     for c in connectors:
@@ -415,15 +418,38 @@ def _settle(args: argparse.Namespace) -> int:
                      lambda s: render_stl(s.settlement_date, s.part, s.lines, truncate_after=s.truncate_after),
                      args.all_deliveries)
             append_chargeback_fees(args.answers_dir, "ibis", chargeback_fees("ibis", specs))
-            write_settle_answers(args.answers_dir, breaks, file_events, specs, planned, d3_late=sorted(extra))
+            write_settle_answers(
+                args.answers_dir,
+                breaks,
+                file_events,
+                specs,
+                planned,
+                d3_late=sorted(extra),
+                pricing_rows=pricing_rows,
+                profile_rows=profile_rows,
+            )
         elif c == "kestrel":
             _deliver(out, specs, lambda s, files=extra: files.file_name(s.settlement_date, s.part),
                      lambda s: render_sdr(s.lines, truncate_after=s.truncate_after), args.all_deliveries)
-            write_kestrel_answers(args.answers_dir, planned, extra)
+            write_kestrel_answers(
+                args.answers_dir,
+                planned,
+                extra,
+                pricing_rows=pricing_rows,
+                profile_rows=profile_rows,
+            )
         else:
             _deliver(out, specs, lambda s: s.file_name, lambda s: render_heron(s.lines).encode("utf-8"),
                      args.all_deliveries)
-            write_heron_answers(args.answers_dir, planned, specs, breaks, file_events)
+            write_heron_answers(
+                args.answers_dir,
+                planned,
+                specs,
+                breaks,
+                file_events,
+                pricing_rows=pricing_rows,
+                profile_rows=profile_rows,
+            )
         summary.append(f"{c}: {len(planned)} money events, {len(specs)} deliveries, {len(breaks)} breaks")
 
     write_recon_meta(args.answers_dir, [s.delivered_at for c in connectors for s in results[c][1]])

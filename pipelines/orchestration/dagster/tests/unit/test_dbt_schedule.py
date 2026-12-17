@@ -196,9 +196,15 @@ def test_fee_marts_are_their_own_asset_and_not_part_of_recon_dbt():
     from tohaku_lake.assets_dbt import fee_dbt, recon_dbt
 
     fee_keys = {key.to_user_string() for key in fee_dbt.keys}
-    assert fee_keys == {"marts/fee_cost", "marts/fee_variance"}
+    assert fee_keys == {
+        "marts/fee_cost",
+        "marts/fee_variance",
+        "marts/fee_revenue",
+        "marts/fee_margin_daily",
+    }
     # recon_dbt selects tag:recon; a mart failure must never block record_recon_run
     assert not any(key.path[0] == "marts" for key in recon_dbt.keys)
+    assert not (set(recon_dbt.keys) & set(fee_dbt.keys))
 
 
 def test_fee_marts_have_no_automation_condition():
@@ -217,7 +223,15 @@ def test_recon_fee_job_runs_recon_first_and_carries_the_recon_tags():
 
     resolved = defs.resolve_job_def("recon_fee_dbt_job")
     graph_assets = {key.to_user_string() for key in resolved.asset_layer.executable_asset_keys}
-    assert {"core/recon_internal", "marts/fee_cost", "marts/fee_variance"} <= graph_assets
+    assert {
+        "core/recon_internal",
+        "marts/fee_cost",
+        "marts/fee_variance",
+        "marts/fee_revenue",
+        "marts/fee_margin_daily",
+    } <= graph_assets
+    fee_deps = next(deps for node, deps in resolved.dependencies.items() if node.name == "fee_dbt")
+    assert any(dep.node == "recon_dbt" for dep in fee_deps.values())
 
 
 def test_fee_dbt_reads_the_as_of_of_the_latest_recon_run(monkeypatch):
