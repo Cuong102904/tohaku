@@ -354,6 +354,8 @@ Trạng thái attempt khi bị từ chối: `failure` (85%) hoặc `authorizatio
 | **[bổ sung]** Interchange downgrade (Kestrel) | Capture muộn hơn **48 giờ** sau authorize (capture thủ công muộn, attempt treo được giải quyết muộn ở §4.8) bị tính interchange **× 1,5**. Tổng phí cao hơn biểu phí `connector_cost`, nhưng có lý do. Ghi vào `recon_breaks` với loại `fee_downgrade`, nhóm "lệch có giải thích", tách khỏi "lệch phí" ở §10.1 |
 | Khóa ghép | `connector_transaction_id` của attempt có dạng riêng cho từng connector: Kestrel 16 ký tự chữ và số, Heron `ch_` + 24 ký tự, Ibis 17 ký tự chữ và số |
 
+**[bổ sung 2026-12-10]** Phí refund bằng 0; phí chargeback lấy từ `connector_cost.chargeback_fee_minor`; payout Ibis tách một dòng mỗi tiền tệ. Nguồn và lý do: `decisions/012`.
+
 ### 7.3 Đóng gói và giao file
 
 | Mục | Quy luật |
@@ -363,6 +365,8 @@ Trạng thái attempt khi bị từ chối: `failure` (85%) hoặc `authorizatio
 | Footer Ibis | Đủ các dòng `SF`, `SC`, `RF`, `RC`, `FF`, với số dòng và tổng tiền đúng |
 | Giờ giao | 06:00 sáng (giờ VN) ngày quyết toán, vào `landing/<connector>/` |
 | File chia nhiều phần | Một số ngày (§10.2), file được chia thành 2 phần. Kestrel và Heron thêm hậu tố `_part<N>`. Ibis dùng số thứ tự ở giữa tên: `STL-<yyyymmdd>.<NN>.002.CSV` với `NN` = 01, 02 (quy ước của ta) |
+
+**[bổ sung 2026-12-10]** Heron dùng **một `automatic_payout_id` cho mỗi ngày quyết toán và mỗi tiền tệ**, trả về tài khoản PSP, thay cho "mỗi merchant mỗi ngày" ở bảng trên (payout theo merchant chỉ đúng khi acquirer trả thẳng cho merchant, và khi đó tiền không về tài khoản PSP). Chi tiết: `decisions/013`.
 
 ### 7.4 [bổ sung] Nguồn bổ sung: fraud report và sao kê ngân hàng
 
@@ -388,7 +392,11 @@ Hai nguồn này không có trong OLTP và không có trong file settlement. Ch�
 | Thời điểm | Ngày quyết toán + 0 hoặc 1 ngày làm việc |
 | Lỗi cài | Mỗi năm: 3 khoản bị **trừ phí chuyển khoản** 11.000đ; 2 khoản **không về**; 2 lần **hai batch gộp làm một** khoản; 5 khoản có `description` **bị cắt** còn 12 ký tự đầu, làm mã batch không đọc được. Ghi vào đáp án `bank_breaks` (§14) |
 
+**[bổ sung 2026-12-10]** Một dòng sao kê cho mỗi `(connector, batch, tiền tệ)` có payout dương, kể cả USD (cột `amount` theo đơn vị lớn của tiền tệ, không chỉ VND); khoảng 750–900 dòng mỗi năm. Batch có payout không dương không có dòng sao kê. Chi tiết: `decisions/013`.
+
 ---
+
+**[bổ sung 2026-12-10]** Lát A chỉ sinh fraud ground truth tối thiểu (tập F_d, F_nd, file fraud report với `amount` ở minor unit); bộ sinh gian lận đầy đủ cho DS để lát sau. Chi tiết: `decisions/012`.
 
 ## 8. Bảng tham chiếu và các lần thay đổi trong năm
 

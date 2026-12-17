@@ -7,7 +7,7 @@
 {#- Connector cost per charged attempt (spec 2026-12-08-fee-margin, docs/06-fee-margin-rules.md).
     Rebuilt in full on every run, with the same as_of and source_lsn cut-off as the recon models,
     so the same input gives the same output and a row that no longer qualifies (a merchant that
-    became is_test, a changed tariff) simply disappears. Does not touch recon_capture_event.
+    became is_test, a changed tariff) simply disappears. Does not touch money_event.
     cost_status takes its time reference from recon_internal.status (computed with the run's
     as_of), never from current_date. -#}
 {{ config(
@@ -70,7 +70,7 @@ latest_mca AS (
 charged AS (
   -- stg_payment_attempt keeps every CDC version, so the same capture can have several charged
   -- rows (later updates, a duplicated connector_transaction_id). The first charged version wins,
-  -- the same rule as recon_capture_event, so (connector, connector_transaction_id) is unique.
+  -- the same rule as money_event settled, so (connector, connector_transaction_id) is unique.
   SELECT
     attempt_id,
     merchant_id,
@@ -170,5 +170,6 @@ SELECT
 FROM priced p
 LEFT JOIN {{ ref('recon_internal') }} ri
   ON ri.connector = p.connector
- AND ri.connector_transaction_id = p.connector_transaction_id
+ AND ri.event_type = 'settled'
+ AND ri.external_ref = p.connector_transaction_id
 {% endif %}

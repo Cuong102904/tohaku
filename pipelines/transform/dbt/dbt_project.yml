@@ -11,6 +11,12 @@ seed-paths: ["seeds"]
 target-path: "target"
 clean-targets: ["target", "dbt_packages"]
 
+# A test runs only when every model it reads is selected or upstream of the selection: a partial
+# build (tag:recon) must not pull in tests of models it did not build, but keeps guards that also
+# read its staging inputs.
+flags:
+  indirect_selection: buildable
+
 on-run-end:
   - "{{ record_recon_run(results) }}"
 
@@ -19,6 +25,9 @@ vars:
   #   schema_prefix: prefix of every namespace and of the raw source; tests use test_<run_id>_.
   # Required for tag:recon models, no default (must be passed explicitly as YYYY-MM-DD):
   #   as_of: VN reporting date (Asia/Ho_Chi_Minh); enforced by require_as_of().
+  # Chargeback-rate levels of KPI-DISP-02 (card network monitoring thresholds, spec 2026-12-15 §5.4).
+  disp_warning_rate: 0.0065
+  disp_breach_rate: 0.009
 
 models:
   tohaku_lake:
@@ -41,6 +50,12 @@ models:
       +materialized: view
       stg_ibis_settlement_line:
         +tags: ['recon']
+      perf_error_group:
+        +tags: ['perf']
+      attempt_current:
+        +tags: ['perf']
+      intent_current:
+        +tags: ['perf']
       settlement_line:
         +materialized: table
         +on_table_exists: replace
@@ -56,6 +71,8 @@ models:
       fx_rate:
         +materialized: table
         +on_table_exists: replace
+        # recon_internal compares the Kestrel file rate with it (spec Lát B §7.2).
+        +tags: ['recon']
       mcc:
         +materialized: table
         +on_table_exists: replace
@@ -73,7 +90,67 @@ models:
       +schema: marts
       +materialized: table
       +on_table_exists: replace
-      +tags: ['fee']
+      # Tags add up in dbt, so `fee` is set per model, never on the whole marts folder: the perf
+      # models must not be selected by fee_dbt (tag:fee), nor the fee models by perf_dbt.
+      fee_cost:
+        +tags: ['fee']
+      fee_variance:
+        +tags: ['fee']
+      # Performance marts (spec 2026-12-10-perf-analytics): facts rebuilt in full over the incremental
+      # core.attempt_current / core.intent_current; KPI and dim models are views.
+      perf:
+        +tags: ['perf']
+        dim_merchant:
+          +materialized: view
+        dim_connector:
+          +materialized: view
+        dim_error_group:
+          +materialized: view
+        kpi_perf_01:
+          +materialized: view
+        kpi_perf_02:
+          +materialized: view
+        kpi_perf_03:
+          +materialized: view
+        kpi_perf_04:
+          +materialized: view
+        kpi_perf_05:
+          +materialized: view
+        kpi_perf_06:
+          +materialized: view
+      # Recon marts (spec 2026-12-13-recon-analytics): facts rebuilt in full over core.recon_*, KPI and
+      # break views on top. Tag `recon_mart`, never `recon`: a mart failure must not block record_recon_run.
+      recon:
+        +tags: ['recon_mart']
+        recon_open_item:
+          +materialized: view
+        kpi_recon_01:
+          +materialized: view
+        kpi_recon_02:
+          +materialized: view
+        kpi_recon_03:
+          +materialized: view
+        kpi_recon_04:
+          +materialized: view
+        kpi_recon_05:
+          +materialized: view
+        recon_break_list:
+          +materialized: view
+      # Refund and dispute marts (spec 2026-12-15-disp-analytics): facts rebuilt in full from stg_*.
+      disp:
+        +tags: ['disp']
+        kpi_disp_01:
+          +materialized: view
+        kpi_disp_02:
+          +materialized: view
+        kpi_disp_03:
+          +materialized: view
+        kpi_disp_04:
+          +materialized: view
+        kpi_disp_05:
+          +materialized: view
+        dispute_work_list:
+          +materialized: view
 
 seeds:
   tohaku_lake:

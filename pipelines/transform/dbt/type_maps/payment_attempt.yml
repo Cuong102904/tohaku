@@ -140,6 +140,11 @@ sources:
         target_type: varchar
         cast: null
         toast: null
+      - name: payment_method_data
+        raw_type: string
+        target_type: varchar
+        cast: null
+        toast: fail
       - name: business_sub_label
         raw_type: string
         target_type: varchar

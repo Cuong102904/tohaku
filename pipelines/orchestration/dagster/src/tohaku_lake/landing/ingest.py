@@ -4,16 +4,22 @@ from __future__ import annotations
 
 import hashlib
 import os
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from itertools import batched
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from pyiceberg.catalog import Catalog
 
 from . import store
+from .bank_statement import parse_bank_statement
 from .common import RejectedFile
+from .fraud_report import parse_fraud_report
+from .heron import parse_heron
 from .ibis import parse_ibis
+from .kestrel import parse_kestrel
 from .reference import EXPECTED_HEADERS, ReferenceKind, parse_reference
 
 IngestStatus = Literal["loaded", "rejected", "duplicate"]
@@ -42,37 +48,73 @@ def _hash_file(path: Path) -> str:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
-def _classify_path(
-    root: Path, path: Path
-) -> tuple[str, Literal["settlement", "reference"], str | None]:
+class LineSource(NamedTuple):
+    """A landing folder whose files are kept line by line in one ``raw`` table."""
+
+    kind: str
+    connector: str | None
+    table: str
+    # Result has ``lines`` / ``sb_rows`` and ``bad_row_count``. A ``stream`` source parses from the
+    # file path (``parse(name, path)``, ``lines()`` is a generator) and is never read whole.
+    parse: Callable[[str, Any], Any]
+    stream: bool = False
+
+
+# Rows per PyIceberg append for streamed files: bounds memory (one batch of row dicts) and keeps
+# the snapshot count of a 2M-row file at ~40.
+WRITE_BATCH_ROWS = 50_000
+
+
+# Dispatch table (spec 2026-12-10 Lát A §4.1). ``reference/<kind>/`` is handled apart because its
+# connector (``ref_<kind>``, kept for the S8 models) and table come from the sub-folder.
+LINE_SOURCES: dict[str, LineSource] = {
+    "ibis": LineSource("settlement", "ibis", "ibis_stl_line", parse_ibis),
+    "fraud_reports": LineSource("fraud_report", None, "fraud_report_line", parse_fraud_report),
+    "kestrel": LineSource("settlement", "kestrel", "kestrel_sdr_line", parse_kestrel, True),
+    "heron": LineSource("settlement", "heron", "heron_itemized_line", parse_heron, True),
+    "bank_statement": LineSource(
+        "bank_statement", None, "bank_statement_line", parse_bank_statement, True
+    ),
+}
+REFERENCE_DIR = "reference"
+UNKNOWN_KIND = "unknown"
+
+
+def _classify_path(root: Path, path: Path) -> tuple[str | None, str, str | None]:
+    """Return ``(connector, kind, ref_kind)``; an unlisted folder gives kind ``unknown``."""
     try:
         rel = path.relative_to(root)
     except ValueError:
         rel = path.resolve().relative_to(root.resolve())
 
     parts = rel.parts
-    if parts and parts[0] == "ibis":
-        return "ibis", "settlement", None
-    if len(parts) >= 3 and parts[0] == "reference":
+    if parts and parts[0] in LINE_SOURCES:
+        src = LINE_SOURCES[parts[0]]
+        return src.connector, src.kind, None
+    if len(parts) >= 3 and parts[0] == REFERENCE_DIR:
         return f"ref_{parts[1]}", "reference", parts[1]
-    raise ValueError(f"path {path} is not under ibis/ or reference/*/ of {root}")
+    return None, UNKNOWN_KIND, None
+
+
+def _line_source(root: Path, path: Path) -> LineSource | None:
+    try:
+        rel = path.relative_to(root)
+    except ValueError:
+        rel = path.resolve().relative_to(root.resolve())
+    return LINE_SOURCES.get(rel.parts[0]) if rel.parts else None
 
 
 def _iter_landing_candidates(root: Path) -> list[Path]:
-    candidates: list[Path] = []
-    ibis_dir = root / "ibis"
-    if ibis_dir.is_dir():
-        candidates.extend(
-            p for p in ibis_dir.rglob("*") if p.is_file() and not p.name.endswith(".tmp")
-        )
-    ref_root = root / "reference"
-    if ref_root.is_dir():
-        for subdir in ref_root.iterdir():
-            if subdir.is_dir():
-                candidates.extend(
-                    p for p in subdir.rglob("*") if p.is_file() and not p.name.endswith(".tmp")
-                )
-    return candidates
+    """Every file under each first-level folder of ``root`` (excluding ``*.tmp``)."""
+    if not root.is_dir():
+        return []
+    return [
+        p
+        for sub in root.iterdir()
+        if sub.is_dir()
+        for p in sub.rglob("*")
+        if p.is_file() and not p.name.endswith(".tmp")
+    ]
 
 
 def _seen_index(
@@ -105,7 +147,7 @@ def pending_files(
     seen: set[tuple[str, str, datetime]],
     known_hashes: dict[tuple[str, int, int], str] | None = None,
 ) -> list[tuple[Path, str]]:
-    """Find files under ``ibis/`` and ``reference/*/`` (excluding ``*.tmp``) not yet in ``seen``.
+    """Find files under every landing folder (excluding ``*.tmp``) not yet in ``seen``.
 
     Reuses ``known_hashes[(relative_path, mtime_ns, size_bytes)]`` without reading file bytes
     when present; computes sha256 only for new or modified files and returns ``(path, sha256)``
@@ -139,7 +181,7 @@ def pending_files(
 def _landing_record(
     *,
     file_name: str,
-    connector: str,
+    connector: str | None,
     kind: str,
     file_hash: str,
     size_bytes: int,
@@ -169,28 +211,37 @@ def _parse_payload(
     *,
     file_name: str,
     file_hash: str,
-    kind: Literal["settlement", "reference"],
+    kind: str,
     ref_kind: str | None,
     data: bytes,
     delivered_at: datetime,
     ingested_at: datetime,
     min_rows_by_kind: dict[str, int] | None = None,
-) -> tuple[str, list[dict[str, Any]], int]:
-    if kind == "settlement":
-        parsed = parse_ibis(file_name, data)
-        rows = [
+    line_source: LineSource | None = None,
+    path: Path | None = None,
+) -> tuple[str, Iterable[dict[str, Any]], int]:
+    if kind == UNKNOWN_KIND:
+        raise RejectedFile("unknown_source", f"{file_name!r} is not under a known landing folder")
+    if line_source is not None:
+        if line_source.stream:
+            parsed = line_source.parse(file_name, path)
+            lines = parsed.lines()  # lazy: validated in pass 1, re-read while writing
+        else:
+            parsed = line_source.parse(file_name, data)
+            lines = getattr(parsed, "lines", None) or getattr(parsed, "sb_rows", ())
+        rows = (
             {
                 "file_hash": file_hash,
                 "file_name": file_name,
-                "line_no": sb.line_no,
-                "raw_line": sb.raw_line,
-                "field_count": len(sb.fields),
-                "fields": list(sb.fields),
+                "line_no": line.line_no,
+                "raw_line": line.raw_line,
+                "field_count": len(line.fields),
+                "fields": list(line.fields),
                 "ingested_at": ingested_at,
             }
-            for sb in parsed.sb_rows
-        ]
-        return "ibis_stl_line", rows, parsed.bad_row_count
+            for line in lines
+        )
+        return line_source.table, rows, parsed.bad_row_count
 
     if ref_kind not in EXPECTED_HEADERS:
         raise RejectedFile("bad_name", f"unknown reference kind {ref_kind!r}")
@@ -229,6 +280,7 @@ def ingest_file(
     """Ingest one landing file into ``raw.*`` idempotently (append-only, data rows before audit row)."""
     ingested_at = store.require_aware_utc(now, "now")
     connector, kind, ref_kind = _classify_path(root, path)
+    line_source = _line_source(root, path)
 
     data: bytes | None
     size_bytes = 0
@@ -242,9 +294,15 @@ def ingest_file(
         if delivered_at is None:
             resolved_delivered_at = _delivered_at_from_stat(st)
         size_bytes = st.st_size
-        data = path.read_bytes()
-        file_hash = hashlib.sha256(data).hexdigest()
-        size_bytes = len(data)
+        if line_source is not None and line_source.stream:
+            # Never held whole in memory: hashed and parsed by streaming.
+            data = b""
+            file_hash = _hash_file(path)
+            size_bytes = st.st_size
+        else:
+            data = path.read_bytes()
+            file_hash = hashlib.sha256(data).hexdigest()
+            size_bytes = len(data)
     except Exception:  # noqa: BLE001 - unreadable files become rejected, never blocking later files
         data = None
         file_hash = ""
@@ -294,7 +352,8 @@ def ingest_file(
 
     reject_reason: str | None = None
     target_table = ""
-    data_rows: list[dict[str, Any]] = []
+    data_rows: Iterable[dict[str, Any]] = ()
+    data_rows_count = 0
     bad_rows = 0
 
     if data is None:
@@ -310,6 +369,8 @@ def ingest_file(
                 delivered_at=resolved_delivered_at,
                 ingested_at=ingested_at,
                 min_rows_by_kind=min_rows_by_kind,
+                line_source=line_source,
+                path=path,
             )
         except RejectedFile as exc:
             reject_reason = exc.reason
@@ -342,8 +403,10 @@ def ingest_file(
             reason=reject_reason,
         )
 
-    if data_rows:
-        store.append_rows(catalog, namespace, target_table, data_rows)
+    # Written outside the parse ``try``: a catalog error must propagate (retry), not reject the file.
+    for chunk in batched(data_rows, WRITE_BATCH_ROWS):
+        store.append_rows(catalog, namespace, target_table, list(chunk))
+        data_rows_count += len(chunk)
 
     loaded_rec = _landing_record(
         file_name=path.name,
@@ -355,7 +418,7 @@ def ingest_file(
         ingested_at=ingested_at,
         status="loaded",
         reject_reason=None,
-        row_count=len(data_rows),
+        row_count=data_rows_count,
         bad_row_count=bad_rows,
     )
     store.append_rows(catalog, namespace, "landing_file", [loaded_rec])
@@ -365,7 +428,7 @@ def ingest_file(
         file_name=path.name,
         file_hash=file_hash,
         status="loaded",
-        rows=len(data_rows),
+        rows=data_rows_count,
         bad_rows=bad_rows,
         reason=None,
     )

@@ -1,0 +1,3 @@
+{{ define "tohaku.subject" -}}
+[{{ .Status | toUpper }}{{ if eq .Status "firing" }}:{{ .CommonLabels.severity | toUpper }}{{ end }}] {{ .CommonLabels.alertname }}
+{{- end }}

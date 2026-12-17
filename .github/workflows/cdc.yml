@@ -63,6 +63,20 @@ jobs:
       - run: uv sync --locked
       - run: uv run --no-sync pytest tests/unit -q
 
+  # The card_issuing_country converter (decisions/014): JUnit, same pinned Maven image as the
+  # Connect Dockerfile's build stage.
+  converter:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - name: mvn verify
+        working-directory: pipelines/ingestion/debezium/converters
+        run: >-
+          docker run --rm --user "$(id -u):$(id -g)" -e MAVEN_CONFIG=/tmp/.m2 -v "$PWD:/src" -w /src
+          maven:3.9-eclipse-temurin-21@sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320
+          mvn -B -Duser.home=/tmp verify
+
   alert-rules:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -76,3 +90,18 @@ jobs:
           docker run --rm --entrypoint promtool
           -v "$PWD/infra/monitoring/prometheus:/rules:ro"
           prom/prometheus:v3.5.0 test rules /rules/alerts.test.yml
+      - name: promtool check config
+        run: >
+          docker run --rm --entrypoint promtool
+          -v "$PWD/infra/monitoring/prometheus:/etc/prometheus:ro"
+          prom/prometheus:v3.5.0 check config /etc/prometheus/prometheus.yml
+      - name: amtool check-config
+        run: >
+          docker run --rm --entrypoint amtool
+          -v "$PWD/infra/monitoring/alertmanager:/etc/alertmanager:ro"
+          prom/alertmanager:v0.35.1 check-config /etc/alertmanager/alertmanager.yml
+      - name: alert email e2e (Alertmanager -> Mailpit)
+        run: |
+          docker compose --profile monitoring up -d alertmanager mailpit
+          for _ in $(seq 30); do curl -sf http://127.0.0.1:19093/-/ready && curl -sf http://127.0.0.1:18025/api/v1/messages >/dev/null && break; sleep 2; done
+          pipx run uv run --no-project --with pytest --with httpx --with pyyaml pytest -q -rs infra/monitoring/tests

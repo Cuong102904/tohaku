@@ -18,6 +18,7 @@ payment_attempt:
   ignored_columns: []
   toast:
     payment_method: fail
+    payment_method_data: fail
     preprocessing_step_id: fail
 merchant_account:
   primary_key: [merchant_id]

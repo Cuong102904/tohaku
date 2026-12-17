@@ -42,6 +42,7 @@ SELECT
 FROM {{ ref('fee_cost') }} c
 LEFT JOIN {{ ref('recon_internal') }} ri
   ON ri.connector = c.connector
- AND ri.connector_transaction_id = c.connector_transaction_id
+ AND ri.event_type = 'settled'
+ AND ri.external_ref = c.connector_transaction_id
 WHERE c.cost_status = 'actual'
   AND abs(c.file_cost_minor - c.expected_cost_minor) > {{ threshold }}

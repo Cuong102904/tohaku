@@ -1,10 +1,14 @@
-"""Plant Ibis settlement reconciliation breaks and file-level events deterministically."""
+"""Plant Ibis settlement reconciliation breaks and file-level events deterministically.
+
+Lines come from the money event ledger (settle/plan.py): every money event type, one payout per
+currency, the D3 late-settlement story and the unit_x100 file (spec 2026-12-10 Lát A §3.4).
+"""
 from __future__ import annotations
 
 import csv
 import io
 import math
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 
@@ -12,9 +16,19 @@ import numpy as np
 
 from tohaku_sim.clock import vn_datetime
 from tohaku_sim.settle.plan import Planned
+from tohaku_sim.world.calendar import add_business_days
 from tohaku_sim.world.connector_cost import cost_for, fee_minor
 from tohaku_sim.world.connectors import connector_transaction_id
-from tohaku_sim.writers.ibis_stl import EVENT_CODES, StlLine, stl_file_name
+from tohaku_sim.writers.ibis_stl import EVENT_CODES, EVENT_DIRECTIONS, StlLine, stl_file_name
+
+# docs/05 §10.2: on this settlement date every VND line is multiplied by 100; footers still add up.
+UNIT_X100_DATE = date(2026, 8, 7)
+# docs/05 §9 D3: from 2026-03-01 the late share rises each month to 25% in September.
+D3_START = date(2026, 3, 1)
+D3_MAX_SHARE = 0.25
+D3_RAMP_MONTHS = 7  # March .. September
+D3_LATE_BUSINESS_DAYS = (5, 7)
+_D3_EVENTS = frozenset({"settled", "refund"})
 
 BREAK_SHARES: dict[str, float] = {
     "missing_in_file": 25 / 90,
@@ -26,7 +40,7 @@ BREAK_SHARES: dict[str, float] = {
 }
 
 VALID_FILE_KINDS: frozenset[str] = frozenset(
-    {"normal", "late", "resend", "correction", "truncated", "full_after_truncated"}
+    {"normal", "late", "resend", "correction", "truncated", "full_after_truncated", "unit_x100"}
 )
 
 _DEFAULT_MALFORMED_COUNT = 17
@@ -58,7 +72,10 @@ class FileSpec:
 
 @dataclass(frozen=True)
 class Break:
-    """One planted reconciliation break (ground truth)."""
+    """One planted reconciliation break (ground truth).
+
+    ``connector_transaction_id`` keeps the S6 meaning for old readers: the parent transaction.
+    """
 
     break_type: str
     connector_transaction_id: str
@@ -68,6 +85,8 @@ class Break:
     file_gross_minor: int | None
     expected_fee_minor: int | None
     file_fee_minor: int | None
+    event_type: str = "settled"
+    external_ref: str = ""
 
 
 @dataclass(frozen=True)
@@ -110,17 +129,45 @@ def _payment_line_from_planned(
     fee_minor_val: int | None = None,
     completed_at: datetime | None = None,
 ) -> StlLine:
-    initiated = _utc_aware(p.capture.captured_at_utc)
+    initiated = _utc_aware(p.event_at_utc)
     return StlLine(
-        transaction_id=p.capture.connector_transaction_id,
-        event="payment",
+        transaction_id=p.external_ref,
+        event=p.event_type,
         initiated_at=initiated,
         completed_at=completed_at or initiated,
-        direction="CR",
+        direction=EVENT_DIRECTIONS[p.event_type],
         gross_minor=p.gross_minor if gross_minor is None else gross_minor,
-        currency=p.capture.currency,
+        currency=p.currency,
         fee_minor=p.fee_minor if fee_minor_val is None else fee_minor_val,
+        paypal_reference_id="" if p.event_type == "settled" else p.parent_ref,
     )
+
+
+def _ref(p: Planned) -> tuple[str, str]:
+    return (p.event_type, p.external_ref)
+
+
+def d3_share(event_date: date) -> float:
+    """Late share of Ibis lines for the month of ``event_date`` (docs/05 §9 D3)."""
+    if event_date < D3_START:
+        return 0.0
+    k = (event_date.year * 12 + event_date.month) - (D3_START.year * 12 + D3_START.month)
+    return D3_MAX_SHARE * min(k + 1, D3_RAMP_MONTHS) / D3_RAMP_MONTHS
+
+
+def apply_d3(planned: Sequence[Planned], rng: np.random.Generator) -> tuple[list[Planned], set[int]]:
+    """Delay a growing share of settled/refund lines to T+5..T+7; returns the indices delayed."""
+    out: list[Planned] = []
+    late: set[int] = set()
+    for idx, p in enumerate(planned):
+        share = d3_share(p.event.event_date_vn) if p.event_type in _D3_EVENTS else 0.0
+        if share > 0 and float(rng.random()) < share:
+            days = int(rng.integers(D3_LATE_BUSINESS_DAYS[0], D3_LATE_BUSINESS_DAYS[1] + 1))
+            out.append(replace(p, due_date=add_business_days(p.event.event_date_vn, days), contract_due_date=p.due_date))
+            late.add(idx)
+        else:
+            out.append(p)
+    return out, late
 
 
 def _format_malformed_raw(idx: int, rng: np.random.Generator, when: datetime) -> str:
@@ -140,7 +187,7 @@ def _format_malformed_raw(idx: int, rng: np.random.Generator, when: datetime) ->
                 "",
                 "",
                 "",
-                EVENT_CODES["payment"],
+                EVENT_CODES["settled"],
                 ts,
                 ts,
                 "CR",
@@ -216,8 +263,14 @@ def _assign_day_roles(
     return corr_date, trunc_date, late_dates, multi_part_dates
 
 
+def _times_100(line: StlLine) -> StlLine:
+    if line.raw_override is not None or line.currency != "VND":
+        return line
+    return replace(line, gross_minor=line.gross_minor * 100, fee_minor=line.fee_minor * 100)
+
+
 def _compute_amount_diff(p: Planned, rng: np.random.Generator) -> int:
-    if p.capture.currency == "VND":
+    if p.currency == "VND":
         delta = int(rng.integers(1_000, 50_001))
     else:
         delta = int(rng.integers(1, 501))
@@ -244,8 +297,13 @@ def _compute_fee_diff(p: Planned, rng: np.random.Generator) -> int:
 def build_files(
     planned: Sequence[Planned],
     rng: np.random.Generator,
+    *,
+    protected: Iterable[int] = (),
 ) -> tuple[list[FileSpec], list[Break], list[FileEvent]]:
-    """Build Ibis settlement file specs, planted breaks, and file events."""
+    """Build Ibis settlement file specs, planted breaks, and file events.
+
+    ``protected`` lines (D3) never receive a planted break (docs/05 §10.1).
+    """
     if not planned:
         return [], [], []
 
@@ -253,15 +311,20 @@ def build_files(
     for idx, p in enumerate(planned):
         by_date.setdefault(p.due_date, []).append(idx)
     all_dates = sorted(by_date)
+    x100_date = UNIT_X100_DATE if UNIT_X100_DATE in by_date else None
 
-    corr_date, trunc_date, late_dates, multi_part_dates = _assign_day_roles(by_date, rng)
+    corr_date, trunc_date, late_dates, multi_part_dates = _assign_day_roles(
+        {d: v for d, v in by_date.items() if d != x100_date}, rng
+    )
 
     total_breaks = round(0.005 * len(planned))
     break_counts = _allocate_break_counts(total_breaks)
 
     # Reserve at least min(10, len) captures on corr_date so correction has clean lines,
     # and at least 1 capture on trunc_date / each late_date so those file events are never empty.
-    reserved_clean: set[int] = set()
+    reserved_clean: set[int] = set(protected)
+    if x100_date is not None:
+        reserved_clean.update(by_date[x100_date])
     if corr_date is not None:
         corr_indices = by_date[corr_date]
         keep_n = min(_DEFAULT_CORRECTION_LINES, len(corr_indices))
@@ -273,16 +336,15 @@ def build_files(
             reserved_clean.add(by_date[ld][0])
 
     assigned: dict[int, str] = {}
-    broken_ids: set[str] = set()
+    broken_ids: set[tuple[str, str]] = set()
 
     # 1. duplicate_across_files: original must sit on a non-corrected day with a later day available.
-    non_special_dates = [
-        d for d in all_dates if d not in {corr_date, trunc_date, *late_dates}
-    ]
+    special = {corr_date, trunc_date, x100_date, *late_dates}
+    non_special_dates = [d for d in all_dates if d not in special]
     if len(non_special_dates) >= 2:
         dup_target_dates = non_special_dates
     else:
-        dup_target_dates = [d for d in all_dates if d != corr_date]
+        dup_target_dates = [d for d in all_dates if d not in (corr_date, x100_date)]
 
     dup_across_pairs: list[tuple[int, date]] = []
     if len(dup_target_dates) >= 2 and break_counts["duplicate_across_files"] > 0:
@@ -305,7 +367,7 @@ def build_files(
         picked = _pick_indices(eligible_orig, break_counts["duplicate_across_files"], rng)
         for i in picked:
             assigned[i] = "duplicate_across_files"
-            broken_ids.add(planned[i].capture.connector_transaction_id)
+            broken_ids.add(_ref(planned[i]))
             orig_d = planned[i].due_date
             later_dates = [d for d in dup_target_dates if d > orig_d]
             if not later_dates:
@@ -320,16 +382,17 @@ def build_files(
         if need <= 0:
             continue
         pool = [i for i in range(len(planned)) if i not in assigned and i not in reserved_clean]
+        if bt == "amount_diff":
+            # A chargeback fee line has gross 0: an amount break there is not a realistic case.
+            pool = [i for i in pool if planned[i].event_type != "chargeback_fee"]
         if bt == "duplicate_in_file":
             single_part_pool = [i for i in pool if planned[i].due_date not in multi_part_dates]
             if len(single_part_pool) >= need:
                 pool = single_part_pool
-        if not pool:
-            pool = [i for i in range(len(planned)) if i not in assigned]
         picked = _pick_indices(pool, need, rng)
         for i in picked:
             assigned[i] = bt
-            broken_ids.add(planned[i].capture.connector_transaction_id)
+            broken_ids.add(_ref(planned[i]))
 
     altered_values: dict[int, tuple[int, int]] = {}
     for i, bt in assigned.items():
@@ -343,11 +406,11 @@ def build_files(
     for orig_idx, target_d in dup_across_pairs:
         dup_across_by_target_date.setdefault(target_d, []).append(orig_idx)
 
-    oltp_ids = {p.capture.connector_transaction_id for p in planned}
+    oltp_ids = {p.external_ref for p in planned} | {p.parent_ref for p in planned}
     synthetic_ids_used: set[str] = set()
-    missing_internal_dates = [
-        d for d in all_dates if d not in {corr_date, trunc_date, *late_dates}
-    ] or all_dates
+    missing_internal_dates = [d for d in all_dates if d not in special] or [
+        d for d in all_dates if d != x100_date
+    ]
     missing_internal_by_date: dict[date, list[StlLine]] = {}
     for _ in range(break_counts["missing_internal"]):
         d = missing_internal_dates[int(rng.integers(0, len(missing_internal_dates)))]
@@ -355,7 +418,7 @@ def build_files(
         while tid in oltp_ids or tid in synthetic_ids_used:
             tid = connector_transaction_id(rng, "ibis")
         synthetic_ids_used.add(tid)
-        broken_ids.add(tid)
+        broken_ids.add(("settled", tid))
 
         gross = int(rng.integers(50, 2000) * 1000)
         fee = fee_minor(gross, cost_for("ibis", "Visa", "VND", d))
@@ -363,7 +426,7 @@ def build_files(
         missing_internal_by_date.setdefault(d, []).append(
             StlLine(
                 transaction_id=tid,
-                event="payment",
+                event="settled",
                 initiated_at=ts,
                 completed_at=ts,
                 direction="CR",
@@ -380,11 +443,9 @@ def build_files(
     file_events: list[FileEvent] = []
     specs: list[FileSpec] = []
 
-    malformed_candidate_dates = [
-        d for d in all_dates if d not in {corr_date, trunc_date, *late_dates}
-    ]
+    malformed_candidate_dates = [d for d in all_dates if d not in special]
     if not malformed_candidate_dates:
-        malformed_candidate_dates = [d for d in all_dates if d != trunc_date] or all_dates
+        malformed_candidate_dates = [d for d in all_dates if d not in (trunc_date, x100_date)] or all_dates
 
     # Reserve up to 2 normal days without malformed lines for clean `resend` candidates if possible.
     resend_reserved_dates: set[date] = set()
@@ -402,7 +463,7 @@ def build_files(
         malformed_by_date.setdefault(target_d, []).append(
             StlLine(
                 transaction_id=f"MALFORMED_{m_idx:04d}",
-                event="payment",
+                event="settled",
                 initiated_at=when,
                 completed_at=when,
                 direction="CR",
@@ -426,13 +487,15 @@ def build_files(
                 breaks.append(
                     Break(
                         break_type="missing_in_file",
-                        connector_transaction_id=p.capture.connector_transaction_id,
+                        connector_transaction_id=p.parent_ref,
                         file_name=None,
                         settlement_date=None,
                         expected_gross_minor=p.gross_minor,
                         file_gross_minor=None,
                         expected_fee_minor=p.fee_minor,
                         file_fee_minor=None,
+                        event_type=p.event_type,
+                        external_ref=p.external_ref,
                     )
                 )
                 continue
@@ -481,27 +544,27 @@ def build_files(
             part_items_list = [day_items]
 
         part_lines_list: list[list[StlLine]] = []
-        total_net = 0
-        has_payment_lines = False
+        net_by_currency: dict[str, int] = {}
         for part_no, p_items in enumerate(part_items_list, start=1):
             fname = stl_file_name(sdate, part_no)
             p_lines: list[StlLine] = []
             for line, binfo in p_items:
                 p_lines.append(line)
-                total_net += line.gross_minor - line.fee_minor
-                has_payment_lines = True
+                net_by_currency[line.currency] = net_by_currency.get(line.currency, 0) + line.net_minor
                 if binfo is not None:
                     bt, exp_g, file_g, exp_f, file_f = binfo
                     breaks.append(
                         Break(
                             break_type=bt,
-                            connector_transaction_id=line.transaction_id,
+                            connector_transaction_id=line.paypal_reference_id or line.transaction_id,
                             file_name=fname,
                             settlement_date=sdate,
                             expected_gross_minor=exp_g,
                             file_gross_minor=file_g,
                             expected_fee_minor=exp_f,
                             file_fee_minor=file_f,
+                            event_type=line.event,
+                            external_ref=line.transaction_id,
                         )
                     )
             part_lines_list.append(p_lines)
@@ -518,19 +581,48 @@ def build_files(
                 )
             )
 
-        # Append batch payout DR line ONLY to the last part.
-        if has_payment_lines:
-            payout_line = StlLine(
-                transaction_id=f"PAYOUT_{sdate.strftime('%Y%m%d')}",
-                event="payout",
-                initiated_at=day_base_delivered,
-                completed_at=day_base_delivered,
-                direction="DR",
-                gross_minor=max(0, total_net),
-                currency="VND",
-                fee_minor=0,
+        # One payout line per currency, ONLY in the last part (decisions/012). Signed payout_amount
+        # = -signed gross: DR when the batch net is positive, CR when Ibis debits the PSP bank.
+        for currency in sorted(net_by_currency):
+            total_net = net_by_currency[currency]
+            part_lines_list[-1].append(
+                StlLine(
+                    transaction_id=f"PAYOUT_{sdate.strftime('%Y%m%d')}_{currency}",
+                    event="payout",
+                    initiated_at=day_base_delivered,
+                    completed_at=day_base_delivered,
+                    direction="DR" if total_net >= 0 else "CR",
+                    gross_minor=abs(total_net),
+                    currency=currency,
+                    fee_minor=0,
+                )
             )
-            part_lines_list[-1].append(payout_line)
+
+        if sdate == x100_date:
+            for part_no, p_lines in enumerate(part_lines_list, start=1):
+                delivered = day_base_delivered + timedelta(minutes=5 * (part_no - 1))
+                specs.append(
+                    FileSpec(
+                        settlement_date=sdate,
+                        part=part_no,
+                        lines=[_times_100(line) for line in p_lines],
+                        delivered_at=delivered,
+                        kind="unit_x100",
+                    )
+                )
+                specs.append(
+                    FileSpec(
+                        settlement_date=sdate,
+                        part=part_no,
+                        lines=list(p_lines),
+                        delivered_at=delivered + timedelta(days=1),
+                        kind="correction",
+                    )
+                )
+                fname = stl_file_name(sdate, part_no)
+                file_events.append(FileEvent(fname, "unit_x100", "amount_plausibility_warn", 0))
+                file_events.append(FileEvent(fname, "correction", "replaces_batch", 0))
+            continue
 
         if sdate == trunc_date:
             part_lines = part_lines_list[0]
@@ -611,8 +703,8 @@ def build_files(
                 for l_idx, line in enumerate(p_lines)
                 if (
                     line.raw_override is None
-                    and line.event == "payment"
-                    and line.transaction_id not in broken_ids
+                    and line.event != "payout"
+                    and (line.event, line.transaction_id) not in broken_ids
                 )
             ]
             n_mod = min(_DEFAULT_CORRECTION_LINES, len(clean_positions))

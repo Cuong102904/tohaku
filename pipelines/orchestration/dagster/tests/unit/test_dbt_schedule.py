@@ -4,7 +4,7 @@ guard (no stack)."""
 from pathlib import Path
 
 import yaml
-from dagster import DagsterInstance
+from dagster import AssetKey, DagsterInstance
 
 from tohaku_lake.assets_dbt import (
     DBT_CONCURRENCY_TAG,
@@ -151,6 +151,47 @@ def test_manifest_older_than_a_model_is_stale(tmp_path):
     assert manifest_is_stale(tmp_path, manifest)
 
 
+# -- fraud_dbt (spec 2026-12-10 Lát A §5.5) -------------------------------------------------------
+
+
+def test_no_dbt_node_belongs_to_two_assets():
+    from tohaku_lake.assets_dbt import fraud_dbt, recon_dbt
+
+    keys = [set(asset.keys) for asset in (lake_dbt, recon_dbt, fraud_dbt)]
+    assert not (keys[0] & keys[1]) and not (keys[0] & keys[2]) and not (keys[1] & keys[2])
+    assert AssetKey(["core", "fraud_report"]) in keys[2]
+
+
+def test_fraud_dbt_runs_on_landing_not_on_cdc():
+    import dagster as dg
+
+    from tohaku_lake.assets_dbt import fraud_dbt
+
+    fraud = AssetKey(["core", "fraud_report"])
+    upstream = [
+        dg.AssetSpec(["core", "stg_payment_attempt"]),
+        dg.AssetSpec(["raw", "fraud_report_line"]),
+        dg.AssetSpec(["raw", "landing_file"]),
+    ]
+    with dg.instance_for_test() as instance:
+        cursor = None
+
+        def requested_after(update: AssetKey) -> bool:
+            nonlocal cursor
+            instance.report_runless_asset_event(dg.AssetMaterialization(update))
+            result = dg.evaluate_automation_conditions(
+                defs=[fraud_dbt.specs_by_key[fraud], *upstream], instance=instance, cursor=cursor
+            )
+            cursor = result.cursor
+            return result.get_num_requested(fraud) > 0
+
+        # First tick: everything is new; settle it, then probe one upstream at a time.
+        requested_after(AssetKey(["raw", "landing_file"]))
+        instance.report_runless_asset_event(dg.AssetMaterialization(fraud))
+        assert not requested_after(AssetKey(["core", "stg_payment_attempt"]))
+        assert requested_after(AssetKey(["raw", "fraud_report_line"]))
+
+
 def test_fee_marts_are_their_own_asset_and_not_part_of_recon_dbt():
     from tohaku_lake.assets_dbt import fee_dbt, recon_dbt
 
@@ -218,3 +259,105 @@ def test_fee_dbt_refuses_a_recon_run_that_was_not_committed(monkeypatch):
     with pytest.raises(RuntimeError, match="recon_run"):
         assets_dbt.recon_as_of(lake)
     assert "test_x_core.recon_run r ON r.run_id = i.run_id" in seen[0]
+
+
+def test_recon_marts_are_their_own_asset_and_not_part_of_recon_dbt():
+    from tohaku_lake.assets_dbt import recon_dbt, recon_mart_dbt
+
+    keys = {key.to_user_string() for key in recon_mart_dbt.keys}
+    assert keys == {
+        "marts/fct_recon_event",
+        "marts/fct_recon_file_line",
+        "marts/recon_open_item",
+        "marts/kpi_recon_01",
+        "marts/kpi_recon_02",
+        "marts/kpi_recon_03",
+        "marts/kpi_recon_04",
+        "marts/kpi_recon_05",
+        "marts/recon_break_list",
+    }
+    # recon_dbt selects tag:recon; a mart failure must never block record_recon_run
+    assert not any(key.path[0] == "marts" for key in recon_dbt.keys)
+
+
+def test_recon_marts_have_no_automation_condition_and_their_own_group():
+    from tohaku_lake.assets_dbt import recon_mart_dbt
+
+    assert all(spec.automation_condition is None for spec in recon_mart_dbt.specs)
+    assert {spec.group_name for spec in recon_mart_dbt.specs} == {"recon_mart"}
+
+
+def test_recon_fee_job_runs_the_recon_marts_after_recon():
+    from tohaku_lake.definitions import defs
+
+    resolved = defs.resolve_job_def("recon_fee_dbt_job")
+    graph_assets = {key.to_user_string() for key in resolved.asset_layer.executable_asset_keys}
+    assert {"core/recon_internal", "marts/fct_recon_event", "marts/kpi_recon_03"} <= graph_assets
+
+
+def test_recon_marts_and_fee_marts_do_not_overlap():
+    from tohaku_lake.assets_dbt import fee_dbt, perf_dbt, recon_mart_dbt
+
+    mart_keys = set(recon_mart_dbt.keys)
+    assert not mart_keys & set(fee_dbt.keys)
+    assert not mart_keys & set(perf_dbt.keys)
+
+
+def test_recon_mart_dbt_builds_with_the_as_of_of_the_last_committed_recon_run(monkeypatch):
+    from datetime import date
+
+    from tohaku_lake import assets_dbt
+    from tohaku_lake.resources import LakeResource
+
+    lake = LakeResource(
+        trino_url="http://unused",
+        kafka_bootstrap="x",
+        topic_prefix="p",
+        sink_connector="s",
+        schema_prefix="test_x_",
+    )
+    monkeypatch.setattr(assets_dbt.trino, "query", lambda sql, url: [(date(2026, 4, 6),)])
+    calls = []
+
+    class FakeInvocation:
+        def stream(self):
+            return iter(())
+
+    class FakeDbt:
+        def cli(self, args, context):
+            calls.append(args)
+            return FakeInvocation()
+
+    import dagster as dg
+
+    ctx = dg.build_asset_context()
+    list(assets_dbt.recon_mart_dbt.op.compute_fn.decorated_fn(ctx, FakeDbt(), lake))
+    assert calls[0][0] == "build"
+    import json
+
+    assert json.loads(calls[0][2])["as_of"] == "2026-04-06"
+
+
+# -- disp_dbt (spec S12 refund/dispute analytics) --------------------------------------------------
+
+
+def test_disp_assets_disjoint():
+    from tohaku_lake.assets_dbt import disp_dbt, fee_dbt, perf_dbt, recon_mart_dbt
+
+    disp_keys = set(disp_dbt.keys)
+    assert disp_keys
+    for other in (perf_dbt, fee_dbt, recon_mart_dbt, lake_dbt):
+        assert not disp_keys & set(other.keys)
+    assert {spec.group_name for spec in disp_dbt.specs} == {"disp"}
+    assert all(spec.automation_condition is None for spec in disp_dbt.specs)
+
+
+def test_disp_schedule_registered():
+    from tohaku_lake.assets_dbt import RECON_DBT_RUN_TAGS
+    from tohaku_lake.definitions import defs, disp_dbt_daily, perf_dbt_daily
+
+    assert disp_dbt_daily in defs.schedules
+    assert disp_dbt_daily.job_name == "disp_dbt_job"
+    assert disp_dbt_daily.cron_schedule != perf_dbt_daily.cron_schedule
+    assert disp_dbt_daily.execution_timezone == "Asia/Ho_Chi_Minh"
+    assert dict(defs.resolve_job_def("disp_dbt_job").tags) == RECON_DBT_RUN_TAGS

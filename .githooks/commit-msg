@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Shared commit-msg hook: rejects AI attribution trailers/lines per AGENTS.md.
+set -euo pipefail
+
+msg_file=${1:-}
+[[ -f "$msg_file" ]] || exit 0
+
+# Strip comment lines starting with '#' before checking.
+clean_msg=$(grep -v '^[[:space:]]*#' "$msg_file" || true)
+
+if printf '%s\n' "$clean_msg" | grep -Eiq '(^[[:space:]]*Co-Authored-By:|Generated with (Claude|Cursor|Codex|Copilot|Antigravity|AI)|🤖[[:space:]]*Generated)'; then
+  cat >&2 <<'EOF'
+COMMIT BLOCKED: commit message contains a forbidden Co-Authored-By or AI attribution line.
+Remove the attribution line per AGENTS.md ("Quy ước code & git") and retry.
+EOF
+  exit 1
+fi

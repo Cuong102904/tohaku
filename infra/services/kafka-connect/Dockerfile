@@ -1,3 +1,10 @@
+# Stage 1: the card_issuing_country Debezium converter, built from source (decisions/014, Lát B §3.3).
+FROM maven:3.9-eclipse-temurin-21@sha256:99e61abcff91a9b1333463bd8451fb18495d6eba9250ac66a338b518f8278320 AS converter
+WORKDIR /src
+COPY pipelines/ingestion/debezium/converters/pom.xml pom.xml
+COPY pipelines/ingestion/debezium/converters/src src
+RUN mvn -B -q verify
+
 FROM apache/kafka:4.1.1@sha256:0bc1bb2478f45b6cea78864df86acdc11e8df2c5172477819a4d12942cbe5d40
 USER root
 ADD --checksum=sha256:db1492e95a7ee95cd5e0a969875c0d4f0ef6413148d750351a41cc71d775f59a https://github.com/prometheus/jmx_exporter/releases/download/1.4.0/jmx_prometheus_javaagent-1.4.0.jar /opt/jmx/agent.jar
@@ -11,6 +18,8 @@ RUN mkdir -p /opt/kafka/plugins/iceberg-sink && cd /tmp && unzip -q iceberg.zip 
     && mv iceberg-iceberg-kafka-connect-1.9.2/lib /opt/kafka/plugins/iceberg-sink/lib \
     && mv iceberg-iceberg-kafka-connect-1.9.2/manifest.json /opt/kafka/plugins/iceberg-sink/ \
     && rm -rf /tmp/iceberg.zip /tmp/iceberg-iceberg-kafka-connect-1.9.2
+# A custom converter lives in the plugin directory of the connector that loads it (Debezium docs).
+COPY --from=converter --chmod=644 /src/target/tohaku-cdc-converters-1.0.0.jar /opt/kafka/plugins/debezium-postgres/
 COPY infra/services/kafka-connect/worker.properties /etc/kafka/worker.properties
 COPY infra/services/kafka-connect/jmx.yml /opt/jmx/config.yml
 USER appuser

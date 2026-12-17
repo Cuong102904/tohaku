@@ -1,5 +1,5 @@
-# Local POC thresholds from the CDC slice 2 spec; shown in Prometheus/Grafana only, no
-# email/chat routing. Annotations carry service/slot names and values, never payloads.
+# Thresholds from the CDC slice 2 spec and the alert email design; Alertmanager routes them
+# to email (infra/monitoring/alertmanager). Annotations carry service/slot names and values, never payloads.
 groups:
   - name: tohaku-cdc
     rules:
@@ -263,7 +263,36 @@ groups:
         labels: {severity: critical}
         annotations:
           summary: 'Chưa nhận thêm file settlement Ibis hợp lệ quá 5 ngày (có thể trễ > 2 ngày làm việc)'
-          runbook: 'Kiểm tra thư mục landing/ibis, sensor landing_sensor và check ibis_file_fresh trong Dagster; ở local alert này luôn đỏ vì dữ liệu giả lập dừng ở quá khứ'
+          runbook: 'Kiểm tra thư mục landing/ibis, sensor landing_sensor và check landing_fresh_ibis trong Dagster; ở local alert này luôn đỏ vì dữ liệu giả lập dừng ở quá khứ'
+
+      # Per-source landing freshness and contract (spec 2026-12-10 Lát B section 8). Thresholds are
+      # the SLA in calendar days with room for a weekend plus a holiday: 5 days for sources on a
+      # 2 business day SLA, 3 days for fraud reports (2 calendar days), 35 days for reference.
+      - alert: TohakuLandingStale
+        expr: |
+          tohaku_landing_last_file_age_seconds{source=~"ibis|kestrel|heron|bank_statement"} > 432000
+          or tohaku_landing_last_file_age_seconds{source="fraud_reports"} > 259200
+          or tohaku_landing_last_file_age_seconds{source="reference"} > 3024000
+        labels: {severity: critical}
+        annotations:
+          summary: 'Nguồn landing {{ $labels.source }} chưa có file hợp lệ mới quá hạn SLA'
+          runbook: 'Kiểm tra thư mục landing của nguồn, sensor landing_sensor và check landing_fresh_<nguồn> trong Dagster; ở local alert này luôn đỏ vì dữ liệu giả lập dừng ở quá khứ'
+
+      - alert: TohakuLandingSchemaMismatch
+        expr: increase(tohaku_landing_rejected_total{reason="schema_mismatch"}[24h]) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: 'Nguồn landing {{ $labels.source }} có file bị từ chối vì header sai (schema_mismatch)'
+          runbook: 'So header file với sổ hợp đồng landing/contracts.py; nguồn đổi định dạng thì sửa sổ hợp đồng, parser, staging và test cùng một PR, không tự thích nghi'
+
+      # tohaku_bank_batch_missing is the count of core.recon_bank_batch rows in missing_in_bank.
+      - alert: TohakuBankBatchMissing
+        expr: tohaku_bank_batch_missing > 0
+        for: 1h
+        labels: {severity: warning}
+        annotations:
+          summary: 'Có {{ $value }} batch quyết toán quá hạn mà sao kê ngân hàng chưa có (missing_in_bank)'
+          runbook: 'Xem core.recon_bank_batch (status missing_in_bank) và file bank_statement mới nhất; nếu sao kê chưa về thì xem alert TohakuLandingStale của nguồn bank_statement'
 
       - alert: LakeReconIncrementalDrift
         expr: tohaku_lake_recon_verify_diff_rows_total > 0
@@ -292,3 +321,57 @@ groups:
         annotations:
           summary: 'API VCB trả dữ liệu cũ (stale) liên tiếp {{ $value }} ngày làm việc'
           runbook: 'Kiểm tra trường Date trong phản hồi API Vietcombank của fx_rate_daily_job'
+
+  # Readiness of the numbers people read (spec 2026-12-15-alert-email-delivery §5.5): recon and fee
+  # for day D-1 come from recon_fee_dbt_job (schedule recon_dbt_daily, 06:15 VN). VN is UTC+7 with
+  # no DST: VN midnight today is time() - (time()+25200) % 86400; 07:00 VN = 00:00 UTC.
+  # hour() < 17 skips 00:00-06:59 VN, before the job is due. Gated on the exporter being up, so an
+  # exporter outage does not send a misleading [RESOLVED] (LakeDagsterExporterDown reports it).
+  - name: tohaku-readiness
+    rules:
+      - alert: ReconFeeNotReadyBy07
+        expr: >
+          tohaku_lake_job_last_success_timestamp_seconds{job="recon_fee_dbt_job"}
+            < time() - (time() + 25200) % 86400
+          and on() (hour() < 17)
+          and on() tohaku_lake_exporter_up == 1
+        labels: {severity: warning}
+        annotations: &recon_fee_not_ready
+          summary: 'Đối soát và phí của ngày hôm qua chưa có (recon_fee_dbt_job chưa thành công từ nửa đêm VN)'
+          runbook: 'Nếu LakeLandingStale hoặc check landing_fresh_ibis cũng đỏ: chưa có file Ibis, liên hệ acquirer. Nếu không: xem run recon_fee_dbt_job gần nhất trong Dagster (lịch recon_dbt_daily 06:15 VN)'
+
+      - alert: ReconFeeNotReadyBy08
+        expr: >
+          tohaku_lake_job_last_success_timestamp_seconds{job="recon_fee_dbt_job"}
+            < time() - (time() + 25200) % 86400
+          and on() (hour() >= 1 and hour() < 17)
+          and on() tohaku_lake_exporter_up == 1
+        labels: {severity: critical}
+        annotations: *recon_fee_not_ready
+
+      - alert: ReconFeeNeverSucceeded
+        expr: absent(tohaku_lake_job_last_success_timestamp_seconds{job="recon_fee_dbt_job"}) and on() tohaku_lake_exporter_up == 1
+        for: 15m
+        labels: {severity: warning, reason: never_succeeded}
+        annotations:
+          summary: 'recon_fee_dbt_job chưa từng thành công (exporter Dagster vẫn chạy)'
+          runbook: 'Kiểm lịch recon_dbt_daily đã bật chưa (TOHAKU_DAGSTER_SCHEDULES) và run recon_fee_dbt_job gần nhất'
+
+  # The delivery path itself (spec §5.6). A failing email channel cannot report itself: production
+  # needs a second channel or a dead-man's switch (infra/README.md, "Yêu cầu môi trường thật").
+  - name: tohaku-alerting
+    rules:
+      - alert: AlertmanagerDown
+        expr: up{job="alertmanager"} == 0
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: 'Alertmanager không scrape được trong 5 phút: không có email cảnh báo nào được gửi'
+          runbook: 'docker compose --profile monitoring ps alertmanager; xem log alertmanager. Trong lúc này chỉ xem alert trên Prometheus/Grafana'
+
+      - alert: AlertEmailFailing
+        expr: increase(alertmanager_notifications_failed_total{integration="email"}[15m]) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: 'Alertmanager gửi email thất bại trong 15 phút qua'
+          runbook: 'Xem log alertmanager (lỗi SMTP: smarthost, TLS, mật khẩu trong /run/secrets/alertmanager-smtp-password). Email về lỗi này có thể không tới: xem trên Prometheus/Grafana'

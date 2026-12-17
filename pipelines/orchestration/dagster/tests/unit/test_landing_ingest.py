@@ -128,6 +128,10 @@ def test_raw_tables_excluded_from_cdc_source_tables() -> None:
     assert RAW_TABLES == (
         "landing_file",
         "ibis_stl_line",
+        "fraud_report_line",
+        "kestrel_sdr_line",
+        "heron_itemized_line",
+        "bank_statement_line",
         "ref_connector_cost",
         "ref_business_calendar",
         "ref_fx_rate",
@@ -400,7 +404,9 @@ def test_poison_file_does_not_block_next(tmp_path: Path, monkeypatch: pytest.Mon
             raise RuntimeError("unexpected parser crash")
         return real_parse_ibis(name, data)
 
-    monkeypatch.setattr(ingest, "parse_ibis", flaky_parse)
+    monkeypatch.setitem(
+        ingest.LINE_SOURCES, "ibis", ingest.LINE_SOURCES["ibis"]._replace(parse=flaky_parse)
+    )
 
     seen, _ = load_seen_files(catalog, ns)
     pending = pending_files(root, seen)
@@ -593,10 +599,10 @@ def test_reference_files_loaded_and_catalog_error_not_swallowed(
     cost_path = _write_landing_file(
         root / "reference" / "connector_cost" / "connector_cost_20260401.csv",
         (
-            b"connector,card_scheme,region_type,card_funding,expected_fee_pct,"
-            b"expected_fixed_fee_minor,currency,settlement_delay_days,effective_from,"
+            b"connector,card_scheme,region_type,card_funding,pricing_model,expected_fee_pct,interchange_pct,scheme_fee_pct,markup_pct,"
+            b"expected_fixed_fee_minor,fx_fee_pct,chargeback_fee_minor,currency,settlement_delay_days,new_merchant_delay_days,day_cutoff_tz,effective_from,"
             b"effective_to,data_origin\n"
-            b"ibis,Visa,,,1.8500,0,VND,3,2026-01-01,,reference_pattern\n"
+            b"ibis,Visa,,,BLENDED,1.8500,,,,0,0,0,VND,3,7,Asia/Ho_Chi_Minh,2026-01-01,,reference_pattern\n"
         ),
         delivered,
     )
@@ -679,3 +685,115 @@ def test_source3_ingest_sets_ref_connector_and_truncation_guard(tmp_path: Path) 
     )
     assert ingest_file(catalog, ns, root, f1, now, seen_rows=shared_seen).status == "loaded"
     assert ingest_file(catalog, ns, root, f2, now, seen_rows=shared_seen).status == "duplicate"
+
+
+FRAUD_HEADER = (
+    b"report_id,connector,connector_transaction_id,card_network,report_date,transaction_date,"
+    b"fraud_type,amount,currency\n"
+)
+
+
+def test_unknown_folder_rejected_and_next_file_still_loads(tmp_path: Path) -> None:
+    catalog = _temp_catalog(tmp_path)
+    ns = "raw"
+    ensure_tables(catalog, ns)
+    root = tmp_path / "landing"
+    delivered = datetime(2026, 4, 1, 6, 0, tzinfo=UTC)
+    now = datetime(2026, 4, 1, 6, 5, tzinfo=UTC)
+    stray = _write_landing_file(root / "mystery" / "x.csv", b"a,b\n1,2\n", delivered)
+    fraud = _write_landing_file(
+        root / "fraud_reports" / "fraud_report_2026-04-01.csv",
+        FRAUD_HEADER + b"frr_1,ibis,ctx_1,Visa,2026-04-01,2026-03-20,lost_stolen,150000,VND\n",
+        delivered + timedelta(seconds=1),
+    )
+    assert {p.name for p, _ in pending_files(root, set())} == {"x.csv", fraud.name}
+
+    seen: list[dict] = []
+    res = ingest_file(catalog, ns, root, stray, now, seen_rows=seen)
+    assert (res.status, res.reason) == ("rejected", "unknown_source")
+    assert ingest_file(catalog, ns, root, fraud, now, seen_rows=seen).status == "loaded"
+    by_name = {r["file_name"]: r for r in _table_rows(catalog, ns, "landing_file")}
+    assert by_name["x.csv"]["connector"] is None and by_name["x.csv"]["kind"] == "unknown"
+    assert (by_name[fraud.name]["connector"], by_name[fraud.name]["kind"]) == (None, "fraud_report")
+    (line,) = _table_rows(catalog, ns, "fraud_report_line")
+    assert line["line_no"] == 2 and line["fields"][0] == "frr_1" and line["field_count"] == 9
+
+
+def test_fraud_report_header_and_bad_rows(tmp_path: Path) -> None:
+    catalog = _temp_catalog(tmp_path)
+    ns = "raw"
+    ensure_tables(catalog, ns)
+    root = tmp_path / "landing"
+    delivered = datetime(2026, 4, 2, 6, 0, tzinfo=UTC)
+    now = datetime(2026, 4, 2, 6, 5, tzinfo=UTC)
+    wrong = _write_landing_file(
+        root / "fraud_reports" / "fraud_report_2026-04-02.csv",
+        b"report_id,connector\nfrr_1,ibis\n",
+        delivered,
+    )
+    assert ingest_file(catalog, ns, root, wrong, now, seen_rows=[]).reason == "schema_mismatch"
+    bad = _write_landing_file(
+        root / "fraud_reports" / "fraud_report_2026-04-03.csv",
+        FRAUD_HEADER
+        + b"frr_1,ibis,ctx_1,Visa,2026-04-03,2026-03-20,lost_stolen,150000,VND\n"
+        + b"frr_2,ibis,ctx_2,Visa,2026-04-03,2026-03-20,lost_stolen,12x34,VND\n"
+        + b"frr_3,ibis,ctx_3,Visa,2026-04-03,2026-03-20,lost_stolen,150000\n",
+        delivered,
+    )
+    res = ingest_file(catalog, ns, root, bad, now, seen_rows=[])
+    assert (res.status, res.rows, res.bad_rows) == ("loaded", 3, 2)
+    raw = sorted(r["raw_line"] for r in _table_rows(catalog, ns, "fraud_report_line"))
+    assert raw[2].endswith(",150000")  # kept verbatim
+    misnamed = _write_landing_file(root / "fraud_reports" / "fraud.csv", FRAUD_HEADER, delivered)
+    assert ingest_file(catalog, ns, root, misnamed, now, seen_rows=[]).reason == "bad_name"
+
+
+def test_streamed_sources_ingest_in_batches(tmp_path: Path, monkeypatch) -> None:
+    from tohaku_lake.landing import bank_statement, heron, kestrel
+
+    monkeypatch.setattr(ingest, "WRITE_BATCH_ROWS", 2)
+    catalog = _temp_catalog(tmp_path)
+    ns = "raw"
+    ensure_tables(catalog, ns)
+    root = tmp_path / "landing"
+    delivered = datetime(2026, 4, 3, 6, 0, tzinfo=UTC)
+    now = datetime(2026, 4, 3, 6, 5, tzinfo=UTC)
+
+    def csv_bytes(header: tuple[str, ...], *rows: list[str]) -> bytes:
+        return ("\n".join(",".join(r) for r in (list(header), *rows)) + "\n").encode()
+
+    k_row = [""] * len(kestrel.HEADER)
+    k_row[kestrel.HEADER.index("Type")] = "Settled"
+    k_row[kestrel.HEADER.index("Net Credit (NC)")] = "100"
+    k_pay = [""] * len(kestrel.HEADER)
+    k_pay[kestrel.HEADER.index("Type")] = kestrel.PAYOUT
+    k_pay[kestrel.HEADER.index("Net Debit (NC)")] = "300"
+    files = {
+        "kestrel/settlement_detail_report_2026-04-03.csv": csv_bytes(
+            kestrel.HEADER, k_row, k_row, k_row, k_pay
+        ),
+        "heron/payout_reconciliation_itemized_2026-04-03.csv": csv_bytes(
+            heron.HEADER, ["only", "two"]
+        ),
+        "bank_statement/bank_statement_2026-04-03.csv": csv_bytes(
+            bank_statement.HEADER, ["2026-04-03", "2026-04-04", "10", "VND", "K", "K 1"]
+        ),
+    }
+    seen: list[dict] = []
+    results = {}
+    for i, (rel, data) in enumerate(files.items()):
+        path = _write_landing_file(root / rel, data, delivered + timedelta(seconds=i))
+        results[rel.split("/")[0]] = ingest_file(catalog, ns, root, path, now, seen_rows=seen)
+
+    assert [(r.status, r.rows, r.bad_rows) for r in results.values()] == [
+        ("loaded", 4, 0),
+        ("loaded", 1, 1),
+        ("loaded", 1, 0),
+    ]
+    assert len(_table_rows(catalog, ns, "kestrel_sdr_line")) == 4
+    assert len(_table_rows(catalog, ns, "heron_itemized_line")) == 1
+    assert len(_table_rows(catalog, ns, "bank_statement_line")) == 1
+    by_name = {r["file_name"]: r for r in _table_rows(catalog, ns, "landing_file")}
+    assert by_name["settlement_detail_report_2026-04-03.csv"]["connector"] == "kestrel"
+    assert by_name["bank_statement_2026-04-03.csv"]["kind"] == "bank_statement"
+    assert by_name["bank_statement_2026-04-03.csv"]["connector"] is None

@@ -72,8 +72,6 @@ def _load_world(dsn, producer, sink, lake, tmp_path: Path, *, source3: bool = Fa
         [
             *sim,
             "settle",
-            "--dsn",
-            dsn,
             "--truncate",
             "--all-deliveries",
             "--landing-dir",
@@ -242,7 +240,7 @@ def test_fee_marts_match_simulator_answers(e2e_world, tmp_path: Path) -> None:  
             int(r["file_cost_minor"]),
             int(r["file_attempts"]),
         )
-        for r in _read_csv(answers_dir / "fee_expected.csv")
+        for r in _read_csv(answers_dir / "settle" / "ibis" / "fee_expected.csv")
     }
     assert expected, "fee_expected.csv must not be empty"
     actual = {
@@ -274,8 +272,9 @@ def test_fee_marts_match_simulator_answers(e2e_world, tmp_path: Path) -> None:  
     # fee_variance == planted fee gaps above the threshold (recon_breaks.csv), per capture.
     planted = {
         r["connector_transaction_id"]: int(r["file_fee_minor"]) - int(r["expected_fee_minor"])
-        for r in _read_csv(answers_dir / "recon_breaks.csv")
-        if r["file_fee_minor"]
+        for r in _read_csv(answers_dir / "settle" / "ibis" / "recon_breaks.csv")
+        if r["event_type"] == "settled"  # connector cost is charged on settled events only
+        and r["file_fee_minor"]
         and r["expected_fee_minor"]
         and abs(int(r["file_fee_minor"]) - int(r["expected_fee_minor"])) > _THRESHOLD
     }

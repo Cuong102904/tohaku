@@ -201,11 +201,11 @@ def _insert_attempt(
 
 def _default_connector_cost_csv() -> bytes:
     lines = [
-        "connector,card_scheme,region_type,card_funding,expected_fee_pct,"
-        "expected_fixed_fee_minor,currency,settlement_delay_days,effective_from,"
+        "connector,card_scheme,region_type,card_funding,pricing_model,expected_fee_pct,interchange_pct,scheme_fee_pct,markup_pct,"
+        "expected_fixed_fee_minor,fx_fee_pct,chargeback_fee_minor,currency,settlement_delay_days,new_merchant_delay_days,day_cutoff_tz,effective_from,"
         "effective_to,data_origin",
-        "ibis,Visa,,,2.1000,1000,VND,3,2025-10-01,2026-04-01,reference_pattern",
-        "ibis,Visa,,,2.2500,1000,VND,3,2026-04-01,,reference_pattern",
+        "ibis,Visa,,,BLENDED,2.1000,,,,1000,0,0,VND,3,7,Asia/Ho_Chi_Minh,2025-10-01,2026-04-01,reference_pattern",
+        "ibis,Visa,,,BLENDED,2.2500,,,,1000,0,0,VND,3,7,Asia/Ho_Chi_Minh,2026-04-01,,reference_pattern",
     ]
     return ("\n".join(lines) + "\n").encode("utf-8")
 
@@ -323,7 +323,7 @@ def test_recon_verify_job_passes_when_matching_and_fails_on_drift(
     assert ok_eval.check_name == "recon_incremental_matches_full_refresh"
     assert ok_eval.passed is True
     assert ok_eval.metadata["diff_rows_by_table"].value == {
-        "recon_capture_event": 0,
+        "money_event": 0,
         "recon_internal": 0,
         "recon_file_line": 0,
     }
@@ -333,7 +333,7 @@ def test_recon_verify_job_passes_when_matching_and_fails_on_drift(
     recon_internal_tbl = qualified("core", "recon_internal", lake_fixture.prefix)
     trino.execute(
         f"UPDATE {recon_internal_tbl} SET status = 'missing_in_file' "
-        "WHERE connector_transaction_id = 'tx_verify_1'",
+        "WHERE external_ref = 'tx_verify_1'",
         SETTINGS.trino_url,
     )
 

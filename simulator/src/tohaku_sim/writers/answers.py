@@ -5,9 +5,12 @@ import csv
 import gzip
 import io
 import json
-from collections.abc import Sequence
+import os
+import shutil
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import Any
 
 from tohaku_sim import __version__
 from tohaku_sim.behavior.arrivals import Arrival
@@ -17,7 +20,10 @@ from tohaku_sim.clock import VN_TZ
 from tohaku_sim.config import SimConfig
 from tohaku_sim.engine import RunStats
 from tohaku_sim.ledger.events import Event
+from tohaku_sim.ledger.money_events import SCHEMA_VERSION
 from tohaku_sim.settle.faults import Break, FileEvent, FileSpec
+from tohaku_sim.settle.fraud import HEADER as FRAUD_HEADER
+from tohaku_sim.settle.fraud import FraudFile, FraudLabel, expected_reports, fraud_file_events
 from tohaku_sim.settle.plan import Planned, vn_date
 from tohaku_sim.world.cards import CardWorld
 from tohaku_sim.writers.ibis_stl import stl_file_name
@@ -35,10 +41,10 @@ def write_answers(
     answers_dir.mkdir(parents=True, exist_ok=True)
     with open(answers_dir / "run_info.csv", "w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
-        writer.writerow(["seed", "config_hash", "generator_version", "window_start", "window_end_exclusive",
-                         "run_from", "run_to_exclusive", "orders"])
-        writer.writerow([seed, cfg.config_hash(), __version__, cfg.window_start, cfg.window_end_exclusive,
-                         run_from, run_to_exclusive, stats.orders])
+        writer.writerow(["schema_version", "seed", "config_hash", "generator_version", "window_start",
+                         "window_end_exclusive", "run_from", "run_to_exclusive", "orders"])
+        writer.writerow([SCHEMA_VERSION, seed, cfg.config_hash(), __version__, cfg.window_start,
+                         cfg.window_end_exclusive, run_from, run_to_exclusive, stats.orders])
     (answers_dir / "expected_stats.json").write_text(
         json.dumps(stats.to_dict(), indent=2, sort_keys=True), encoding="utf-8"
     )
@@ -78,6 +84,29 @@ class OrdersIndex:
 
     def __exit__(self, *exc: object) -> None:
         self.close()
+
+
+class DuplicateCharges:
+    """Double charge pairs the engine created (docs/05 §4.7, §14): ``duplicate_charges.csv``."""
+
+    FILE = "duplicate_charges.csv"
+
+    def __init__(self) -> None:
+        self._rows: list[list[str]] = []
+
+    def add(self, arrival: Arrival, plan: OrderPlan) -> None:
+        if plan.double_charge_payment_id is not None:
+            self._rows.append([str(SCHEMA_VERSION), plan.payment_id, plan.double_charge_payment_id,
+                               arrival.merchant.merchant_id])
+
+    def write(self, answers_dir: Path) -> None:
+        answers_dir.mkdir(parents=True, exist_ok=True)
+        tmp = answers_dir / (self.FILE + ".tmp")
+        with open(tmp, "w", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            writer.writerow(["schema_version", "payment_id", "duplicate_payment_id", "merchant_id"])
+            writer.writerows(self._rows)
+        tmp.replace(answers_dir / self.FILE)
 
 
 RUN_IDENTITY_FILE = "run_identity.json"
@@ -163,31 +192,51 @@ def _active_file_specs(specs: Sequence[FileSpec]) -> list[FileSpec]:
     return active
 
 
-def write_fee_expected(answers_dir: Path, planned: Sequence[Planned], breaks: Sequence[Break]) -> None:
+def _stl_line_key(line: Any) -> tuple[str, str] | None:
+    """``(event_type, external_ref)`` of an Ibis or Kestrel line; payout and malformed lines settle nothing."""
+    if line.raw_override is not None or line.event == "payout":
+        return None
+    return line.event, line.transaction_id
+
+
+def settle_answers_dir(answers_dir: Path, connector: str) -> Path:
+    """``answers/settle/<connector>/`` (spec 2026-12-10 Lát A §3.1)."""
+    return answers_dir / "settle" / connector
+
+
+def write_fee_expected(out_dir: Path, planned: Sequence[Planned], breaks: Sequence[Break]) -> None:
     """Write `fee_expected.csv`: Ibis GMV and cost per VN day x merchant x network x currency (docs/06).
 
-    `expected_cost_minor` sums the tariff fee of every planned capture. `file_cost_minor` sums what the
-    settlement file carries: the planted file fee where a break changed it, the tariff fee otherwise, and
-    nothing for captures planted as missing_in_file. Cost basis (actual vs estimated) depends on the
-    reporting date, so it is not part of this answer.
+    Only `settled` events carry a connector cost. `expected_cost_minor` sums the tariff fee of every
+    planned settled event. `file_cost_minor` sums what the settlement file carries: the planted file
+    fee where a break changed it, the tariff fee otherwise, and nothing for events planted as
+    missing_in_file. Cost basis (actual vs estimated) depends on the reporting date, so it is not
+    part of this answer.
     """
-    missing = {b.connector_transaction_id for b in breaks if b.break_type == "missing_in_file"}
+    settled_breaks = [b for b in breaks if b.event_type == "settled"]
+    missing = {
+        b.external_ref or b.connector_transaction_id
+        for b in settled_breaks
+        if b.break_type == "missing_in_file"
+    }
     file_fee = {
-        b.connector_transaction_id: b.file_fee_minor
-        for b in breaks
+        b.external_ref or b.connector_transaction_id: b.file_fee_minor
+        for b in settled_breaks
         if b.file_fee_minor is not None
     }
     rows: dict[tuple[str, str, str, str], list[int]] = {}
     for p in planned:
-        cap = p.capture
-        key = (vn_date(cap.captured_at_utc).isoformat(), cap.merchant_id, cap.card_network, cap.currency)
+        if p.event_type != "settled":
+            continue
+        ev = p.event
+        key = (ev.event_date_vn.isoformat(), ev.merchant_id, ev.card_network, ev.currency)
         acc = rows.setdefault(key, [0, 0, 0, 0])
         acc[0] += p.gross_minor
         acc[1] += p.fee_minor
-        if cap.connector_transaction_id not in missing:
-            acc[2] += file_fee.get(cap.connector_transaction_id, p.fee_minor)
+        if p.external_ref not in missing:
+            acc[2] += file_fee.get(p.external_ref, p.fee_minor)
             acc[3] += 1
-    with open(answers_dir / "fee_expected.csv", "w", newline="", encoding="utf-8") as f:
+    with open(out_dir / "fee_expected.csv", "w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
         writer.writerow(
             [
@@ -202,8 +251,12 @@ def write_fee_expected(answers_dir: Path, planned: Sequence[Planned], breaks: Se
                 "file_attempts",
             ]
         )
-        for (day, merchant, network, currency), (gmv, exp_cost, file_cost, n_file) in sorted(rows.items()):
-            writer.writerow([day, merchant, "ibis", network, currency, gmv, exp_cost, file_cost, n_file])
+        for (day, merchant, network, currency), (gmv, exp_cost, file_cost, n_file) in sorted(
+            rows.items()
+        ):
+            writer.writerow(
+                [day, merchant, "ibis", network, currency, gmv, exp_cost, file_cost, n_file]
+            )
 
 
 def write_settle_answers(
@@ -212,16 +265,53 @@ def write_settle_answers(
     file_events: Sequence[FileEvent],
     specs: Sequence[FileSpec],
     planned: Sequence[Planned],
-) -> None:
-    """Write Ibis settlement ground-truth answers (`recon_breaks.csv`, `file_events.csv`, `settlement_expected.csv.gz`, `fee_expected.csv`)."""
-    answers_dir.mkdir(parents=True, exist_ok=True)
+    *,
+    connector: str = "ibis",
+    d3_late: Sequence[int] = (),
+    scenario: str = "D3",
+    file_name_fn: Callable[[date, int], str] = stl_file_name,
+    extra_csv: Mapping[str, tuple[Sequence[str], Sequence[Sequence[str]]]] | None = None,
+    line_key_fn: Callable[[Any], tuple[str, str] | None] = _stl_line_key,
+) -> Path:
+    """Write settlement answers of one connector into ``answers/settle/<connector>/``.
 
-    with open(answers_dir / "recon_breaks.csv", "w", newline="", encoding="utf-8") as f:
+    Files: ``recon_breaks.csv``, ``file_events.csv``, ``settlement_expected.csv.gz``,
+    ``scenarios.csv`` (``d3_late`` indices tagged ``scenario``), plus ``extra_csv`` files given as
+    ``name -> (header, rows)``; ``file_name_fn`` names a file from ``(date, part)``; ``line_key_fn`` maps a
+    file line to ``(event_type, external_ref)`` or None for lines that settle nothing. Written into a temporary folder then swapped in, so a reader never sees a
+    half-written set.
+    """
+    final = settle_answers_dir(answers_dir, connector)
+    tmp = final.with_name(final.name + ".tmp")
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    v = str(SCHEMA_VERSION)
+
+    def opt(value: object) -> str:
+        return "" if value is None else str(value)
+
+    # Delivery time and line currency of every delivered file, for the break columns.
+    file_delivered: dict[str, str] = {}
+    line_currency: dict[tuple[str, str, str], str] = {}
+    for spec in specs:
+        fname = file_name_fn(spec.settlement_date, spec.part)
+        file_delivered.setdefault(fname, _format_utc_iso(spec.delivered_at))
+        for line in spec.lines:
+            key = line_key_fn(line)
+            if key is not None:
+                line_currency.setdefault((fname, *key), line.currency)
+    planned_currency = {(p.event_type, p.external_ref): p.currency for p in planned}
+
+    with open(tmp / "recon_breaks.csv", "w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
         writer.writerow(
             [
+                "schema_version",
                 "connector",
                 "break_type",
+                "event_type",
+                "external_ref",
+                "parent_ref",
                 "connector_transaction_id",
                 "file_name",
                 "settlement_date",
@@ -229,64 +319,161 @@ def write_settle_answers(
                 "file_gross_minor",
                 "expected_fee_minor",
                 "file_fee_minor",
+                "currency",
+                "delivered_at_utc",
             ]
         )
         for b in breaks:
+            ref = b.external_ref or b.connector_transaction_id
+            fname = b.file_name or ""
+            currency = line_currency.get((fname, b.event_type, ref)) or planned_currency.get((b.event_type, ref), "")
             writer.writerow(
                 [
-                    "ibis",
+                    v,
+                    connector,
                     b.break_type,
+                    b.event_type,
+                    b.external_ref or b.connector_transaction_id,
+                    b.connector_transaction_id,
                     b.connector_transaction_id,
                     b.file_name or "",
                     b.settlement_date.isoformat() if b.settlement_date is not None else "",
-                    "" if b.expected_gross_minor is None else str(b.expected_gross_minor),
-                    "" if b.file_gross_minor is None else str(b.file_gross_minor),
-                    "" if b.expected_fee_minor is None else str(b.expected_fee_minor),
-                    "" if b.file_fee_minor is None else str(b.file_fee_minor),
+                    opt(b.expected_gross_minor),
+                    opt(b.file_gross_minor),
+                    opt(b.expected_fee_minor),
+                    opt(b.file_fee_minor),
+                    currency if fname else "",
+                    file_delivered.get(fname, ""),
                 ]
             )
 
-    with open(answers_dir / "file_events.csv", "w", newline="", encoding="utf-8") as f:
+    with open(tmp / "file_events.csv", "w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
-        writer.writerow(["file_name", "kind", "expected_outcome", "quarantined_rows"])
+        writer.writerow(["schema_version", "file_name", "kind", "expected_outcome", "quarantined_rows"])
         for fe in file_events:
-            writer.writerow([fe.file_name, fe.kind, fe.expected_outcome, str(fe.quarantined_rows)])
+            writer.writerow([v, fe.file_name, fe.kind, fe.expected_outcome, str(fe.quarantined_rows)])
 
-    write_fee_expected(answers_dir, planned, breaks)
+    if connector == "ibis":
+        write_fee_expected(tmp, planned, breaks)
 
     active_specs = _active_file_specs(specs)
-    settled_location: dict[str, tuple[str, str]] = {}
+    settled_location: dict[tuple[str, str], tuple[str, str]] = {}
     for spec in active_specs:
-        fname = stl_file_name(spec.settlement_date, spec.part)
+        fname = file_name_fn(spec.settlement_date, spec.part)
         delivered_str = _format_utc_iso(spec.delivered_at)
         for line in spec.lines:
-            if line.raw_override is not None or line.event != "payment":
-                continue
-            settled_location.setdefault(line.transaction_id, (fname, delivered_str))
+            key = line_key_fn(line)
+            if key is not None:
+                settled_location.setdefault(key, (fname, delivered_str, spec.settlement_date.isoformat()))
 
     with (
-        gzip.GzipFile(answers_dir / "settlement_expected.csv.gz", "wb", mtime=0) as gz,
+        gzip.GzipFile(tmp / "settlement_expected.csv.gz", "wb", mtime=0) as gz,
         io.TextIOWrapper(gz, encoding="utf-8", newline="") as f,
     ):
         writer = csv.writer(f)
         writer.writerow(
             [
+                "schema_version",
+                "event_type",
+                "external_ref",
+                "parent_ref",
                 "connector_transaction_id",
                 "vn_event_date",
                 "due_date",
+                "gross_minor",
+                "fee_minor",
+                "currency",
                 "file_name",
                 "delivered_at_utc",
+                "card_network",
+                "settlement_date",
+                "contract_due_date",
             ]
         )
         for p in planned:
-            tid = p.capture.connector_transaction_id
-            fname, delivered_str = settled_location.get(tid, ("", ""))
+            fname, delivered_str, settled_on = settled_location.get((p.event_type, p.external_ref), ("", "", ""))
             writer.writerow(
                 [
-                    tid,
-                    vn_date(p.capture.captured_at_utc).isoformat(),
+                    v,
+                    p.event_type,
+                    p.external_ref,
+                    p.parent_ref,
+                    p.parent_ref,
+                    vn_date(p.event_at_utc).isoformat(),
                     p.due_date.isoformat(),
+                    str(p.gross_minor),
+                    str(p.fee_minor),
+                    p.currency,
                     fname,
                     delivered_str,
+                    p.event.card_network or "",
+                    settled_on,
+                    (p.contract_due_date or p.due_date).isoformat(),
                 ]
             )
+
+    with open(tmp / "scenarios.csv", "w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(["schema_version", "scenario", "event_type", "external_ref", "vn_event_date", "due_date"])
+        for idx in sorted(d3_late):
+            p = planned[idx]
+            writer.writerow(
+                [v, scenario, p.event_type, p.external_ref, vn_date(p.event_at_utc).isoformat(), p.due_date.isoformat()]
+            )
+
+    for name, (header, rows) in (extra_csv or {}).items():
+        with open(tmp / name, "w", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            writer.writerow(header)
+            writer.writerows(rows)
+
+    shutil.rmtree(final, ignore_errors=True)
+    os.replace(tmp, final)
+    return final
+
+
+def write_fraud_answers(answers_dir: Path, labels: Sequence[FraudLabel], files: Sequence[FraudFile]) -> Path:
+    """``answers/fraud/``: ``fraud_labels.csv``, ``fraud_reports_expected.csv``, ``file_events.csv`` (spec Lát A §3.5).
+
+    Written into a temporary folder then swapped in, like the settle answers.
+    """
+    final = answers_dir / "fraud"
+    tmp = final.with_name(final.name + ".tmp")
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    v = str(SCHEMA_VERSION)
+    with open(tmp / "fraud_labels.csv", "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["schema_version", "payment_id", "merchant_id", "fraud_kind", "has_dispute", "has_report",
+                    "report_id", "note"])
+        for lab in sorted(labels, key=lambda lab: lab.payment.payment_id):
+            w.writerow([v, lab.payment.payment_id, lab.payment.merchant_id, "minimal",
+                        str(lab.has_dispute).lower(), str(lab.has_report).lower(), lab.report_id, lab.note])
+    with open(tmp / "fraud_reports_expected.csv", "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["schema_version", *FRAUD_HEADER])
+        w.writerows([v, *row] for row in expected_reports(labels))
+    with open(tmp / "file_events.csv", "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["schema_version", "file_name", "kind", "expected_outcome", "quarantined_rows"])
+        w.writerows([v, name, kind, outcome, str(bad)] for name, kind, outcome, bad in fraud_file_events(files))
+    shutil.rmtree(final, ignore_errors=True)
+    os.replace(tmp, final)
+    return final
+
+
+RECON_META_FILE = "recon_meta.json"
+
+
+def write_recon_meta(answers_dir: Path, deliveries: Sequence[datetime]) -> Path:
+    """``answers/settle/recon_meta.json``: the VN date of the last file delivery of any connector,
+    the one ``as_of`` at which the settle answers describe what recon sees (spec 2026-12-13 §6)."""
+    if not deliveries:
+        raise ValueError("no deliveries")
+    last = max(deliveries).astimezone(VN_TZ).date()
+    out = answers_dir / "settle" / RECON_META_FILE
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(out.name + ".tmp")
+    tmp.write_text(json.dumps({"schema_version": 1, "last_delivery_vn": last.isoformat()}) + "\n", encoding="utf-8")
+    os.replace(tmp, out)
+    return out

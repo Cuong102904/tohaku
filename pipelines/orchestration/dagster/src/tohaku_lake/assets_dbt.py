@@ -11,7 +11,7 @@ runs launched by hand. A rebuild is ``dbt run --full-refresh`` (``raw`` keeps ev
 import json
 import os
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -120,7 +120,11 @@ def ensure_landing_tables(lake: LakeResource) -> None:
     manifest=_ensure_manifest(dbt_project),
     project=dbt_project,
     select="events core",
-    exclude="tag:recon",
+    # recon and fraud have their own assets: no dbt node may belong to two assets.
+    # tag:perf: the performance current-state tables (core.attempt_current, intent_current) run in
+    # perf_dbt, not in this eager loading path (spec 2026-12-10-perf-analytics, section 5.0).
+    # tag:disp: the refund/dispute facts and marts run in disp_dbt (S12), likewise.
+    exclude="tag:recon tag:fraud tag:perf tag:disp",
     name="lake_dbt",
     dagster_dbt_translator=TRANSLATOR,
     # Op-level guard for any run of these assets (UI launches carry no job tag): the pool's
@@ -165,12 +169,16 @@ class ReconTranslator(LakeTranslator):
     ) -> AutomationCondition | None:
         if dbt_resource_props["resource_type"] == "source":
             return None
-        return AutomationCondition.eager().ignore(
-            AssetSelection.assets(
-                AssetKey(["core", "stg_payment_attempt"]),
-                AssetKey(["core", "stg_merchant_connector_account"]),
-            )
-        )
+        return AutomationCondition.eager().ignore(AssetSelection.assets(*CDC_STAGING_KEYS))
+
+
+# CDC staging views read by recon and fraud models. Their updates never trigger those assets
+# (decision 010): recon runs on landing files and its daily schedule, and picks up CDC changes
+# through its own watermarks.
+CDC_STAGING_KEYS = tuple(
+    AssetKey(["core", f"stg_{table}"])
+    for table in ("payment_attempt", "merchant_connector_account", "captures", "refund", "dispute")
+)
 
 
 RECON_TRANSLATOR = ReconTranslator(settings=DagsterDbtTranslatorSettings(enable_asset_checks=False))
@@ -195,6 +203,30 @@ RECON_DBT_RUN_TAGS = {
 def recon_dbt(context: AssetExecutionContext, dbt: DbtCliResource, lake: LakeResource) -> Iterator:
     variables = recon_dbt_vars(lake.schema_prefix)
     context.log.info(f"recon dbt vars: {variables}")
+    yield from dbt.cli(["build", "--vars", json.dumps(variables)], context=context).stream()
+
+
+class FraudTranslator(ReconTranslator):
+    """``core/fraud_report``: runs after ``landing_ingest`` brings fraud report files."""
+
+    def get_group_name(self, dbt_resource_props: dict[str, Any]) -> str:
+        return "fraud"
+
+
+FRAUD_TRANSLATOR = FraudTranslator(settings=DagsterDbtTranslatorSettings(enable_asset_checks=False))
+
+
+@dbt_assets(
+    manifest=_ensure_manifest(dbt_project),
+    project=dbt_project,
+    select="tag:fraud",
+    name="fraud_dbt",
+    dagster_dbt_translator=FRAUD_TRANSLATOR,
+    pool=DBT_POOL,
+)
+def fraud_dbt(context: AssetExecutionContext, dbt: DbtCliResource, lake: LakeResource) -> Iterator:
+    variables = dbt_vars(lake.schema_prefix)
+    context.log.info(f"fraud dbt vars: {variables}")
     yield from dbt.cli(["build", "--vars", json.dumps(variables)], context=context).stream()
 
 
@@ -255,12 +287,97 @@ def fee_dbt(context: AssetExecutionContext, dbt: DbtCliResource, lake: LakeResou
     yield from dbt.cli(["build", "--vars", json.dumps(variables)], context=context).stream()
 
 
+class ReconMartTranslator(FeeTranslator):
+    """Keys ``marts/<model>``, group ``recon_mart``. No automation condition: the recon marts run after
+    recon in ``recon_fee_dbt_job`` (spec 2026-12-13-recon-analytics §5.5), never on their own."""
+
+    def get_group_name(self, dbt_resource_props: dict[str, Any]) -> str:
+        return "recon_mart"
+
+
+RECON_MART_TRANSLATOR = ReconMartTranslator(
+    settings=DagsterDbtTranslatorSettings(enable_asset_checks=False)
+)
+
+
+@dbt_assets(
+    manifest=_ensure_manifest(dbt_project),
+    project=dbt_project,
+    select="tag:recon_mart",
+    name="recon_mart_dbt",
+    dagster_dbt_translator=RECON_MART_TRANSLATOR,
+    pool=RECON_DBT_POOL,
+)
+def recon_mart_dbt(
+    context: AssetExecutionContext, dbt: DbtCliResource, lake: LakeResource
+) -> Iterator:
+    # The as_of of the last committed recon run: every age and due flag of the marts is measured
+    # against it, never against the clock or core's per-row as_of.
+    variables = recon_dbt_vars(lake.schema_prefix, as_of=recon_as_of(lake))
+    context.log.info(f"recon mart dbt vars: {variables}")
+    yield from dbt.cli(["build", "--vars", json.dumps(variables)], context=context).stream()
+
+
 # One run: recon first, then the fee marts. Dagster starts the fee step only when the recon step
 # succeeded, and the marts have their own tag (not ``recon``), so a mart failure never stops
 # ``record_recon_run`` (the S6 watermark).
 recon_fee_dbt_job = define_asset_job(
     "recon_fee_dbt_job",
-    selection=AssetSelection.assets(recon_dbt, fee_dbt).without_checks(),
+    selection=AssetSelection.assets(recon_dbt, fee_dbt, recon_mart_dbt).without_checks(),
+    tags=RECON_DBT_RUN_TAGS,
+)
+
+
+def perf_as_of(now: datetime | None = None, fixed: str | None = None) -> str:
+    """The VN date the performance marts report up to: yesterday, the last complete day. The cut-off
+    for abandoned 3DS attempts is 00:00 VN of the day after it, so an attempt of today, whose 3DS may
+    still be open, is ``pending`` and never counted as abandoned (spec 2026-12-10-perf-analytics).
+
+    ``TOHAKU_PERF_AS_OF=YYYY-MM-DD`` (or ``fixed``) pins the date, to replay a day or to run the
+    simulator's fixed window; it is unset in production and a malformed value raises."""
+    pinned = (fixed if fixed is not None else os.environ.get("TOHAKU_PERF_AS_OF", "")).strip()
+    if pinned:
+        return date.fromisoformat(pinned).isoformat()
+    current = now if now is not None else datetime.now(UTC)
+    if current.tzinfo is None or current.utcoffset() is None:
+        raise ValueError("now must be timezone-aware UTC")
+    return (current.astimezone(VN_TZ).date() - timedelta(days=1)).isoformat()
+
+
+class PerfTranslator(LakeTranslator):
+    """Keys ``core/<model>`` and ``marts/<model>`` of the performance analytics. No automation
+    condition: they run in ``perf_dbt_job`` (daily), never on a raw commit."""
+
+    def get_group_name(self, dbt_resource_props: dict[str, Any]) -> str:
+        return "perf"
+
+    def get_automation_condition(
+        self, dbt_resource_props: dict[str, Any]
+    ) -> AutomationCondition | None:
+        return None
+
+
+PERF_TRANSLATOR = PerfTranslator(settings=DagsterDbtTranslatorSettings(enable_asset_checks=False))
+
+
+@dbt_assets(
+    manifest=_ensure_manifest(dbt_project),
+    project=dbt_project,
+    select="tag:perf",
+    name="perf_dbt",
+    dagster_dbt_translator=PERF_TRANSLATOR,
+    pool=RECON_DBT_POOL,
+)
+def perf_dbt(context: AssetExecutionContext, dbt: DbtCliResource, lake: LakeResource) -> Iterator:
+    variables = recon_dbt_vars(lake.schema_prefix, as_of=perf_as_of())
+    context.log.info(f"perf dbt vars: {variables}")
+    # The seed (error groups) first, then core.attempt_current / intent_current and the marts.
+    yield from dbt.cli(["build", "--vars", json.dumps(variables)], context=context).stream()
+
+
+perf_dbt_job = define_asset_job(
+    "perf_dbt_job",
+    selection=AssetSelection.assets(perf_dbt).without_checks(),
     tags=RECON_DBT_RUN_TAGS,
 )
 
@@ -292,4 +409,37 @@ SCHEDULE_STATUS = (
     DefaultScheduleStatus.RUNNING
     if os.environ.get("TOHAKU_DAGSTER_SCHEDULES", "").strip().lower() == "running"
     else DefaultScheduleStatus.STOPPED
+)
+
+
+class DispTranslator(PerfTranslator):
+    """Keys ``core/<model>`` and ``marts/<model>`` of the refund/dispute analytics (S12). No
+    automation condition: they run in ``disp_dbt_job`` (daily), never on a raw commit."""
+
+    def get_group_name(self, dbt_resource_props: dict[str, Any]) -> str:
+        return "disp"
+
+
+DISP_TRANSLATOR = DispTranslator(settings=DagsterDbtTranslatorSettings(enable_asset_checks=False))
+
+
+@dbt_assets(
+    manifest=_ensure_manifest(dbt_project),
+    project=dbt_project,
+    select="tag:disp",
+    name="disp_dbt",
+    dagster_dbt_translator=DISP_TRANSLATOR,
+    pool=RECON_DBT_POOL,
+)
+def disp_dbt(context: AssetExecutionContext, dbt: DbtCliResource, lake: LakeResource) -> Iterator:
+    # Same cut-off as perf: the last complete VN day.
+    variables = recon_dbt_vars(lake.schema_prefix, as_of=perf_as_of())
+    context.log.info(f"disp dbt vars: {variables}")
+    yield from dbt.cli(["build", "--vars", json.dumps(variables)], context=context).stream()
+
+
+disp_dbt_job = define_asset_job(
+    "disp_dbt_job",
+    selection=AssetSelection.assets(disp_dbt).without_checks(),
+    tags=RECON_DBT_RUN_TAGS,
 )

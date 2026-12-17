@@ -23,6 +23,7 @@ from tohaku_lake import trino
 from tohaku_lake.landing.ibis import SB_FIELDS
 from tohaku_lake.landing.ingest import ingest_file
 from tohaku_lake.landing.store import ensure_tables, rest_catalog
+from tohaku_lake.recon_verify import COMPARE_COLUMNS
 from tohaku_lake.settings import Settings
 from tohaku_lake.sources import qualified
 
@@ -236,19 +237,19 @@ def _insert_attempt(
 
 def _default_connector_cost_csv() -> bytes:
     lines = [
-        "connector,card_scheme,region_type,card_funding,expected_fee_pct,"
-        "expected_fixed_fee_minor,currency,settlement_delay_days,effective_from,"
+        "connector,card_scheme,region_type,card_funding,pricing_model,expected_fee_pct,interchange_pct,scheme_fee_pct,markup_pct,"
+        "expected_fixed_fee_minor,fx_fee_pct,chargeback_fee_minor,currency,settlement_delay_days,new_merchant_delay_days,day_cutoff_tz,effective_from,"
         "effective_to,data_origin",
-        "ibis,Visa,,,2.1000,1000,VND,3,2025-10-01,2026-04-01,reference_pattern",
-        "ibis,Visa,,,2.2500,1000,VND,3,2026-04-01,,reference_pattern",
-        "ibis,Mastercard,,,2.2000,1000,VND,3,2025-10-01,2026-04-01,reference_pattern",
-        "ibis,Mastercard,,,2.3500,1000,VND,3,2026-04-01,,reference_pattern",
-        "ibis,JCB,,,2.4500,1500,VND,3,2025-10-01,2026-04-01,simulated",
-        "ibis,JCB,,,2.6000,1500,VND,3,2026-04-01,,simulated",
-        "ibis,Napas,,,1.5500,500,VND,3,2025-10-01,2026-04-01,simulated",
-        "ibis,Napas,,,1.6500,500,VND,3,2026-04-01,,simulated",
-        "ibis,Visa,,,2.1000,25,USD,3,2025-10-01,2026-04-01,reference_pattern",
-        "ibis,Visa,,,2.2500,25,USD,3,2026-04-01,,reference_pattern",
+        "ibis,Visa,,,BLENDED,2.1000,,,,1000,0,0,VND,3,7,Asia/Ho_Chi_Minh,2025-10-01,2026-04-01,reference_pattern",
+        "ibis,Visa,,,BLENDED,2.2500,,,,1000,0,0,VND,3,7,Asia/Ho_Chi_Minh,2026-04-01,,reference_pattern",
+        "ibis,Mastercard,,,BLENDED,2.2000,,,,1000,0,0,VND,3,7,Asia/Ho_Chi_Minh,2025-10-01,2026-04-01,reference_pattern",
+        "ibis,Mastercard,,,BLENDED,2.3500,,,,1000,0,0,VND,3,7,Asia/Ho_Chi_Minh,2026-04-01,,reference_pattern",
+        "ibis,JCB,,,BLENDED,2.4500,,,,1500,0,0,VND,3,7,Asia/Ho_Chi_Minh,2025-10-01,2026-04-01,simulated",
+        "ibis,JCB,,,BLENDED,2.6000,,,,1500,0,0,VND,3,7,Asia/Ho_Chi_Minh,2026-04-01,,simulated",
+        "ibis,Napas,,,BLENDED,1.5500,,,,500,0,0,VND,3,7,Asia/Ho_Chi_Minh,2025-10-01,2026-04-01,simulated",
+        "ibis,Napas,,,BLENDED,1.6500,,,,500,0,0,VND,3,7,Asia/Ho_Chi_Minh,2026-04-01,,simulated",
+        "ibis,Visa,,,BLENDED,2.1000,,,,25,0,0,USD,3,7,Asia/Ho_Chi_Minh,2025-10-01,2026-04-01,reference_pattern",
+        "ibis,Visa,,,BLENDED,2.2500,,,,25,0,0,USD,3,7,Asia/Ho_Chi_Minh,2026-04-01,,reference_pattern",
     ]
     return ("\n".join(lines) + "\n").encode("utf-8")
 
@@ -396,41 +397,7 @@ def _drop_namespace(lake: LakeFixture, namespace: str) -> None:
         r.raise_for_status()
 
 
-_COMPARE_COLUMNS: dict[str, tuple[str, ...]] = {
-    "recon_capture_event": (
-        "connector",
-        "connector_transaction_id",
-        "attempt_id",
-        "merchant_id",
-        "card_network",
-        "currency",
-        "gross_minor",
-        "event_ts_utc",
-        "event_date_vn",
-        "due_date",
-        "expected_fee_minor",
-        "source_lsn",
-    ),
-    "recon_internal": (
-        "connector",
-        "connector_transaction_id",
-        "event_date_vn",
-        "due_date",
-        "gross_minor",
-        "expected_fee_minor",
-        "file_gross_minor",
-        "file_fee_minor",
-        "status",
-        "diff_type",
-    ),
-    "recon_file_line": (
-        "file_name",
-        "line_no",
-        "settlement_date",
-        "external_ref",
-        "status",
-    ),
-}
+_COMPARE_COLUMNS = COMPARE_COLUMNS
 
 
 def _assert_recon_matches_full_refresh(
@@ -526,7 +493,7 @@ def test_matched(recon_env) -> None:
     _run_recon_build(lake, target_dir, as_of="2026-04-06", build=True)
 
     rows = trino.query(
-        f"SELECT connector, connector_transaction_id, event_date_vn, due_date, "
+        f"SELECT connector, external_ref, event_date_vn, due_date, "
         f"gross_minor, expected_fee_minor, file_gross_minor, file_fee_minor, status, diff_type, as_of "
         f"FROM {qualified('core', 'recon_internal', lake.prefix)}",
         SETTINGS.trino_url,
@@ -548,7 +515,8 @@ def test_matched(recon_env) -> None:
     ]
     file_rows = trino.query(
         f"SELECT file_name, line_no, settlement_date, external_ref, status, as_of "
-        f"FROM {qualified('core', 'recon_file_line', lake.prefix)}",
+        f"FROM {qualified('core', 'recon_file_line', lake.prefix)} "
+        "WHERE event_type <> 'payout'",
         SETTINGS.trino_url,
     )
     assert file_rows == [
@@ -736,7 +704,8 @@ def test_missing_internal(recon_env) -> None:
     )
     rows = trino.query(
         f"SELECT file_name, line_no, external_ref, status "
-        f"FROM {qualified('core', 'recon_file_line', lake.prefix)}",
+        f"FROM {qualified('core', 'recon_file_line', lake.prefix)} "
+        "WHERE event_type <> 'payout'",
         SETTINGS.trino_url,
     )
     assert rows == [("STL-20260406.01.002.CSV", 5, "tx_ghost", "missing_internal")]
@@ -796,9 +765,9 @@ def test_duplicate_in_file_and_across_files(recon_env) -> None:
     _run_recon_build(lake, target_dir, as_of="2026-04-07")
 
     internal = trino.query(
-        f"SELECT connector_transaction_id, status, file_gross_minor "
+        f"SELECT external_ref, status, file_gross_minor "
         f"FROM {qualified('core', 'recon_internal', lake.prefix)} "
-        f"ORDER BY connector_transaction_id",
+        f"ORDER BY external_ref",
         SETTINGS.trino_url,
     )
     assert internal == [
@@ -808,7 +777,7 @@ def test_duplicate_in_file_and_across_files(recon_env) -> None:
     file_lines = trino.query(
         f"SELECT file_name, line_no, external_ref, status "
         f"FROM {qualified('core', 'recon_file_line', lake.prefix)} "
-        f"ORDER BY file_name, line_no",
+        f"WHERE event_type <> 'payout' ORDER BY file_name, line_no",
         SETTINGS.trino_url,
     )
     assert file_lines == [
@@ -855,8 +824,8 @@ def test_attempt_updated_after_charged_counts_once(recon_env) -> None:
     _run_recon_build(lake, target_dir, as_of="2026-04-06", build=True)
 
     cap_rows = trino.query(
-        f"SELECT connector_transaction_id, event_date_vn, due_date, source_lsn "
-        f"FROM {qualified('core', 'recon_capture_event', lake.prefix)}",
+        f"SELECT external_ref, event_date_vn, due_date, source_lsn "
+        f"FROM {qualified('core', 'money_event', lake.prefix)}",
         SETTINGS.trino_url,
     )
     assert cap_rows == [("tx_once", date(2026, 4, 1), date(2026, 4, 6), 101)]
@@ -886,7 +855,7 @@ def test_capture_at_vn_early_morning_uses_vn_date(recon_env) -> None:
 
     rows = trino.query(
         f"SELECT event_date_vn, due_date, expected_fee_minor "
-        f"FROM {qualified('core', 'recon_capture_event', lake.prefix)}",
+        f"FROM {qualified('core', 'money_event', lake.prefix)}",
         SETTINGS.trino_url,
     )
     assert rows == [(date(2026, 1, 6), date(2026, 1, 9), 3100)]
@@ -916,9 +885,9 @@ def test_fee_change_day_uses_new_row(recon_env) -> None:
     _run_recon_build(lake, target_dir, as_of="2026-04-06", build=True)
 
     rows = trino.query(
-        f"SELECT connector_transaction_id, event_date_vn, expected_fee_minor "
-        f"FROM {qualified('core', 'recon_capture_event', lake.prefix)} "
-        f"ORDER BY connector_transaction_id",
+        f"SELECT external_ref, event_date_vn, expected_fee_minor "
+        f"FROM {qualified('core', 'money_event', lake.prefix)} "
+        f"ORDER BY external_ref",
         SETTINGS.trino_url,
     )
     assert rows == [
@@ -1010,7 +979,8 @@ def test_file_delivered_after_as_of_is_invisible(recon_env) -> None:
     )
     assert (
         trino.query(
-            f"SELECT count(*) FROM {qualified('core', 'recon_file_line', lake.prefix)}",
+            f"SELECT count(*) FROM {qualified('core', 'recon_file_line', lake.prefix)} "
+            "WHERE event_type <> 'payout'",
             SETTINGS.trino_url,
         )[0][0]
         == 0
@@ -1056,7 +1026,7 @@ def test_incremental_equals_full_refresh_late_file(recon_env) -> None:
     prev = _run_recon_build(lake, target_dir, as_of="2026-04-07")
     assert dict(
         trino.query(
-            f"SELECT connector_transaction_id, status FROM {qualified('core', 'recon_internal', lake.prefix)}",
+            f"SELECT external_ref, status FROM {qualified('core', 'recon_internal', lake.prefix)}",
             SETTINGS.trino_url,
         )
     ) == {"tx_on_time": "matched", "tx_late": "missing_in_file"}
@@ -1251,7 +1221,7 @@ def test_correction_recomputes_keys_only_in_old_batch(recon_env) -> None:
 
     statuses = dict(
         trino.query(
-            f"SELECT connector_transaction_id, status FROM {qualified('core', 'recon_internal', lake.prefix)}",
+            f"SELECT external_ref, status FROM {qualified('core', 'recon_internal', lake.prefix)}",
             SETTINGS.trino_url,
         )
     )
@@ -1340,7 +1310,7 @@ def test_incremental_equals_full_refresh_pending_turns_missing_when_as_of_advanc
     prev = _run_recon_build(lake, target_dir, as_of="2026-04-06")
     assert dict(
         trino.query(
-            f"SELECT connector_transaction_id, status FROM {qualified('core', 'recon_internal', lake.prefix)}",
+            f"SELECT external_ref, status FROM {qualified('core', 'recon_internal', lake.prefix)}",
             SETTINGS.trino_url,
         )
     ) == {"tx_due_apr6": "pending", "tx_due_apr7": "pending"}
@@ -1348,7 +1318,7 @@ def test_incremental_equals_full_refresh_pending_turns_missing_when_as_of_advanc
     _run_recon_build(lake, target_dir, as_of="2026-04-07", prev_state=prev, build=True)
     assert dict(
         trino.query(
-            f"SELECT connector_transaction_id, status FROM {qualified('core', 'recon_internal', lake.prefix)}",
+            f"SELECT external_ref, status FROM {qualified('core', 'recon_internal', lake.prefix)}",
             SETTINGS.trino_url,
         )
     ) == {"tx_due_apr6": "missing_in_file", "tx_due_apr7": "pending"}
@@ -1477,8 +1447,8 @@ def test_incremental_equals_full_refresh_connector_cost_change_recomputes_keys(r
 
     # Updated connector_cost changes Visa rate effective 2026-04-01 from 2.2500 to 2.5000 (fee 3500)
     updated_cost = _default_connector_cost_csv().replace(
-        b"ibis,Visa,,,2.2500,1000,VND,3,2026-04-01,,reference_pattern",
-        b"ibis,Visa,,,2.5000,1000,VND,3,2026-04-01,,reference_pattern",
+        b"ibis,Visa,,,BLENDED,2.2500,,,,1000,0,0,VND,3,7,Asia/Ho_Chi_Minh,2026-04-01,,reference_pattern",
+        b"ibis,Visa,,,BLENDED,2.5000,,,,1000,0,0,VND,3,7,Asia/Ho_Chi_Minh,2026-04-01,,reference_pattern",
     )
     cost_v2 = _write_file(
         root / "reference" / "connector_cost" / "connector_cost_20260408.csv",
@@ -1491,7 +1461,7 @@ def test_incremental_equals_full_refresh_connector_cost_change_recomputes_keys(r
     rows = dict(
         (r[0], (r[1], r[2], r[3]))
         for r in trino.query(
-            f"SELECT connector_transaction_id, expected_fee_minor, status, diff_type "
+            f"SELECT external_ref, expected_fee_minor, status, diff_type "
             f"FROM {qualified('core', 'recon_internal', lake.prefix)}",
             SETTINGS.trino_url,
         )
@@ -1532,7 +1502,7 @@ def test_second_run_without_new_input_merges_zero_rows(recon_env) -> None:
     prev = _run_recon_build(lake, target_dir, as_of="2026-04-06")
 
     core_ns = lake.namespaces[2]
-    tables = ("recon_capture_event", "recon_internal", "recon_file_line")
+    tables = ("money_event", "recon_internal", "recon_file_line")
     snaps_before = {
         tbl: trino.query(
             f'SELECT snapshot_id, summary FROM iceberg.{core_ns}."{tbl}$snapshots" '
@@ -1589,3 +1559,214 @@ def test_payout_warn_on_mismatch(recon_env) -> None:
         variables={"as_of": "2026-04-06", "ci_guards": True},
     )
     assert "batch_net_equals_payout" in output and "WARN 1" in output, output
+
+
+# ---------------------------------------------------------------------------------------------
+# Kestrel and Heron rules (Lát B Task 12). Written for the shared Trino; run with the lake suite.
+# ---------------------------------------------------------------------------------------------
+
+_COST_HEADER = (
+    "connector,card_scheme,region_type,card_funding,pricing_model,expected_fee_pct,interchange_pct,"
+    "scheme_fee_pct,markup_pct,expected_fixed_fee_minor,fx_fee_pct,chargeback_fee_minor,currency,"
+    "settlement_delay_days,new_merchant_delay_days,day_cutoff_tz,effective_from,effective_to,data_origin"
+)
+# Kestrel IC++ rows reproduce the rounding vectors of simulator/README.md (Lát A §5.2): VND
+# 1.55 + 0.12 + 0.35 = 2.02; USD 1.55 + 0.97 + 0.40 + fx 0.50 (fx joins the total only).
+_KH_COST_ROWS = (
+    "kestrel,Visa,,,IC_PLUS_PLUS,2.0200,1.5500,0.1200,0.3500,0,0,0,VND,1,7,Asia/Ho_Chi_Minh,2026-01-01,,simulated",
+    "kestrel,Visa,,,IC_PLUS_PLUS,2.9200,1.5500,0.9700,0.4000,0,0.5000,1000,USD,1,7,Asia/Ho_Chi_Minh,2026-01-01,,simulated",
+    "heron,Visa,,,BLENDED,2.5000,,,,0,0,0,VND,2,7,UTC,2026-01-01,,simulated",
+)
+_KESTREL_HEADER = (
+    "Company Account,Merchant Account,Psp Reference,Merchant Reference,Payment Method,Creation Date,"
+    "Type,Modification Reference,Gross Currency,Gross Debit (GC),Gross Credit (GC),Exchange Rate,"
+    "Net Currency,Net Debit (NC),Net Credit (NC),Commission (NC),Markup (NC),Scheme Fees (NC),"
+    "Interchange (NC),Payment Method Variant,Modification Merchant Reference,Batch Number,"
+    "Reserved4,Reserved5,Reserved6,Reserved7,Reserved8,Reserved9,Reserved10"
+)
+_HERON_HEADER = (
+    "automatic_payout_id,automatic_payout_effective_at,balance_transaction_id,charge_id,source_id,"
+    "payment_intent_id,reporting_category,description,gross,fee,net,currency,created,available_on,"
+    "card_brand,card_country,card_funding"
+)
+_REF_VCB = "25252.5253"  # x (1 - 0.01) = 25000.0000, the rate of the USD vector
+
+
+def _kh_env(catalog, lake, root: Path) -> None:
+    """Reference snapshots: Kestrel/Heron tariffs, calendar and the VCB USD->VND rate of 2026-04-01."""
+    delivered = datetime(2026, 1, 1, 0, 0, tzinfo=UTC)
+    cost = ("\n".join([_COST_HEADER, *_KH_COST_ROWS]) + "\n").encode()
+    _seed_refs(catalog, lake.raw_namespace, root, delivered, cost_csv=cost)
+    fx = _write_file(
+        root / "reference" / "fx_rate" / "fx_rate_20260101.csv",
+        (
+            "rate_date,base_currency,quote_currency,rate,source,data_origin\n"
+            f"2026-04-01,USD,VND,{_REF_VCB},vcb,simulated\n"
+        ).encode(),
+        delivered,
+    )
+    ingest_file(catalog, lake.raw_namespace, root, fx, delivered + timedelta(minutes=1))
+
+
+def _kline(typ, ref, *, gross, cur="VND", rate="", ic="", sch="", mk="", sign="cr") -> str:
+    gdr, gcr = ("", gross) if sign == "cr" else (gross, "")
+    fields = [
+        "KestrelPSP", "m_1", f"psp_{ref}", "", "visa", "2026-04-01T03:00:00Z", typ, ref, cur,
+        gdr, gcr, rate, "VND", "", "0", "", mk, sch, ic, "", "", "7", "", "", "", "", "", "", "",
+    ]  # fmt: skip
+    return ",".join(str(f) for f in fields)
+
+
+def _kfile(catalog, lake, root: Path, rows: list[str], delivered: datetime, part: int = 1) -> None:
+    # Split files skip the whole-file payout check, so no MerchantPayout row is needed here.
+    name = f"settlement_detail_report_2026-04-02_part{part}.csv"
+    path = _write_file(
+        root / "kestrel" / name, ("\n".join([_KESTREL_HEADER, *rows]) + "\n").encode(), delivered
+    )
+    res = ingest_file(catalog, lake.raw_namespace, root, path, delivered + timedelta(minutes=1))
+    assert res.status == "loaded", res
+
+
+def _recon_rows(lake) -> dict[str, tuple]:
+    return {
+        r[0]: tuple(r[1:])
+        for r in trino.query(
+            "SELECT external_ref, status, diff_type, due_date "
+            f"FROM {qualified('core', 'recon_internal', lake.prefix)}",
+            SETTINGS.trino_url,
+        )
+    }
+
+
+def test_kestrel_cross_currency_fee_rounding_vectors_fee_and_fx_diffs(recon_env) -> None:
+    lake, catalog, root, target_dir = recon_env
+    _kh_env(catalog, lake, root)
+    t = datetime(2026, 4, 1, 3, 0, tzinfo=UTC)
+    cases = [  # (attempt id / ref, currency, amount)
+        ("k_vnd", "VND", 1_000_000),
+        ("k_vnd_bad", "VND", 1_000_000),
+        ("k_usd", "USD", 10_000),
+        ("k_usd_fee", "USD", 10_000),
+        ("k_usd_fx", "USD", 10_000),
+    ]
+    for lsn, (ref, cur, amount) in enumerate(cases, start=100):
+        _insert_attempt(
+            lake, attempt_id=f"att_{ref}", connector_transaction_id=ref, amount=amount,
+            currency=cur, connector="kestrel", modified_at_utc=t, source_lsn=lsn,
+        )  # fmt: skip
+    _kfile(
+        catalog,
+        lake,
+        root,
+        [
+            # Vector rows of simulator/README.md: VND 20.200 = 15.500 + 1.200 + 3.500.
+            _kline("Settled", "k_vnd", gross="1000000", ic="15500", sch="1200", mk="3500"),
+            _kline("Settled", "k_vnd_bad", gross="1000000", ic="15500", sch="1200", mk="3600"),
+            # USD vector: 85.500 VND = 38.750 + 24.250 + 22.500 at rate 25000.0000.
+            _kline("Settled", "k_usd", gross="10000", cur="USD", rate="25000.0000", ic="38750", sch="24250", mk="22500"),
+            # Fee off by 1.000 VND, correct rate -> fee.
+            _kline("Settled", "k_usd_fee", gross="10000", cur="USD", rate="25000.0000", ic="38750", sch="24250", mk="23500"),
+            # Rate 24000 (reference 25000), fee computed consistently with the line's own rate -> fx:
+            # 342 cents x 240 = 82.080 = 37.200 + 23.280 + 21.600.
+            _kline("Settled", "k_usd_fx", gross="10000", cur="USD", rate="24000.0000", ic="37200", sch="23280", mk="21600"),
+        ],
+        datetime(2026, 4, 1, 23, 0, tzinfo=UTC),
+    )  # fmt: skip
+    prev = _run_recon_build(lake, target_dir, as_of="2026-04-03")
+    rows = _recon_rows(lake)
+    assert {k: v[:2] for k, v in rows.items()} == {
+        "k_vnd": ("matched", None),
+        "k_vnd_bad": ("matched_with_diff", "fee"),
+        "k_usd": ("matched", None),
+        "k_usd_fee": ("matched_with_diff", "fee"),
+        "k_usd_fx": ("matched_with_diff", "fx"),
+    }
+    # Two runs in a row change nothing, and incremental equals full-refresh.
+    _run_recon_build(lake, target_dir, as_of="2026-04-03", prev_state=prev)
+    assert _recon_rows(lake) == rows
+    _assert_recon_matches_full_refresh(lake, target_dir, as_of="2026-04-03")
+
+
+def test_fee_downgrade_needs_all_three_conditions(recon_env) -> None:
+    lake, catalog, root, target_dir = recon_env
+    _kh_env(catalog, lake, root)
+    auth = datetime(2026, 4, 1, 3, 0, tzinfo=UTC)
+    lsn = 100
+    # (ref, hours between authorize and capture)
+    for ref, hours in (("d_ok", 50), ("d_early", 10), ("d_wrong_ic", 50), ("d_plain", 50)):
+        _insert_attempt(
+            lake, attempt_id=f"att_{ref}", connector_transaction_id=ref, amount=1_000_000,
+            status="authorized", connector="kestrel", modified_at_utc=auth, source_lsn=lsn,
+        )  # fmt: skip
+        _insert_attempt(
+            lake, attempt_id=f"att_{ref}", connector_transaction_id=ref, amount=1_000_000,
+            status="charged", connector="kestrel", modified_at_utc=auth + timedelta(hours=hours),
+            source_lsn=lsn + 1,
+        )  # fmt: skip
+        lsn += 2
+    _kfile(
+        catalog,
+        lake,
+        root,
+        [
+            # Vector: interchange x 1.5 -> 23.250, total 27.950, markup 3.500 unchanged.
+            _kline("Settled", "d_ok", gross="1000000", ic="23250", sch="1200", mk="3500"),
+            _kline("Settled", "d_early", gross="1000000", ic="23250", sch="1200", mk="3500"),
+            _kline("Settled", "d_wrong_ic", gross="1000000", ic="18000", sch="1200", mk="6750"),
+            _kline("Settled", "d_plain", gross="1000000", ic="15500", sch="1200", mk="3500"),
+        ],
+        datetime(2026, 4, 3, 23, 0, tzinfo=UTC),
+    )  # fmt: skip
+    _run_recon_build(lake, target_dir, as_of="2026-04-06")
+    got = {k: v[:2] for k, v in _recon_rows(lake).items()}
+    assert got == {
+        "d_ok": ("matched_with_diff", "fee_downgrade"),
+        "d_early": ("matched_with_diff", "fee"),  # capture within 48 h: not a downgrade
+        "d_wrong_ic": ("matched_with_diff", "fee"),  # interchange is not expected x 1.5
+        "d_plain": ("matched", None),  # no fee difference, so no downgrade even if late
+    }
+
+
+def test_reserve_adjustment_not_applicable_and_heron_utc_cutoff_due_date(recon_env) -> None:
+    lake, catalog, root, target_dir = recon_env
+    _kh_env(catalog, lake, root)
+    # 2026-04-01 18:00 UTC = 2026-04-02 01:00 VN: the Heron contract day is the UTC day, 04-01,
+    # so due = 04-01 + 2 business days = 04-03 (Kestrel/VN rules would give 04-06 or later).
+    _insert_attempt(
+        lake, attempt_id="att_h", connector_transaction_id="h_1", amount=100_000,
+        connector="heron", modified_at_utc=datetime(2026, 4, 1, 18, 0, tzinfo=UTC), source_lsn=100,
+    )  # fmt: skip
+    _kfile(
+        catalog,
+        lake,
+        root,
+        [_kline("ReserveAdjustment", "RSV-m_1-2026-04-01", gross="10000", sign="dr")],
+        datetime(2026, 4, 1, 23, 0, tzinfo=UTC),
+    )
+    heron = _write_file(
+        root / "heron" / "payout_reconciliation_itemized_2026-04-03.csv",
+        (
+            _HERON_HEADER
+            + "\npo_20260403_VND,2026-04-03 00:00:00,txn_1,ch_1,h_1,,charge,charge h_1,100000,2500,97500,"
+            "VND,2026-04-01 18:00:00,2026-04-03,visa,,\n"
+        ).encode(),
+        datetime(2026, 4, 3, 2, 0, tzinfo=UTC),
+    )
+    ingest_file(catalog, lake.raw_namespace, root, heron, datetime(2026, 4, 3, 2, 1, tzinfo=UTC))
+    _run_recon_build(lake, target_dir, as_of="2026-04-03")
+
+    assert _recon_rows(lake) == {"h_1": ("matched", None, date(2026, 4, 3))}
+    contract_day = trino.query(
+        f"SELECT event_date_vn, event_date_contract FROM {qualified('core', 'money_event', lake.prefix)}",
+        SETTINGS.trino_url,
+    )
+    assert contract_day == [(date(2026, 4, 2), date(2026, 4, 1))]
+    file_rows = {
+        (r[0], r[1])
+        for r in trino.query(
+            f"SELECT event_type, status FROM {qualified('core', 'recon_file_line', lake.prefix)}",
+            SETTINGS.trino_url,
+        )
+    }
+    # Reserve lines are batch-level: not_applicable, never missing_internal; no internal row for them.
+    assert file_rows == {("reserve_adjustment", "not_applicable"), ("settled", "matched")}

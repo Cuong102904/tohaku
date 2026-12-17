@@ -1,10 +1,9 @@
 """Dagster code location: ``dagster code-server start -m tohaku_lake.definitions``.
 
 The dbt ``events`` and ``core`` models (one asset, requested by the automation sensor when raw
-has new data), the observable sources ``raw/<table>``, the asset checks (each on both source
-tables), 7 jobs (``lake_dbt_job``, ``recon_dbt_job``, ``recon_verify_job``,
-``landing_ingest_job``, ``maintenance``, ``lake_checks_job``, ``raw_observe_job``), 5 schedules,
-and 3 sensors. Schedules and sensors start STOPPED unless ``TOHAKU_DAGSTER_SCHEDULES=running``:
+has new data), the recon, fraud, fee and performance dbt assets, the observable sources
+``raw/<table>``, the asset checks (each on both source tables), the jobs, schedules and sensors
+listed below. Schedules and sensors start STOPPED unless ``TOHAKU_DAGSTER_SCHEDULES=running``:
 turn them on once the production ``raw`` tables exist (a dbt run on a missing source fails).
 """
 
@@ -22,12 +21,18 @@ from .assets_dbt import (
     RECON_DBT_RUN_TAGS,
     SCHEDULE_STATUS,
     dbt_resource,
+    disp_dbt,
+    disp_dbt_job,
     fee_dbt,
+    fraud_dbt,
     lake_dbt,
     lake_dbt_job,
+    perf_dbt,
+    perf_dbt_job,
     recon_dbt,
     recon_dbt_job,
     recon_fee_dbt_job,
+    recon_mart_dbt,
 )
 from .assets_landing import (
     fx_rate_daily_job,
@@ -64,6 +69,27 @@ recon_dbt_daily = ScheduleDefinition(
     default_status=SCHEDULE_STATUS,
 )
 
+# Daily performance analytics (spec 2026-12-10-perf-analytics): the current-state tables, then the
+# marts, for the last complete VN day. Daily, not hourly (docs/02 A5 asks for hourly): each run
+# replaces two fact tables, and a replace keeps the old table in the snapshot history for 7 days.
+perf_dbt_daily = ScheduleDefinition(
+    name="perf_dbt_daily",
+    job=perf_dbt_job,
+    cron_schedule="30 6 * * *",
+    execution_timezone="Asia/Ho_Chi_Minh",
+    default_status=SCHEDULE_STATUS,
+)
+
+# Daily refund/dispute analytics (S12), after perf_dbt_daily: both use the RECON dbt pool (one run
+# at a time), so the offset keeps the second from queueing behind the first.
+disp_dbt_daily = ScheduleDefinition(
+    name="disp_dbt_daily",
+    job=disp_dbt_job,
+    cron_schedule="45 6 * * *",
+    execution_timezone="Asia/Ho_Chi_Minh",
+    default_status=SCHEDULE_STATUS,
+)
+
 # The checks on their own (spec 2026-11-12 section 4.4): a failed dbt run skips the checks it
 # carries, which is exactly when raw_to_events_lag, sink_lag and events_watermark_valid matter.
 # No pool: the checks only read. The checks also stay in lake_dbt_job, so each load reports at once.
@@ -87,6 +113,8 @@ SCHEDULES = [
     maintenance_schedule,
     lake_checks_schedule,
     recon_dbt_daily,
+    perf_dbt_daily,
+    disp_dbt_daily,
     recon_verify_schedule,
     fx_rate_daily_schedule,
 ]
@@ -100,6 +128,14 @@ lake_automation_sensor = AutomationConditionSensorDefinition(
     default_status=DefaultSensorStatus(SCHEDULE_STATUS.value),
 )
 
+# fraud_dbt is eager on raw/fraud_report_line (landing), never on CDC (FraudTranslator).
+fraud_automation_sensor = AutomationConditionSensorDefinition(
+    "fraud_automation_sensor",
+    target=AssetSelection.assets(fraud_dbt),
+    run_tags=DBT_RUN_TAGS,
+    default_status=DefaultSensorStatus(SCHEDULE_STATUS.value),
+)
+
 recon_automation_sensor = AutomationConditionSensorDefinition(
     "recon_automation_sensor",
     target=AssetSelection.assets(recon_dbt).without_checks(),
@@ -108,12 +144,24 @@ recon_automation_sensor = AutomationConditionSensorDefinition(
 )
 
 defs = Definitions(
-    assets=[lake_dbt, recon_dbt, fee_dbt, landing_ingest, *raw_sources],
+    assets=[
+        lake_dbt,
+        recon_dbt,
+        fraud_dbt,
+        fee_dbt,
+        recon_mart_dbt,
+        perf_dbt,
+        disp_dbt,
+        landing_ingest,
+        *raw_sources,
+    ],
     asset_checks=ALL_CHECKS,
     jobs=[
         lake_dbt_job,
         recon_dbt_job,
         recon_fee_dbt_job,
+        perf_dbt_job,
+        disp_dbt_job,
         recon_verify_job,
         landing_ingest_job,
         fx_rate_daily_job,
@@ -122,6 +170,11 @@ defs = Definitions(
         raw_observe_job,
     ],
     schedules=SCHEDULES,
-    sensors=[lake_automation_sensor, recon_automation_sensor, landing_sensor],
+    sensors=[
+        lake_automation_sensor,
+        recon_automation_sensor,
+        fraud_automation_sensor,
+        landing_sensor,
+    ],
     resources={"dbt": dbt_resource(), "lake": LakeResource.from_settings()},
 )

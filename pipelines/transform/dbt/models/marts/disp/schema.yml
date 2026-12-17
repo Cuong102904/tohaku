@@ -1,0 +1,77 @@
+version: 2
+
+models:
+  - name: fct_refund
+    description: >
+      Một dòng cho mỗi refund (refund_id, merchant_id), trạng thái tính tới as_of. refund_date_vn là ngày
+      VN của phiên bản đầu tiên đạt success (spec 2026-12-15-disp-analytics §5.2).
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "refund_id || '|' || merchant_id"
+    columns:
+      - name: refund_id
+        data_tests: [not_null]
+      - name: merchant_id
+        data_tests: [not_null]
+      - name: created_date_vn
+        data_tests: [not_null]
+      - name: refund_amount_vnd
+        description: A foreign currency without core.fx_rate fails the build.
+        data_tests:
+          - not_null:
+              config:
+                where: "currency <> 'VND'"
+
+  - name: fct_dispute
+    description: >
+      Một dòng cho mỗi dispute, trạng thái và mốc thời gian tính tới as_of; phí chargeback lấy từ file
+      settlement (spec 2026-12-15-disp-analytics §5.3).
+    columns:
+      - name: dispute_id
+        data_tests: [unique, not_null]
+      - name: merchant_id
+        data_tests: [not_null]
+      - name: connector
+        data_tests: [not_null]
+      - name: opened_date_vn
+        data_tests: [not_null]
+      - name: dispute_amount_vnd
+        description: A foreign currency without core.fx_rate fails the build.
+        data_tests:
+          - not_null:
+              config:
+                where: "dispute_currency <> 'VND'"
+      - name: fee_status
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [from_file, pending_file, not_applicable]
+
+  - name: kpi_disp_01
+    description: KPI-DISP-01, refund ÷ GMV theo ngày refund VN (spec 2026-12-15-disp-analytics §5.4).
+    # NOTE: gmv_minor repeats on every refund-reason row of the same day, merchant and currency; never
+    # sum it across reasons (sum refund_amount_minor instead, or take one row per group).
+  - name: kpi_disp_02
+    description: KPI-DISP-02, chargeback ÷ capture thẻ theo tháng lên stage dispute, kèm level.
+    columns:
+      - name: level
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [ok, warning, breach]
+  - name: kpi_disp_03
+    description: KPI-DISP-03, won ÷ (won + lost) và accepted ÷ đã đóng theo tháng đóng.
+    columns:
+      - name: win_rate
+        description: Trong [0, 1]; NULL khi chưa có vụ won hay lost.
+  - name: kpi_disp_04
+    description: KPI-DISP-04, một dòng cho as_of; số vụ đến hạn trong 3 ngày và số vụ expired trong tháng.
+  - name: kpi_disp_05
+    description: KPI-DISP-05, tổn thất dispute (lost, accepted, expired) cộng phí chargeback đã có file.
+  - name: dispute_work_list
+    description: Danh sách vụ của KPI-DISP-04 kèm days_left, việc hằng ngày cho đội khiếu nại.
+    columns:
+      - name: dispute_id
+        data_tests: [unique, not_null]

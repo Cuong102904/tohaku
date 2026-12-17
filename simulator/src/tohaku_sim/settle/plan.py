@@ -1,28 +1,24 @@
-"""Plan expected Ibis settlement rows deterministically from OLTP captures."""
+"""Plan expected Ibis settlement lines from the money event ledger (spec 2026-12-10 Lát A §3.4).
+
+``settle`` never opens the OLTP: the ledger (``answers/money_events/``) is the only input, so
+files and answers are independent of what was written to Postgres (docs/05 §13.3, decisions/012).
+"""
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 from tohaku_sim.clock import VN_TZ
 from tohaku_sim.config import SimConfig
+from tohaku_sim.ledger.money_events import MONEY_EVENT_TYPES, parse_utc, read_days
 from tohaku_sim.world.calendar import add_business_days
-from tohaku_sim.world.connector_cost import cost_for, fee_minor
+from tohaku_sim.world.connector_cost import CostRow, fee_minor, match_cost
 
-if TYPE_CHECKING:
-    import psycopg
-
-_READ_IBIS_CAPTURES_SQL = (
-    "SELECT p.attempt_id, p.connector_transaction_id, p.merchant_id, p.amount, "
-    "p.currency::text, p.card_network, p.modified_at "
-    "FROM payment_attempt p "
-    "LEFT JOIN merchant_connector_account mca ON p.merchant_connector_id = mca.merchant_connector_id "
-    "WHERE p.connector = 'ibis' AND p.status = 'charged' "
-    "AND COALESCE(mca.test_mode, false) = false "
-    "ORDER BY p.modified_at, p.attempt_id"
-)
+# Dispute money moves the next business day (docs/05 §7.1).
+_DISPUTE_DELAY_DAYS = 1
+_DISPUTE_EVENTS = frozenset({"chargeback", "chargeback_fee", "chargeback_reversal"})
 
 
 def assert_no_test_merchant_ibis(cfg: SimConfig) -> None:
@@ -35,82 +31,129 @@ def assert_no_test_merchant_ibis(cfg: SimConfig) -> None:
 
 
 @dataclass(frozen=True)
-class Capture:
-    """One charged Ibis payment attempt read from OLTP (naive UTC `captured_at_utc`)."""
+class LedgerEvent:
+    """One money event of the ledger for one connector."""
 
-    attempt_id: str
-    connector_transaction_id: str
+    event_type: str
+    connector: str
+    external_ref: str
+    parent_ref: str
     merchant_id: str
-    amount_minor: int
-    currency: str
     card_network: str
-    captured_at_utc: datetime
+    amount_minor: int  # signed, PSP side
+    currency: str
+    event_at_utc: datetime  # aware UTC
+    card_funding: str = ""  # lowercase credit | debit (OLTP payment_method_type)
+    issuer_country: str = ""
+    authorized_at_utc: datetime | None = None
+
+    @property
+    def event_date_vn(self) -> date:
+        return self.event_at_utc.astimezone(VN_TZ).date()
 
 
 @dataclass(frozen=True)
 class Planned:
-    """Expected settlement line for one capture, before injecting faults."""
+    """Expected settlement line for one money event, before injecting faults."""
 
-    capture: Capture
+    event: LedgerEvent
     due_date: date
-    gross_minor: int
-    fee_minor: int
+    gross_minor: int  # unsigned, as written in the file
+    fee_minor: int  # unsigned
+    contract_due_date: date | None = None  # set when D3 moves due_date to a late delivery
+
+    @property
+    def event_type(self) -> str:
+        return self.event.event_type
+
+    @property
+    def external_ref(self) -> str:
+        return self.event.external_ref
+
+    @property
+    def parent_ref(self) -> str:
+        return self.event.parent_ref
+
+    @property
+    def currency(self) -> str:
+        return self.event.currency
+
+    @property
+    def event_at_utc(self) -> datetime:
+        return self.event.event_at_utc
 
 
 def vn_date(ts_utc: datetime) -> date:
-    """Return the Vietnam calendar date for an OLTP timestamp.
-
-    OLTP stores naive UTC timestamps (see `clock.to_db_timestamp`): naive inputs are
-    treated as UTC, and timezone-aware inputs are converted to `VN_TZ`.
-    """
+    """Return the Vietnam calendar date of a timestamp (naive inputs are UTC)."""
     aware = ts_utc.replace(tzinfo=UTC) if ts_utc.tzinfo is None else ts_utc
     return aware.astimezone(VN_TZ).date()
 
 
-def read_ibis_captures(conn: psycopg.Connection) -> list[Capture]:
-    """Read charged Ibis attempts from OLTP, ordered by `(captured_at_utc, attempt_id)`."""
-    rows = conn.execute(_READ_IBIS_CAPTURES_SQL).fetchall()
-    captures: list[Capture] = []
-    for (
-        attempt_id,
-        connector_transaction_id,
-        merchant_id,
-        amount_minor,
-        currency,
-        card_network,
-        modified_at,
-    ) in rows:
-        captured_at_utc = (
-            modified_at
-            if modified_at.tzinfo is None
-            else modified_at.astimezone(UTC).replace(tzinfo=None)
+def read_ledger_events(answers_dir: Path, connector: str) -> list[LedgerEvent]:
+    """Money events of ``connector`` from the ledger, ordered by ``(event_at_utc, event_type, external_ref)``."""
+    events = [
+        LedgerEvent(
+            event_type=row["event_type"],
+            connector=row["connector"],
+            external_ref=row["external_ref"],
+            parent_ref=row["parent_ref"],
+            merchant_id=row["merchant_id"],
+            card_network=row["card_network"],
+            amount_minor=int(row["amount_minor"]),
+            currency=row["currency"],
+            event_at_utc=parse_utc(row["event_at_utc"]),
+            card_funding=row["card_funding"],
+            issuer_country=row["issuer_country"],
+            authorized_at_utc=parse_utc(row["authorized_at_utc"]) if row["authorized_at_utc"] else None,
         )
-        captures.append(
-            Capture(
-                attempt_id=attempt_id,
-                connector_transaction_id=connector_transaction_id,
-                merchant_id=merchant_id,
-                amount_minor=amount_minor,
-                currency=currency,
-                card_network=card_network,
-                captured_at_utc=captured_at_utc,
-            )
-        )
-    return captures
+        for row in read_days(answers_dir)
+        if row["connector"] == connector and row["event_type"] in MONEY_EVENT_TYPES
+    ]
+    events.sort(key=lambda e: (e.event_at_utc, MONEY_EVENT_TYPES.index(e.event_type), e.external_ref))
+    return events
 
 
-def plan_settlement(captures: Sequence[Capture]) -> list[Planned]:
-    """Compute deterministic settlement due dates and fees for Ibis captures."""
+def region_of(issuer_country: str) -> str | None:
+    """Spec Lát B §3.2: issued in VN is DOMESTIC, any other country INTERNATIONAL, unknown None."""
+    if not issuer_country:
+        return None
+    return "DOMESTIC" if issuer_country == "VN" else "INTERNATIONAL"
+
+
+def event_cost(ev: LedgerEvent) -> CostRow:
+    """The tariff row of ``ev`` by the same rule as core.money_event (region and funding, wildcards)."""
+    return match_cost(
+        ev.connector, ev.card_network, ev.currency, ev.event_date_vn,
+        region_type=region_of(ev.issuer_country), card_funding=ev.card_funding or None,
+    )
+
+
+def _expected_fee(event: LedgerEvent, cost: CostRow) -> int:
+    if event.event_type == "settled":
+        return fee_minor(event.amount_minor, cost)
+    if event.event_type == "chargeback_fee":
+        return cost.chargeback_fee_minor
+    # Refunds return no fee (GIẢ ĐỊNH, decisions/012); chargeback and its reversal carry no fee.
+    return 0
+
+
+def plan_settlement(events: Iterable[LedgerEvent]) -> list[Planned]:
+    """Due date, unsigned gross and expected fee of each money event (docs/05 §7.1, §7.2)."""
     planned: list[Planned] = []
-    for cap in captures:
-        event_date = vn_date(cap.captured_at_utc)
-        cost = cost_for("ibis", cap.card_network, cap.currency, event_date)
+    for ev in events:
+        event_date = ev.event_date_vn
+        cost = event_cost(ev)
+        delay = _DISPUTE_DELAY_DAYS if ev.event_type in _DISPUTE_EVENTS else cost.settlement_delay_days
         planned.append(
             Planned(
-                capture=cap,
-                due_date=add_business_days(event_date, cost.settlement_delay_days),
-                gross_minor=cap.amount_minor,
-                fee_minor=fee_minor(cap.amount_minor, cost),
+                event=ev,
+                due_date=add_business_days(event_date, delay),
+                gross_minor=abs(ev.amount_minor),
+                fee_minor=_expected_fee(ev, cost),
             )
         )
     return planned
+
+
+def first_event_date(planned: Sequence[Planned]) -> date | None:
+    return min((p.event.event_date_vn for p in planned), default=None)

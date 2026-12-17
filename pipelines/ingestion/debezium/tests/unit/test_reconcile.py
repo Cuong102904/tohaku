@@ -60,7 +60,7 @@ def test_timestamp_normalized_to_micros():
 def test_included_columns_follow_policy_order(policy):
     cols = included_columns(policy, TABLE)
     assert cols[:3] == ("payment_id", "merchant_id", "attempt_id")
-    assert "payment_method_data" not in cols
+    assert "payment_method_data" in cols  # only as the converter scalar
 
 
 def test_same_row_same_digest_from_kafka_and_pg(policy):
@@ -292,3 +292,24 @@ def test_blocklist_keyless_delete_and_mixed_none_compare(policy):
     # Mixed None and str in diff key tuples must not raise TypeError during sample sorting.
     res = compare({("m_01", "fp_01", None): b"1"}, {("m_01", "fp_01", "pro_1"): b"2"})
     assert (res["missing"], res["extra"]) == (1, 1)
+
+
+def test_converter_column_is_extracted_by_sql_not_selected_raw():
+    from tohaku_cdc.reconcile import _select_expr
+
+    expr = _select_expr("payment_method_data", {"payment_method_data": "card_issuing_country"})
+    assert "->'card'->>'card_issuing_country_code'" in expr
+    assert expr.endswith('AS "payment_method_data"')
+    assert _select_expr("status", {"payment_method_data": "card_issuing_country"}) == '"status"'
+
+
+def test_converter_scalar_digest_matches_between_kafka_and_pg(policy):
+    # Kafka carries the two-letter string; PostgreSQL's extraction yields the same string.
+    after = _after(policy, payment_method_data="VN")
+    s = TopicState(policy, TABLE)
+    s.apply(ev("r", after, 10))
+    assert s.rows[KEY] == row_digest(vals(policy, after))
+    null_after = _after(policy, payment_method_data=None)
+    s.apply(ev("u", null_after, 11, before=after))
+    assert s.rows[KEY] == row_digest(vals(policy, null_after))
+    assert s.rows[KEY] != row_digest(vals(policy, after))

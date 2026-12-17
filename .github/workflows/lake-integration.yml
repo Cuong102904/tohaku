@@ -106,6 +106,11 @@ jobs:
         working-directory: pipelines/orchestration/dagster
         env:
           TOHAKU_TEST_OLTP_DSN: postgresql://tohaku:tohaku@127.0.0.1:55432/sim_test
+          TOHAKU_RUN_LAKE_INTEGRATION: "1"
+          # test_money_event_recon_e2e.py (9 months) takes hours: it needs a runner past this job's
+          # 90 minutes, so it stays skipped here until one is provisioned (docs/STATUS.md, Lát A).
+          # test_settlement_three_connectors_e2e.py (6 months, Lát B) is skipped here for the same reason.
+          TOHAKU_RUN_LONG_E2E: "0"
         run: >
           uv run --no-sync pytest -q
           tests/integration/test_sink.py
@@ -114,13 +119,24 @@ jobs:
           tests/integration/test_oltp_13_tables_lake.py
           tests/integration/test_dagster_lake.py
           tests/integration/test_landing_lake.py
+          tests/integration/test_reference_source_3_lake.py
+          tests/integration/test_dbt_connector_cost.py
           tests/integration/test_dbt_settlement.py
+          tests/integration/test_dbt_money_event.py
+          tests/integration/test_dbt_fraud_report.py
           tests/integration/test_dbt_recon.py
           tests/integration/test_dbt_recon_history.py
           tests/integration/test_recon_verify_lake.py
+          tests/integration/test_dbt_bank_recon.py
           tests/integration/test_recon_ibis_e2e.py
+          tests/integration/test_money_event_recon_e2e.py
+          tests/integration/test_settlement_three_connectors_e2e.py
           tests/integration/test_dbt_fee.py
           tests/integration/test_dbt_fee_answers.py
+          tests/integration/test_dbt_perf_current.py
+          tests/integration/test_dbt_perf.py
+          tests/integration/test_dbt_perf_answers.py
+          tests/integration/test_dbt_recon_mart.py
 
       - name: Container logs
         if: failure()

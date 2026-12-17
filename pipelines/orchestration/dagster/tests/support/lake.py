@@ -1,5 +1,6 @@
 """Per-run Iceberg namespace on Lakekeeper (REST catalog), created and dropped by run id."""
 
+import os
 from urllib.parse import quote
 
 import httpx
@@ -60,6 +61,8 @@ class LakeFixture:
 
     def drop_namespaces(self) -> None:
         """Purge every table and view of this run's namespaces, then the namespaces."""
+        if os.environ.get("TOHAKU_TEST_KEEP_NAMESPACES") == "1":  # keep data to inspect (evidence)
+            return
         for namespace in self.namespaces:
             self._drop_namespace(namespace)
 

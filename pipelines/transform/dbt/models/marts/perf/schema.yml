@@ -1,0 +1,86 @@
+version: 2
+
+models:
+  - name: fct_payment_attempt
+    description: >
+      Một dòng mỗi attempt (grain attempt), dựng lại toàn bộ từ core.attempt_current với as_of của lần chạy.
+      Loại merchant is_test (SCD2 theo ngày VN) và connector test_mode. Xem spec 2026-12-10-perf-analytics.
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "attempt_id || '|' || merchant_id"
+          config:
+            enabled: "{{ var('ci_guards', false) | as_bool }}"
+    columns:
+      - name: attempt_id
+        data_tests: [not_null]
+      - name: merchant_id
+        data_tests: [not_null]
+      - name: date_vn
+        data_tests: [not_null]
+      - name: status_class
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [approved, declined, blocked, anomalous, processing]
+      - name: error_group
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [customer_card, issuer, fraud_suspect, authentication, technical, psp_blocked, unclassified]
+      - name: error_hardness
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [soft, hard, unknown]
+      - name: three_ds_outcome
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [none, passed, failed, abandoned, pending]
+      - name: as_of
+        data_tests: [not_null]
+
+  - name: fct_payment_order
+    description: >
+      Một dòng mỗi intent có ít nhất một attempt đã gửi connector (grain intent), ngày theo ngày tạo intent.
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "payment_id || '|' || merchant_id"
+          config:
+            enabled: "{{ var('ci_guards', false) | as_bool }}"
+    columns:
+      - name: payment_id
+        data_tests: [not_null]
+      - name: date_vn
+        data_tests: [not_null]
+      - name: attempts_sent
+        data_tests: [not_null]
+      - name: rescue_kind
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [auto_retry, manual_retry, mixed]
+
+  - name: dim_merchant
+    description: "Thuộc tính merchant theo khoảng hiệu lực (SCD2 từ file tham chiếu). Ghép theo ngày VN."
+  - name: dim_connector
+    description: "Mỗi merchant connector account một dòng (phiên bản mới nhất, bỏ tài khoản đã xóa)."
+  - name: dim_error_group
+    description: "Nhóm lỗi của docs/02 mục 5 (KPI-PERF-04) và độ cứng soft/hard."
+
+  - name: kpi_perf_01
+    description: "KPI-PERF-01 tỷ lệ thành công theo lần thử: approved / đã gửi connector (docs/02 mục 5)."
+  - name: kpi_perf_02
+    description: "KPI-PERF-02 tỷ lệ thành công theo đơn: đơn có attempt approved / đơn đã thử thanh toán."
+  - name: kpi_perf_03
+    description: "KPI-PERF-03 đơn được cứu nhờ retry: đơn có lần gửi đầu Declined mà sau đó approved."
+  - name: kpi_perf_04
+    description: "KPI-PERF-04 phân bố nguyên nhân thất bại theo nhóm lỗi (Declined + Blocked)."
+  - name: kpi_perf_05
+    description: "KPI-PERF-05 số lần thử trung bình mỗi đơn và phân bố 1, 2, 3, từ 4 lần."
+  - name: kpi_perf_06
+    description: "KPI-PERF-06 tỷ lệ rớt ở 3DS: failed hoặc abandoned / attempt 3DS đã có kết quả."

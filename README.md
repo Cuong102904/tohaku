@@ -1,98 +1,85 @@
 # tohaku — Digital Payments Data Platform
 
-Nền tảng dữ liệu cho một **PSP / payment gateway / payment orchestrator**.
+Nền tảng dữ liệu cho một **PSP / payment gateway / payment orchestrator**: đưa dữ liệu giao dịch từ OLTP sang một lakehouse và trả lời các câu hỏi nghiệp vụ của PSP bằng KPI có định nghĩa rõ, kiểm chứng được. Trọng tâm là **OLAP**; OLTP chỉ là nguồn đầu vào.
 
-- **Đầu vào:** DB giao dịch (OLTP) dùng schema của [Juspay Hyperswitch](https://github.com/juspay/hyperswitch), file settlement của acquirer và bảng biểu phí. Hiện chưa có dữ liệu thật nên cả ba nguồn đều là dữ liệu giả lập.
-- **Trọng tâm:** luồng ETL/ELT đầy đủ từ OLTP sang OLAP, phục vụ các bài toán nghiệp vụ thực tế của PSP.
-- **Mở rộng:** phân tích (DA), mô hình dự đoán như cảnh báo gian lận (DS), và ghi kết quả ngược lại OLTP.
+- **Đầu vào:** DB giao dịch (OLTP) dùng schema [Juspay Hyperswitch](https://github.com/juspay/hyperswitch), file settlement và sao kê của acquirer, bảng biểu phí và tỷ giá.
+- **Đầu ra:** các bảng `marts` và view KPI trong Iceberg, đọc bằng Trino.
+- **Dữ liệu hiện là giả lập.** Nguồn thật chưa được bàn giao; `simulator/` sinh dữ liệu kèm đáp án cài sẵn để kiểm tra độ đúng của pipeline. Khi go-live chỉ đổi nguồn bằng cấu hình, không viết lại code.
 
-## Lộ trình
+## Bài toán giải quyết
 
-| Giai đoạn | Nội dung |
-|---|---|
-| **0. Nghiệp vụ** | Tìm hiểu nghiệp vụ, chốt bài toán và dữ liệu (`docs/01`–`05`) |
-| **1. Giai đoạn đầu** (hiện tại) | Dựng nguồn dữ liệu giả lập, hoàn thiện nghiệp vụ và luồng OLAP cho các bài toán lõi, test toàn tuyến ở local trước khi triển khai production |
-| **2. Hoàn thiện** | Mở rộng các bài toán, tăng độ tin cậy và vận hành của pipeline |
-| **3. DA / DS** | Phân tích, mô hình gian lận, ghi kết quả ngược lại OLTP |
+Bốn bài toán, định nghĩa và KPI đầy đủ ở [docs/02](docs/02-business-problems.md). Mỗi KPI có ID dạng `KPI-<NHÓM>-NN`.
 
-## Trạng thái
+| Bài toán | Câu hỏi | Kết quả trong lake |
+|---|---|---|
+| **Hiệu suất thanh toán** | Tỷ lệ duyệt, lý do từ chối, 3DS, connector nào tốt hơn? | `marts.fct_payment_attempt`, `fct_payment_order`, `kpi_perf_01..06` |
+| **Đối soát** | Tiền PSP ghi nhận có khớp file settlement và sao kê ngân hàng không? Giao dịch nào lệch? | `core.recon_*`, `marts.fct_recon_*`, `kpi_recon_01..05`, `recon_break_list` |
+| **Phí và biên lợi nhuận** | Phí connector thực tế so với biểu phí hợp đồng, lệch bao nhiêu? | `marts.fee_cost`, `marts.fee_variance` |
+| **Refund, dispute, chargeback** | (mở rộng, chưa làm) | — |
 
-Bảng trạng thái từng lát cắt (trạng thái, lệnh verify, bằng chứng, phần còn BLOCKED) nằm ở [docs/STATUS.md](docs/STATUS.md). Chạy `scripts/init.sh` để kiểm tra baseline offline của repo (lock, unit test của simulator, debezium, dagster). Các mô tả bên dưới là tóm tắt; khi lệch nhau thì `docs/STATUS.md` đúng hơn.
+Để sau: sức khỏe connector theo thời gian thực, mô hình phát hiện gian lận (DS).
 
-Đang ở giai đoạn đầu của dự án thật: hoàn thiện nghiệp vụ và test toàn tuyến ở local trước khi lên production; xây từng lát cắt theo [decisions/006](docs/decisions/006-tech-stack-lakehouse.md). Bộ sinh dữ liệu giả ([simulator/](simulator/README.md)) đã phủ toàn bộ **13 bảng OLTP** (12 bảng có dữ liệu + `fraud_check` 0 dòng: thực thể khởi tạo, khách hàng/địa chỉ, post-capture `captures`/`refund`/`dispute`, `blocklist`, bất thường, checkpoint resume `sim_progress`, và tự kiểm 2 lớp `tohaku-sim check`).
-
-Lát CDC 2 (PostgreSQL → Kafka) đã mở rộng từ 2 lên đủ **13 bảng / 487 cột** (`column-policy.yaml`, `blocklist` keyless theo `message_keys`, runbook nâng cấp/rollback), kèm unit test và kiểm tra runtime/monitoring trên stack cô lập. **Nghiệm thu với nguồn thật và benchmark đang BLOCKED** vì nguồn OLTP chưa được bàn giao; xem [pipelines/ingestion/debezium/README.md](pipelines/ingestion/debezium/README.md#trạng-thái-nghiệm-thu).
-
-Lát ingest (Kafka → Iceberg, profile `lake`) và mở rộng toàn bộ 13 bảng đã có code và test xanh trên stack local, theo [spec bronze/raw](docs/superpowers/specs/2026-11-07-bronze-raw-redesign-design.md) và [spec mở rộng 13 bảng](docs/superpowers/specs/2026-12-01-oltp-full-tables-design.md): ba lớp đặt tên theo chức năng `raw` → `events` → `core` (≈ bronze, bronze, silver; `marts` sau này ≈ gold): sink Iceberg ghi `raw.<bảng>` (nguyên văn, vĩnh viễn), dbt nạp `events.<bảng>` theo snapshot của `raw` (phẳng, còn bản trùng kỹ thuật, xử lý an toàn cả bảng nguồn 0 dòng qua `cdc_empty_events`) và dựng view `core.stg_<bảng>` (khử trùng `(pk..., source_lsn)`), Dagster lên lịch, bảo trì và kiểm tra. **Nghiệm thu với nguồn thật vẫn BLOCKED cho CDC; luồng E2E toàn tuyến 13 bảng đã chạy xanh trên `sim_test` (`tohaku-cdc reconcile` đạt `0/0/0`), và lát lake được kiểm chứng bằng fixture Avro** (schema export từ Debezium thật cho đủ 13 bảng).
-
-Lát đối soát Ibis (chỉ giao dịch thanh toán — capture) đã có đủ generator (`tohaku-sim settle`), nạp file landing bằng PyIceberg (`landing_ingest`, `landing_sensor`), chuẩn hoá và đối soát incremental theo khoá trên dbt (`recon_dbt`, `core.settlement_line`, `core.recon_internal`, `core.recon_file_line`, `core.recon_run`, `core.recon_status_history`), cùng lưới an toàn đối chiếu full-refresh (`recon_verify_job`), theo [spec](docs/superpowers/specs/2026-11-13-recon-ibis-capture-design.md) và [decisions/010](docs/decisions/010-recon-incremental-and-status-history.md). Test toàn tuyến A10 chạy qua fixture Avro từ OLTP giả lập; nghiệm thu CDC với Postgres nguồn thật vẫn BLOCKED.
+## Kiến trúc
 
 ```mermaid
 flowchart LR
-  PG[(PostgreSQL nguồn<br/>bên nguồn bàn giao)] -- pgoutput / slot --> CX[Kafka Connect<br/>Debezium 3.3.2]
-  CX --> K[(Kafka 4.1.1<br/>topic tohaku.oltp.*)]
-  K --> SK[Iceberg sink 1.9.2<br/>cùng worker Connect]
-  SK -- commit snapshot --> LK[Lakekeeper<br/>catalog REST]
-  SK -- Parquet --> S3[(RustFS<br/>bucket tohaku-lake)]
-  LK --- S3
-  subgraph lake [namespace raw, events, core]
-    RAW[raw.bảng<br/>envelope nguyên văn, vĩnh viễn]
-    EV[events.bảng<br/>phẳng, còn bản trùng]
-    STG[core.stg_bảng<br/>view khử trùng]
+  SIM[simulator<br/>PSP và acquirer giả lập] --> PG[(PostgreSQL OLTP<br/>schema Hyperswitch)]
+  SIM --> LAND[/file settlement,<br/>tỷ giá, biểu phí/]
+  PG -- CDC --> K[(Kafka)]
+  K --> RAW
+  LAND --> RAW
+  subgraph lake [Iceberg lakehouse, đọc bằng Trino]
+    RAW[raw<br/>nguyên văn, giữ vĩnh viễn] --> EV[events<br/>phẳng, còn bản trùng] --> CORE[core<br/>khử trùng, trạng thái hiện tại, đối soát] --> MARTS[marts<br/>fact, KPI]
   end
-  SK --> RAW
-  T[Trino 484] --> LK
-  T --> S3
-  DBT[dbt-trino] -- nạp theo snapshot --> T
-  RAW -. table_changes .-> EV
-  EV -. view .-> STG
-  D[Dagster] -- lịch 10 phút --> DBT
-  D -- optimize, expire, check --> T
-  CX -- JMX --> P[Prometheus]
-  SE[connect-status-exporter<br/>CDC + sink] --> P
-  PE[postgres-exporter] --> P
-  LK -- /metrics --> P
-  T -- /metrics --> P
-  P --> G[Grafana]
+  DAG[Dagster<br/>lịch, bảo trì, kiểm tra] -. điều phối dbt .-> lake
 ```
 
-| Thành phần | Vị trí | Trạng thái |
-|---|---|---|
-| Kafka KRaft + Connect + Debezium, topic bootstrap | `docker-compose.yml`, `infra/services/` | Đã làm, smoke runtime pass |
-| Tooling CDC: preflight, bootstrap (nâng cấp/rollback), register, status, wait-ready, reconcile | `pipelines/ingestion/debezium/` | Đã làm đủ 13 bảng / 487 cột (`column-policy.yaml`, `blocklist` theo `message_keys`), chờ nguồn thật để nghiệm thu |
-| Test CDC-01..14, recovery, mất WAL, privacy canary, TOAST | `pipelines/ingestion/debezium/tests/` | Đã viết và chạy xanh trên `sim_test`/cô lập; phần nguồn thật BLOCKED |
-| Monitoring (profile `monitoring`), alert rules | `infra/monitoring/` | Đã làm; promtool + runtime pass; metric Debezium/slot chờ nguồn |
-| Benchmark snapshot/stream | `tohaku-cdc benchmark`, `scripts/benchmark.sh` | Đã làm; **chưa đo** |
-| PostgreSQL nguồn, schema, generator | bên nguồn | Không thuộc repo này |
-| RustFS, Lakekeeper (+ `lakekeeper-db`), Trino, bootstrap warehouse `tohaku`/namespace `raw`, `events`, `core` | `infra/services/{rustfs,lakekeeper,trino}/` | Đã làm, test xanh (smoke, IC-02, IC-12). Nợ: RustFS chạy root; secret Lakekeeper qua `env_file` (thấy trong `docker inspect`); không dùng credential vending; một instance mỗi thành phần, chưa có backup `lakekeeper-db` |
-| Iceberg sink `tohaku-iceberg-cdc` → `raw.<bảng>` (13 bảng) | `pipelines/ingestion/iceberg-sink/` | Đã làm đủ 13 bảng, test xanh (IC-01/02/03/05/13/15/30; IC-07 SIGKILL, IC-09 multipart, IC-14 replay, IC-22 quarantine). Endpoint và credential catalog qua biến môi trường; giữ 20 phiên bản metadata; `replay.sh` chép bản ghi bị bỏ vào quarantine và đòi `--force` khi bỏ quá 1 bản ghi. Connect chỉ đọc secret trong `/run/secrets`. `raw` giữ vĩnh viễn, không `DELETE` |
-| dbt `events.<bảng>` (13 bảng: 8 phân vùng `day(source_ts)`, 5 không phân vùng, `cdc_empty_events` cho bảng 0 dòng) và `core.stg_<bảng>` (13 view khử trùng) | `pipelines/transform/dbt/` | Đã làm, test xanh (IC-04/06/08/10/16/18/19/20/21/25, placeholder TOAST trên `refund.refund_error_code`). Lần nạp đầu ghim snapshot; cột TOAST khai báo `toast: fail`; dựng lại bằng `--full-refresh` từ `raw` |
-| Dagster: `lake_dbt` chạy khi `raw` có snapshot dữ liệu mới (observable source + `AutomationCondition.eager()`), `landing_ingest`/`landing_sensor` nạp file landing vào `raw.*`, `recon_dbt` chạy đối soát theo file và lịch ngày (`06:15` VN), `recon_verify_job` đối chiếu full-refresh hằng tuần, bảo trì hằng ngày, 10 asset check (94 check spec), 53 assets, Postgres + `run_monitoring` | `pipelines/orchestration/dagster/` | Đã làm, test xanh. Lịch và sensor mặc định STOPPED; check `ibis_file_fresh` đỏ ở local vì dữ liệu giả lập dừng ở quá khứ |
-| Simulator `settle`, chuẩn hoá `settlement_line`/`connector_cost`/`business_calendar` và đối soát incremental Ibis (`recon_*`, `recon_run`, `recon_status_history`) | `simulator/`, `pipelines/transform/dbt/` | Đã làm, test xanh (đối soát toàn tuyến A10 qua fixture Avro, khớp `full-refresh`); Kestrel/Heron và refund/chargeback là lát tiếp theo |
-| Nguồn 3 (reference data & FX): `tohaku-sim reference`, nạp `raw.ref_*` (job `fx_rate_daily_job`, lịch `00:30` VN), chuẩn hoá `core.fx_rate`/`mcc`/`merchant_profile`/`merchant_pricing` (SCD2), 3 alert FX | `simulator/`, `pipelines/orchestration/dagster/`, `pipelines/transform/dbt/` | Đã làm, đã chạy thật trên stack local (dbt test 31/31, PR #11 xanh); test tích hợp CI chưa chạy, xem `docs/STATUS.md` (UNVERIFIED) |
-| Monitoring lát lake: alert sink/Lakekeeper/Trino/landing/recon-verify, exporter trạng thái Dagster (dbt, landing, bảo trì, check, ngưỡng giữ snapshot, tuổi backup catalog), dashboard `Tohaku Lake` | `infra/monitoring/`, `tohaku_lake/metrics.py` | Đã làm; promtool pass. Chưa có Alertmanager |
-| CI: `cdc.yml`, `lake.yml`, `simulator.yml` (mỗi PR); test tích hợp hằng đêm `lake-integration.yml` với `ci.compose.yml` và Postgres test `sim_test` (gồm `test_oltp_13_tables_lake.py`) | `.github/workflows/` | Đã làm; PR checks chạy xanh trên GitHub, `lake-integration` chạy trên stack local với override CI |
+- **Sơ đồ này là bản rút gọn, chưa đủ các lớp** (còn thiếu monitoring, data governance và một số thành phần khác); sẽ cập nhật khi hai phần đó xong.
+- **Ba lớp trước `marts`** đặt tên theo chức năng: `raw` (≈ bronze), `events` (≈ bronze), `core` (≈ silver), `marts` (≈ gold). Lý do ở [decisions/009](docs/decisions/009-lake-layers-raw-events-core.md).
+- **CDC:** PostgreSQL → Debezium → Kafka → Iceberg sink. Chi tiết ở [pipelines/ingestion/debezium](pipelines/ingestion/debezium/README.md) và [pipelines/ingestion/iceberg-sink](pipelines/ingestion/iceberg-sink/README.md).
+- **Biến đổi:** dbt-trino. **Điều phối:** Dagster (lịch, bảo trì Iceberg, asset check). **Hạ tầng:** Lakekeeper (catalog), RustFS (object store), Trino, Prometheus/Grafana.
+- Simulator và nền tảng **không import lẫn nhau**; nền tảng chỉ đọc nguồn qua hợp đồng dữ liệu (CDC, file landing, bảng tham chiếu).
+
+## Cấu trúc thư mục
+
+| Thư mục | Nội dung |
+|---|---|
+| [simulator/](simulator/README.md) | Sinh dữ liệu giả vào Postgres và landing, kèm đáp án để kiểm tra |
+| [pipelines/ingestion/](pipelines/README.md) | `debezium` (CDC), `iceberg-sink` (Kafka → Iceberg `raw`) |
+| [pipelines/transform/dbt/](pipelines/transform/dbt/README.md) | Model dbt: `events`, `core`, `marts` |
+| [pipelines/orchestration/dagster/](pipelines/orchestration/dagster/README.md) | Dagster (package `tohaku_lake`): job, lịch, sensor, bảo trì, nạp file landing |
+| [infra/](infra/services) | Cấu hình dịch vụ (Kafka Connect, Trino, Lakekeeper, RustFS), monitoring |
+| [docs/](docs) | Nghiệp vụ, nguồn dữ liệu, quyết định, spec và plan |
+| [scripts/](scripts) | `init.sh` (baseline offline), `check-gates.sh` (cổng trước khi bàn giao) |
+
+## Chạy thử
+
+Yêu cầu: Docker Compose, [uv](https://docs.astral.sh/uv/).
+
+```bash
+scripts/init.sh              # kiểm tra offline: lock, unit test simulator, debezium, dagster
+scripts/check-gates.sh       # lint và kiểm tra quy tắc repo (chạy trước khi bàn giao)
+```
+
+- Sinh dữ liệu giả: [simulator/README.md](simulator/README.md) (dựng Postgres, `tohaku-sim backfill`, `tohaku-sim check`).
+- Dựng lake (Kafka, Iceberg sink, Lakekeeper, RustFS, Trino, Dagster): [pipelines/orchestration/dagster/README.md](pipelines/orchestration/dagster/README.md) và [pipelines/ingestion/iceberg-sink/README.md](pipelines/ingestion/iceberg-sink/README.md).
+- Test tích hợp cần stack `lake`: chạy ở CI `lake-integration.yml` hoặc tay.
 
 ## Đọc gì trước
 
-Đọc theo thứ tự số:
+| # | Tài liệu | Nội dung |
+|---|---|---|
+| 01 | [payment-basics](docs/01-payment-basics.md) | Thanh toán online hoạt động thế nào: các bên, dòng tiền, vòng đời giao dịch, từ điển |
+| 02 | [business-problems](docs/02-business-problems.md) | Các bài toán PSP, KPI |
+| 03 | [data-sources](docs/03-data-sources.md) | Dữ liệu lấy từ đâu |
+| 04 | [oltp-schema-reference](docs/04-oltp-schema-reference.md) | 13 bảng OLTP, từ điển cột, ánh xạ KPI |
+| 05 | [fake-data-rules](docs/05-fake-data-rules.md) | Luật sinh dữ liệu giả và đáp án |
+| 06 | [fee-margin-rules](docs/06-fee-margin-rules.md) | Quy tắc phí và biên |
 
-| # | Tài liệu | Nội dung | Trạng thái |
-|---|---|---|---|
-| 01 | [docs/01-payment-basics.md](docs/01-payment-basics.md) | Thanh toán online hoạt động thế nào: các bên, dòng tiền, vòng đời giao dịch, phí, thuật ngữ | Bản nháp |
-| 02 | [docs/02-business-problems.md](docs/02-business-problems.md) | Các bài toán PSP cần giải, KPI, bài toán DS về sau | Đã duyệt |
-| 03 | [docs/03-data-sources.md](docs/03-data-sources.md) | Dữ liệu lấy từ đâu: OLTP, file settlement 3 connector, tỷ giá, biểu phí, danh mục merchant, MCC | Đã duyệt |
-| 04 | [docs/04-oltp-schema-reference.md](docs/04-oltp-schema-reference.md) | Tham chiếu các bảng và cột OLTP của Hyperswitch (13 bảng, từ điển cột, ánh xạ KPI) | Bản nháp, chờ duyệt |
-| 05 | [docs/05-fake-data-rules.md](docs/05-fake-data-rules.md) | Luật sinh dữ liệu giả: quy mô, hành vi, vòng đời, settlement, câu chuyện demo, lỗi cài sẵn, đáp án | Đã duyệt (cả phần bổ sung 2026-10-12) |
+Các quyết định (chọn gì, vì sao): [docs/decisions/](docs/decisions/). Thiết kế từng lát cắt: [docs/superpowers/specs/](docs/superpowers/specs/).
 
-Các quyết định quan trọng (chọn gì, vì sao) nằm trong [docs/decisions/](docs/decisions/).
+## Phạm vi và giới hạn
 
-Trạng thái hiện tại của từng lát cắt: [docs/STATUS.md](docs/STATUS.md).
-
-## Phạm vi bài toán
-
-| Mức | Bài toán |
-|---|---|
-| **Lõi** | 1. Hiệu suất thanh toán · 2. Đối soát · 3. Phí & biên lợi nhuận |
-| **Mở rộng** | 4. Refund & dispute/chargeback |
-| **Để sau** | 5. Sức khỏe connector (realtime) · 6. Gian lận (DS) |
+- Dữ liệu là giả lập; nghiệm thu CDC với PostgreSQL nguồn thật và benchmark còn chờ nguồn được bàn giao.
+- Dự án xây từng lát cắt theo [decisions/006](docs/decisions/006-tech-stack-lakehouse.md), mỗi lát có spec và plan riêng.
+- **Tiến độ, bằng chứng và phần còn BLOCKED của từng lát nằm ở [docs/STATUS.md](docs/STATUS.md)** (nguồn duy nhất, đừng sao chép sang đây). Quy ước code và git cho người và agent: [AGENTS.md](AGENTS.md).

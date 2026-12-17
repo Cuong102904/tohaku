@@ -1,0 +1,25 @@
+{
+  "tohaku-gates": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "./hooks/stop-gates.sh",
+        "timeout": 300
+      }
+    ]
+  },
+  "tohaku-plan-critic": {
+    "PostToolUse": [
+      {
+        "matcher": "write_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./hooks/review-plan.sh",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

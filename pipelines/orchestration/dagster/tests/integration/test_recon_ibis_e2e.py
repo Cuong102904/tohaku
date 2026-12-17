@@ -1,11 +1,15 @@
-"""End-to-end A10 reconciliation integration test for Ibis captures (Task 13).
+"""End-to-end A10 reconciliation of Ibis money events (spec 2026-12-10 Lát A §8, short PR window).
 
 Drives the full pipeline without cross-importing ``tohaku_sim``:
 1. Subprocess ``tohaku-sim backfill --truncate --from 2026-03-16 --to 2026-04-30``
-   and ``tohaku-sim settle --truncate --all-deliveries`` into ``tmp_path``.
-2. Streams every OLTP ``payment_intent``, ``payment_attempt``, and ``merchant_connector_account``
-   row as snapshot (``op='r'``) Avro events via ``DebeziumFixtureProducer`` into Kafka and waits
-   for ``SinkFixture`` to commit them to ``raw.*``.
+   and ``tohaku-sim settle --truncate --all-deliveries`` into ``tmp_path`` (answers v2:
+   ``answers/settle/ibis/``, ``answers/fraud/``).
+2. Streams every OLTP row of the money tables (``payment_intent``, ``payment_attempt``,
+   ``captures``, ``refund``, ``dispute``, ``merchant_connector_account``) as snapshot (``op='r'``)
+   Avro events via ``DebeziumFixtureProducer`` into Kafka and waits for ``SinkFixture`` to commit
+   them to ``raw.*``. Snapshot rows carry only the final state of each row, so the time a dispute
+   first reached ``dispute`` is exact only once it stopped changing: per-key statuses at an
+   intermediate ``as_of`` are asserted for ``settled`` and ``refund`` only (spec §8.1).
 3. Evaluates ``landing_sensor`` and materializes ``landing_ingest`` into ``raw.*``.
 4. Materializes ``lake_dbt`` (``events`` + ``core`` excluding ``tag:recon``), then runs
    ``tag:recon`` incrementally at ``as_of = 2026-04-10`` followed by ``as_of = 2026-05-15``.
@@ -20,6 +24,7 @@ import csv
 import gzip
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -94,6 +99,17 @@ def _to_epoch_us(value: datetime) -> int:
     return (aware - _EPOCH_UTC) // timedelta(microseconds=1)
 
 
+# The Debezium converter card_issuing_country (pipelines/ingestion/debezium/converters, decisions/014)
+# turns payment_method_data into the issuer's ISO alpha-2 code or NULL; this harness reads Postgres
+# directly, so it applies the same contract in SQL (as reconcile.py does for its digest).
+_CONVERTED = {
+    ("payment_attempt", "payment_method_data"): (
+        "CASE WHEN payment_method_data->'card'->>'card_issuing_country_code' ~ '^[A-Z]{2}$' "
+        "THEN payment_method_data->'card'->>'card_issuing_country_code' END"
+    ),
+}
+
+
 def _avro_fields(table: str) -> list[str]:
     schema = json.loads((AVRO_DIR / f"{table}.Value.avsc").read_text(encoding="utf-8"))
     return [field["name"] for field in schema["fields"]]
@@ -109,7 +125,7 @@ def _stream_oltp_table(
 ) -> tuple[int, int]:
     """Read all rows from Postgres ``table`` and produce Avro snapshot ``r`` events."""
     fields = _avro_fields(table)
-    col_sql = ", ".join(f'"{col}"' for col in fields)
+    col_sql = ", ".join(_CONVERTED.get((table, col), f'"{col}"') for col in fields)
     kafka_producer = producer._kafka()
     lsn = start_lsn
     count = 0
@@ -155,6 +171,33 @@ def _stream_oltp_table(
     return count, lsn
 
 
+STREAMED_TABLES = (
+    "payment_intent",
+    "payment_attempt",
+    "captures",
+    "refund",
+    "dispute",
+    "merchant_connector_account",
+)
+
+
+def _key_fields(table: str) -> tuple[str, ...]:
+    schema = json.loads((AVRO_DIR / f"{table}-key.avsc").read_text(encoding="utf-8"))
+    return tuple(field["name"] for field in schema["fields"])
+
+
+def stream_money_tables(dsn: str, producer: DebeziumFixtureProducer) -> dict[str, int]:
+    """Stream every row of the money tables as snapshot events; returns rows per table."""
+    counts: dict[str, int] = {}
+    lsn = 0
+    with psycopg2.connect(dsn) as conn:
+        for table in STREAMED_TABLES:
+            keys = _key_fields(table)
+            order = ", ".join(("modified_at", *keys))
+            counts[table], lsn = _stream_oltp_table(conn, producer, table, keys, order, lsn)
+    return counts
+
+
 def _dbt_recon_build(lake: LakeFixture, target_dir: Path, *, as_of: str) -> str:
     dbt_bin = Path(sys.executable).parent / "dbt"
     dbt_exe = str(dbt_bin) if dbt_bin.exists() else (shutil.which("dbt") or "dbt")
@@ -182,7 +225,9 @@ def _dbt_recon_build(lake: LakeFixture, target_dir: Path, *, as_of: str) -> str:
     return output
 
 
-def _assert_matches_full_refresh(lake: LakeFixture, *, as_of: str) -> None:
+def _assert_matches_full_refresh(
+    lake: LakeFixture, *, as_of: str, extra_tables: tuple[str, ...] = ()
+) -> None:
     main_core = lake.namespaces[2]
     verify_core = f"{lake.prefix}core_verify"
     trino.execute(f"CREATE SCHEMA IF NOT EXISTS iceberg.{verify_core}", SETTINGS.trino_url)
@@ -194,6 +239,14 @@ def _assert_matches_full_refresh(lake: LakeFixture, *, as_of: str) -> None:
                 f"as_of={as_of} {d.table} incremental != full-refresh: "
                 f"only_in_main={d.only_in_main}, only_in_verify={d.only_in_verify}"
             )
+        for tbl in extra_tables:  # tables outside diff_recon_tables, e.g. recon_bank_batch
+            for a, b in ((main_core, verify_core), (verify_core, main_core)):
+                extra = trino.query(
+                    f"SELECT count(*) FROM (SELECT * FROM iceberg.{a}.{tbl} "
+                    f"EXCEPT ALL SELECT * FROM iceberg.{b}.{tbl})",
+                    SETTINGS.trino_url,
+                )[0][0]
+                assert extra == 0, f"as_of={as_of} {tbl} incremental != full-refresh ({a}: {extra})"
         for tbl in ("recon_internal", "recon_file_line"):
             bad = trino.query(
                 f"SELECT count(*) FROM {qualified('core', tbl, lake.prefix)} "
@@ -210,60 +263,106 @@ def _vn_date_from_iso(iso_utc: str) -> date:
     return dt.astimezone(VN_TZ).date()
 
 
+def settle_answers(answers_dir: Path, connector: str = "ibis") -> Path:
+    """``answers/settle/<connector>/`` with a schema_version check (spec Lát A §3.2)."""
+    folder = answers_dir / "settle" / connector
+    with open(folder / "recon_breaks.csv", newline="", encoding="utf-8") as handle:
+        first = next(csv.DictReader(handle), None)
+    if first is not None and first["schema_version"] != "2":
+        pytest.fail(f"{folder}: answers schema_version {first['schema_version']!r}, test expects 2")
+    return folder
+
+
+Key = tuple[str, str]  # (event_type, external_ref)
+
+
 def _assert_settlement_expected(
     lake: LakeFixture,
-    answers_dir: Path,
-    breaks_by_tid: dict[str, str],
+    answers: Path,
+    breaks_by_key: dict[Key, str],
     *,
     as_of: str,
-) -> dict[str, str]:
+    event_types: tuple[str, ...] | None = None,
+    connector: str = "ibis",
+) -> dict[Key, str]:
+    """Per-key status of ``recon_internal`` against ``settlement_expected.csv.gz`` at ``as_of``."""
     as_of_date = date.fromisoformat(as_of)
-    actual_rows = trino.query(
-        f"SELECT connector_transaction_id, status, diff_type "
-        f"FROM {qualified('core', 'recon_internal', lake.prefix)}",
+    rows_actual = trino.query(
+        f"SELECT event_type, external_ref, status, diff_type, due_date "
+        f"FROM {qualified('core', 'recon_internal', lake.prefix)} WHERE connector = '{connector}'",
         SETTINGS.trino_url,
     )
-    actual = {tid: (status, diff_type) for tid, status, diff_type in actual_rows}
+    contract_due = {(r[0], r[1]): r[4] for r in rows_actual}
+    actual = {
+        (et, ref): (status, diff_type)
+        for et, ref, status, diff_type, _ in rows_actual
+        if event_types is None or et in event_types
+    }
 
-    expected_status: dict[str, str] = {}
-    with gzip.open(answers_dir / "settlement_expected.csv.gz", "rt", encoding="utf-8") as handle:
-        for row in csv.DictReader(handle):
-            tid = row["connector_transaction_id"]
-            due_d = date.fromisoformat(row["due_date"])
-            fname = row["file_name"]
-            delivered_raw = row["delivered_at_utc"]
-            visible = bool(fname) and _vn_date_from_iso(delivered_raw) <= as_of_date
-            if visible:
-                bt = breaks_by_tid.get(tid)
-                if bt in ("amount_diff", "fee_diff"):
-                    exp = "matched_with_diff"
-                else:
-                    exp = "matched"
-            elif as_of_date <= due_d:
-                exp = "pending"
-            else:
-                exp = "missing_in_file"
-            expected_status[tid] = exp
+    # D3 lines (scenarios.csv) carry their late delivery date as due_date; recon judges them
+    # against the contract due date (recon_internal.due_date; money_event tests check that date).
+    late: set[Key] = set()
+    scenarios = answers / "scenarios.csv"
+    if scenarios.exists():
+        with scenarios.open(encoding="utf-8") as handle:
+            late = {
+                (r["event_type"], r["external_ref"])
+                for r in csv.DictReader(handle)
+                if r["scenario"] == "D3"
+            }
+    with gzip.open(answers / "settlement_expected.csv.gz", "rt", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+
+    expected_status: dict[Key, str] = {}
+    for row in rows:
+        key = (row["event_type"], row["external_ref"])
+        if event_types is not None and key[0] not in event_types:
+            continue
+        due_d = date.fromisoformat(row["due_date"])
+        if key in late and key in contract_due:
+            # A D3 line is late by definition: its contract due date precedes its delivery date.
+            assert contract_due[key] < due_d, (key, contract_due[key], due_d)
+            due_d = contract_due[key]
+        fname = row["file_name"]
+        visible = bool(fname) and _vn_date_from_iso(row["delivered_at_utc"]) <= as_of_date
+        if visible:
+            exp = (
+                "matched_with_diff"
+                if breaks_by_key.get(key) in ("amount_diff", "fee_diff")
+                else "matched"
+            )
+        elif as_of_date <= due_d:
+            exp = "pending"
+        else:
+            exp = "missing_in_file"
+        expected_status[key] = exp
 
     assert set(actual) == set(expected_status), (
-        f"as_of={as_of} capture key mismatch: "
-        f"only_actual={len(set(actual) - set(expected_status))}, "
-        f"only_expected={len(set(expected_status) - set(actual))}"
+        f"as_of={as_of} key mismatch: only_actual={sorted(set(actual) - set(expected_status))[:5]}, "
+        f"only_expected={sorted(set(expected_status) - set(actual))[:5]}"
     )
     mismatches = [
-        (tid, expected_status[tid], actual[tid])
-        for tid in sorted(expected_status)
-        if actual[tid][0] != expected_status[tid]
+        (key, expected_status[key], actual[key])
+        for key in sorted(expected_status)
+        if actual[key][0] != expected_status[key]
     ]
     assert not mismatches, f"as_of={as_of} settlement_expected mismatches: {mismatches[:10]}"
     return expected_status
 
 
-def _assert_file_events(lake: LakeFixture, answers_dir: Path) -> None:
+_RAW_LINE_TABLE = {
+    "ibis": "ibis_stl_line",
+    "kestrel": "kestrel_sdr_line",
+    "heron": "heron_itemized_line",
+}
+
+
+def _assert_file_events(lake: LakeFixture, answers_dir: Path, connector: str = "ibis") -> None:
+    """``file_events.csv`` of a connector (``answers_dir`` is ``answers/settle/<connector>``)."""
     lf_rows = trino.query(
         f"SELECT file_name, file_hash, delivered_at, status, reject_reason, row_count, bad_row_count "
         f"FROM {qualified('raw', 'landing_file', lake.prefix)} "
-        "WHERE connector = 'ibis' AND kind = 'settlement' "
+        f"WHERE connector = '{connector}' AND kind = 'settlement' "
         "ORDER BY delivered_at ASC, ingested_at ASC",
         SETTINGS.trino_url,
     )
@@ -275,7 +374,8 @@ def _assert_file_events(lake: LakeFixture, answers_dir: Path) -> None:
         row[0]: row[1]
         for row in trino.query(
             f"SELECT DISTINCT file_name, delivered_at "
-            f"FROM {qualified('core', 'settlement_line', lake.prefix)}",
+            f"FROM {qualified('core', 'settlement_line', lake.prefix)} "
+            f"WHERE connector = '{connector}'",
             SETTINGS.trino_url,
         )
     }
@@ -321,11 +421,16 @@ def _assert_file_events(lake: LakeFixture, answers_dir: Path) -> None:
         elif outcome == "loaded_late":
             loaded_rows = [r for r in rows if r[3] == "loaded"]
             assert loaded_rows, f"{fname} expected loaded row for late file: {rows}"
-            batch_date = date(int(fname[4:8]), int(fname[8:10]), int(fname[10:12]))
+            ymd = re.search(r"(\d{4})-?(\d{2})-?(\d{2})", fname)
+            assert ymd, f"no date in file name {fname}"
+            batch_date = date(*map(int, ymd.groups()))
             delivered_vn = loaded_rows[-1][2].astimezone(VN_TZ).date()
             assert delivered_vn > batch_date, (
                 f"{fname} late file delivered_vn={delivered_vn} not after {batch_date}"
             )
+        elif outcome == "amount_plausibility_warn":
+            # unit_x100 (spec §5.3): the file loads (footer is right); its correction replaces it.
+            assert any(r[3] == "loaded" for r in rows), f"{fname} unit_x100 file not loaded: {rows}"
         elif outcome == "row_quarantined":
             loaded_rows = [r for r in rows if r[3] == "loaded"]
             assert loaded_rows, f"{fname} expected loaded row with quarantined lines: {rows}"
@@ -333,7 +438,7 @@ def _assert_file_events(lake: LakeFixture, answers_dir: Path) -> None:
                 f"{fname} bad_row_count mismatch: expected {quarantined}, got {loaded_rows}"
             )
             raw_cnt = trino.query(
-                f"SELECT count(*) FROM {qualified('raw', 'ibis_stl_line', lake.prefix)} "
+                f"SELECT count(*) FROM {qualified('raw', _RAW_LINE_TABLE[connector], lake.prefix)} "
                 f"WHERE file_name = '{fname}'",
                 SETTINGS.trino_url,
             )[0][0]
@@ -342,46 +447,48 @@ def _assert_file_events(lake: LakeFixture, answers_dir: Path) -> None:
             raise AssertionError(f"unexpected file_events outcome {outcome!r}")
 
 
-def _assert_a10_breaks(lake: LakeFixture, answers_dir: Path) -> None:
-    with open(answers_dir / "recon_breaks.csv", newline="", encoding="utf-8") as handle:
+def _assert_a10_breaks(
+    lake: LakeFixture, answers: Path, connector: str = "ibis"
+) -> tuple[float, float]:
+    """A10 on every event_type: tokens of ``recon_breaks.csv`` vs the breaks found by recon."""
+    with open(answers / "recon_breaks.csv", newline="", encoding="utf-8") as handle:
         answer_rows = list(csv.DictReader(handle))
     assert answer_rows, "recon_breaks.csv must not be empty"
 
     expected_tokens: Counter[tuple] = Counter()
     for row in answer_rows:
-        bt = row["break_type"]
-        tid = row["connector_transaction_id"]
+        bt, et, ref = row["break_type"], row["event_type"], row["external_ref"]
         if bt == "missing_in_file":
-            expected_tokens[("internal", "missing_in_file", None, tid)] += 1
+            expected_tokens[("internal", "missing_in_file", None, et, ref)] += 1
         elif bt == "amount_diff":
-            expected_tokens[("internal", "matched_with_diff", "amount", tid)] += 1
+            expected_tokens[("internal", "matched_with_diff", "amount", et, ref)] += 1
         elif bt == "fee_diff":
-            expected_tokens[("internal", "matched_with_diff", "fee", tid)] += 1
+            expected_tokens[("internal", "matched_with_diff", "fee", et, ref)] += 1
         elif bt == "missing_internal":
-            expected_tokens[("file_line", "missing_internal", row["file_name"], tid)] += 1
+            expected_tokens[("file_line", "missing_internal", row["file_name"], et, ref)] += 1
         elif bt in ("duplicate_in_file", "duplicate_across_files"):
-            expected_tokens[("file_line", "duplicate", row["file_name"], tid)] += 1
+            expected_tokens[("file_line", "duplicate", row["file_name"], et, ref)] += 1
         else:
             raise AssertionError(f"unknown break_type {bt!r}")
 
     internal_breaks = trino.query(
-        f"SELECT connector_transaction_id, status, diff_type "
+        f"SELECT status, diff_type, event_type, external_ref "
         f"FROM {qualified('core', 'recon_internal', lake.prefix)} "
-        "WHERE status IN ('missing_in_file', 'matched_with_diff')",
+        f"WHERE connector = '{connector}' AND status IN ('missing_in_file', 'matched_with_diff')",
         SETTINGS.trino_url,
     )
     file_breaks = trino.query(
-        f"SELECT file_name, external_ref, status "
+        f"SELECT status, file_name, event_type, external_ref "
         f"FROM {qualified('core', 'recon_file_line', lake.prefix)} "
-        "WHERE status IN ('missing_internal', 'duplicate')",
+        f"WHERE connector = '{connector}' AND status IN ('missing_internal', 'duplicate')",
         SETTINGS.trino_url,
     )
 
     actual_tokens: Counter[tuple] = Counter()
-    for tid, status, diff_type in internal_breaks:
-        actual_tokens[("internal", status, diff_type, tid)] += 1
-    for fname, ext_ref, status in file_breaks:
-        actual_tokens[("file_line", status, fname, ext_ref)] += 1
+    for status, diff_type, et, ref in internal_breaks:
+        actual_tokens[("internal", status, diff_type, et, ref)] += 1
+    for status, fname, et, ref in file_breaks:
+        actual_tokens[("file_line", status, fname, et, ref)] += 1
 
     matched_count = sum((expected_tokens & actual_tokens).values())
     total_expected = sum(expected_tokens.values())
@@ -393,45 +500,49 @@ def _assert_a10_breaks(lake: LakeFixture, answers_dir: Path) -> None:
     fp_rate = 0.0 if total_actual == 0 else false_positives / total_actual
 
     print(
-        f"A10_METRICS expected={total_expected} actual={total_actual} "
+        f"A10_METRICS connector={connector} expected={total_expected} actual={total_actual} "
         f"matched={matched_count} missed={missed} false_positives={false_positives} "
         f"recall={recall:.6f} fp_rate={fp_rate:.6f}"
     )
 
     assert recall >= 0.99, (
-        f"A10 recall {recall:.4f} < 0.99; missed={list((expected_tokens - actual_tokens).elements())}"
+        f"A10 recall {recall:.4f} < 0.99; missed={list((expected_tokens - actual_tokens).elements())[:20]}"
     )
     assert fp_rate <= 0.01, (
-        f"A10 fp_rate {fp_rate:.4f} > 0.01; fp={list((actual_tokens - expected_tokens).elements())}"
+        f"A10 fp_rate {fp_rate:.4f} > 0.01; fp={list((actual_tokens - expected_tokens).elements())[:20]}"
     )
+    return recall, fp_rate
 
 
 def _assert_status_history_transitions(
     lake: LakeFixture,
-    mid_statuses: dict[str, str],
-    final_statuses: dict[str, str],
+    mid_statuses: dict[Key, str],
+    final_statuses: dict[Key, str],
+    *,
+    as_of_mid: str,
+    as_of_final: str,
 ) -> None:
-    expected_transition_tids = {
-        tid
-        for tid, st_mid in mid_statuses.items()
-        if st_mid == "pending" and final_statuses.get(tid) == "matched"
-    }
-    assert expected_transition_tids, (
-        "expected at least one capture pending at 2026-04-10 and matched at 2026-05-15"
+    expected_transition = sorted(
+        key
+        for key, st_mid in mid_statuses.items()
+        if st_mid == "pending" and final_statuses.get(key) == "matched"
+    )
+    assert expected_transition, (
+        f"expected a key pending at {as_of_mid} and matched at {as_of_final}"
     )
 
-    sample_tid = sorted(expected_transition_tids)[0]
+    event_type, ref = expected_transition[0]
     rows = trino.query(
         f"SELECT status, diff_type, as_of "
         f"FROM {qualified('core', 'recon_status_history', lake.prefix)} "
-        f"WHERE subject = 'capture_event' AND subject_key = 'ibis|{sample_tid}' "
+        f"WHERE subject = 'money_event' AND subject_key = 'ibis|{event_type}|{ref}' "
         "ORDER BY as_of ASC, computed_at ASC",
         SETTINGS.trino_url,
     )
     assert rows == [
-        ("pending", None, date(2026, 4, 10)),
-        ("matched", None, date(2026, 5, 15)),
-    ], f"unexpected status history for {sample_tid}: {rows}"
+        ("pending", None, date.fromisoformat(as_of_mid)),
+        ("matched", None, date.fromisoformat(as_of_final)),
+    ], f"unexpected status history for {event_type}|{ref}: {rows}"
 
 
 @pytest.fixture
@@ -487,8 +598,6 @@ def test_recon_ibis_end_to_end_a10(
         [
             *sim_cmd,
             "settle",
-            "--dsn",
-            dsn,
             "--truncate",
             "--all-deliveries",
             "--landing-dir",
@@ -499,36 +608,10 @@ def test_recon_ibis_end_to_end_a10(
         check=True,
     )
 
-    with psycopg2.connect(dsn) as conn:
-        intent_count, last_lsn = _stream_oltp_table(
-            conn,
-            producer,
-            "payment_intent",
-            ("payment_id", "merchant_id"),
-            "modified_at, payment_id, merchant_id",
-            start_lsn=0,
-        )
-        attempt_count, last_lsn = _stream_oltp_table(
-            conn,
-            producer,
-            "payment_attempt",
-            ("attempt_id", "merchant_id"),
-            "modified_at, attempt_id, merchant_id",
-            start_lsn=last_lsn,
-        )
-        mca_count, _ = _stream_oltp_table(
-            conn,
-            producer,
-            "merchant_connector_account",
-            ("merchant_connector_id",),
-            "modified_at, merchant_connector_id",
-            start_lsn=last_lsn,
-        )
-
-    assert intent_count > 0 and attempt_count > 0 and mca_count > 0
-    sink.wait_commit("payment_intent", intent_count, timeout_s=600)
-    sink.wait_commit("payment_attempt", attempt_count, timeout_s=600)
-    sink.wait_commit("merchant_connector_account", mca_count, timeout_s=600)
+    counts = stream_money_tables(dsn, producer)
+    for table, count in counts.items():
+        sink.wait_commit(table, count, timeout_s=1800)
+    assert counts["payment_attempt"] > 0 and counts["merchant_connector_account"] > 0
 
     lake_resource = LakeResource(
         trino_url=SETTINGS.trino_url,
@@ -566,17 +649,16 @@ def test_recon_ibis_end_to_end_a10(
         )
         assert lake_res.success
 
-    with open(answers_dir / "recon_breaks.csv", newline="", encoding="utf-8") as handle:
-        breaks_by_tid = {
-            row["connector_transaction_id"]: row["break_type"]
-            for row in csv.DictReader(handle)
-            if row["break_type"] in ("amount_diff", "fee_diff")
-        }
+    answers = settle_answers(answers_dir)
+    breaks_by_key = breaks_by_event_key(answers)
+    short = ("settled", "refund")
 
     # Incremental run 1: as_of = 2026-04-10 (files delivered later must be invisible).
     _dbt_recon_build(lake, target_dir, as_of=_AS_OF_MID)
     _assert_matches_full_refresh(lake, as_of=_AS_OF_MID)
-    mid_statuses = _assert_settlement_expected(lake, answers_dir, breaks_by_tid, as_of=_AS_OF_MID)
+    mid_statuses = _assert_settlement_expected(
+        lake, answers, breaks_by_key, as_of=_AS_OF_MID, event_types=short
+    )
     invisible_later = trino.query(
         f"SELECT count(*) FROM {qualified('core', 'settlement_line', lake.prefix)} "
         f"WHERE CAST(delivered_at AT TIME ZONE 'Asia/Ho_Chi_Minh' AS date) > DATE '{_AS_OF_MID}'",
@@ -588,9 +670,20 @@ def test_recon_ibis_end_to_end_a10(
     _dbt_recon_build(lake, target_dir, as_of=_AS_OF_FINAL)
     _assert_matches_full_refresh(lake, as_of=_AS_OF_FINAL)
     final_statuses = _assert_settlement_expected(
-        lake, answers_dir, breaks_by_tid, as_of=_AS_OF_FINAL
+        lake, answers, breaks_by_key, as_of=_AS_OF_FINAL, event_types=short
     )
 
-    _assert_file_events(lake, answers_dir)
-    _assert_a10_breaks(lake, answers_dir)
-    _assert_status_history_transitions(lake, mid_statuses, final_statuses)
+    _assert_file_events(lake, answers)
+    _assert_a10_breaks(lake, answers)
+    _assert_status_history_transitions(
+        lake, mid_statuses, final_statuses, as_of_mid=_AS_OF_MID, as_of_final=_AS_OF_FINAL
+    )
+
+
+def breaks_by_event_key(answers: Path) -> dict[Key, str]:
+    with open(answers / "recon_breaks.csv", newline="", encoding="utf-8") as handle:
+        return {
+            (row["event_type"], row["external_ref"]): row["break_type"]
+            for row in csv.DictReader(handle)
+            if row["break_type"] in ("amount_diff", "fee_diff")
+        }

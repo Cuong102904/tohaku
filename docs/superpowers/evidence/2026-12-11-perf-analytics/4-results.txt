@@ -1,0 +1,72 @@
+# verify_perf.py after perf_dbt_job (twice; as_of 2026-04-14; namespaces test_perfdemo01_*)
+
+== fct_payment_attempt vs perf_attempt_expected.csv (attempt grain)
+groups expected=17193 actual=17193 differing=0; attempts expected=50391 actual=50391
+first differing groups: []
+
+== fct_payment_order vs perf_order_expected.csv (order grain)
+groups expected=4184 actual=4184 differing=0; orders expected=45547 actual=45547
+first differing groups: []
+
+== KPI views vs formulas recomputed from the answers (sum over the cuts, per day x connector x merchant)
+kpi_perf_01: rows expected=1084 actual=1084 differing=0
+kpi_perf_02: rows expected=1083 actual=1083 differing=0
+kpi_perf_03: rows expected=997 actual=997 differing=0
+kpi_perf_05: rows expected=1083 actual=1083 differing=0
+kpi_perf_06: rows expected=1083 actual=1083 differing=0
+
+== Monday-morning report for 2026-04-14: PERF-01 auth rate and PERF-06 3DS drop per connector
+connector | sent | approved | auth_rate | 3ds_attempts | 3ds_failed | 3ds_abandoned | 3ds_drop
+heron | 1073 | 793 | 0.7390 | 778 | 48 | 25 | 0.0938
+ibis | 650 | 499 | 0.7677 | 459 | 26 | 18 | 0.0959
+kestrel | 1377 | 1125 | 0.8170 | 1021 | 44 | 35 | 0.0774
+
+== PERF-04 why attempts failed on 2026-04-14 (declined + blocked, all connectors)
+error_group | error_hardness | attempts | share
+customer_card | hard | 235 | 0.3406
+issuer | soft | 144 | 0.2087
+authentication | hard | 118 | 0.1710
+issuer | hard | 89 | 0.1290
+fraud_suspect | hard | 60 | 0.0870
+technical | soft | 33 | 0.0478
+psp_blocked | hard | 7 | 0.0101
+unclassified | unknown | 4 | 0.0058
+
+== PERF-02/03/05 on 2026-04-14: conversion, rescue by retry, attempts per order
+orders | converted | conversion | first_declined | rescued | rescue_rate | attempts_per_order
+2863 | 2417 | 0.8442 | 577 | 131 | 0.2270 | 1.0828
+
+== whole window: the numbers to compare with the simulator configuration (config/default.yaml)
+metric | value
+PERF-01 auth rate, all | 0.7887
+PERF-01 auth rate, heron | 0.7775
+PERF-01 auth rate, ibis | 0.7552
+PERF-01 auth rate, kestrel | 0.8126
+PERF-06 3DS drop (failed + abandoned) | 0.0801
+PERF-06 failed share of 3DS | 0.0472
+PERF-06 abandoned share of 3DS | 0.0329
+PERF-02 conversion | 0.8503
+PERF-03 rescue rate | 0.2246
+PERF-05 attempts per order | 1.0781
+unclassified share of declined non-auth attempts | 0.0064
+
+== rescue by retry kind (PERF-03)
+auto_retry | manual_retry | mixed
+1096 | 709 | 171
+
+== size
+table | rows
+fct_payment_attempt | 50391
+fct_payment_order | 45547
+attempt_current | 52194
+intent_current | 48523
+
+sha256 fct_payment_attempt=6b06851b14c55299 fct_payment_order=9fff2db8acd8a08e
+
+RESULT: PASS (0 differing groups, every KPI view equals its recomputed formula)
+
+# cross_check.py: PERF-01 against the simulator's own expected approval probability
+connector | sent | auth_failed(3DS) | authorization draws(sim) | draws(db: sent-3ds_failed) | approved | PERF-01 | approved/(sent-3dsfail) | simulator expected_approve_rate | diff_pts
+heron | 17036 | 588 | 16445 | 16448 | 13246 | 0.7775 | 0.8053 | 0.8047 | +0.06
+ibis | 10077 | 370 | 9700 | 9707 | 7610 | 0.7552 | 0.7840 | 0.7841 | -0.02
+kestrel | 21992 | 727 | 21263 | 21265 | 17871 | 0.8126 | 0.8404 | 0.8409 | -0.05

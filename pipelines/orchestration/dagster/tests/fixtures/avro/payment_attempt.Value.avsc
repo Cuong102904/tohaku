@@ -224,6 +224,14 @@
       "default": null
     },
     {
+      "name": "payment_method_data",
+      "type": [
+        "null",
+        "string"
+      ],
+      "default": null
+    },
+    {
       "name": "business_sub_label",
       "type": [
         "null",

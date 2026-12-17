@@ -14,6 +14,10 @@ Tám file `.avsc` là schema do **Debezium 3.3.2.Final** thật đăng ký vào 
 - Tên type trong envelope mang prefix lúc export (`tohaku.oltp.fxexport.public.payment_intent.…`). Producer test đăng ký cùng nội dung dưới subject theo `run_id` của lần chạy; tên type bên trong không đổi và không ảnh hưởng wire format.
 - Dữ liệu nguồn lúc export là `oltp_test` của simulator (dữ liệu giả lập), nên cột có trong schema đúng với policy cột đã duyệt.
 
+## Ngoại lệ tạm: `payment_method_data` trong `payment_attempt.Value.avsc`
+
+Trường `payment_method_data` (`["null","string"]`, ngay sau `payment_method_type`) được **thêm tay** ngày 2026-12-15 theo hợp đồng của converter `card_issuing_country` (`SchemaBuilder.string().optional()`, `decisions/014`). Lý do: export lại từ Debezium thật cần Connect chạy converter và nguồn bàn giao, hiện `BLOCKED` (Lát B Task 4). Môi trường thật phải export lại theo mục dưới và thay trường này bằng bản export, rồi xem `git diff`.
+
 ## Tạo lại
 
 Khi nâng Debezium hoặc đổi policy cột, export lại và xem `git diff`. Test `tests/integration/test_fixture_registry.py` **không** phát hiện trôi so với schema Debezium đang chạy: nó đăng ký chính các fixture dưới subject theo `run_id` rồi đọc lại, kiểm rằng registry trả về đúng nội dung đã đăng ký (round trip, kể cả reference), và kiểm `diff_schema` nhận ra một cột nullable được thêm vào. Chỉ `git diff` sau khi export lại mới cho thấy fixture đã lệch hay chưa.
