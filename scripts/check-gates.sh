@@ -18,8 +18,8 @@ if ((no_stdin == 0)); then
   [[ $payload =~ \"stop_hook_active\"[[:space:]]*:[[:space:]]*true ]] && exit 0
 fi
 
-# Nothing Python/config/dbt changed: nothing to gate. dbt models are .sql, so they count too.
-[[ -z $(git status --porcelain -- '*.py' '*.toml' '*.yml' '*.sql' 2>/dev/null) ]] && exit 0
+# Nothing Python/config/dbt changed: nothing to gate. dbt models are .sql, policy files are .yaml.
+[[ -z $(git status --porcelain -- '*.py' '*.toml' '*.yml' '*.yaml' '*.sql' 2>/dev/null) ]] && exit 0
 
 fail=0
 run() { # label command...
