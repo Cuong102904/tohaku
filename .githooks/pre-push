@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Shared pre-push hook: blocks pushing to 'origin' (customer upstream repo).
+set -euo pipefail
+
+remote_name=${1:-}
+remote_url=${2:-}
+
+if [[ "$remote_name" == "origin" || "$remote_url" == *"theinfitech/tohaku"* ]]; then
+  cat >&2 <<EOF
+PUSH BLOCKED: pushing to '$remote_name' ($remote_url) is forbidden.
+Push to 'customer' instead (see AGENTS.md).
+EOF
+  exit 1
+fi

@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Shared pre-commit hook: runs the same fast mechanical gates as Claude Code's Stop hook.
+set -euo pipefail
+root=$(git rev-parse --show-toplevel)
+exec "$root/scripts/check-gates.sh" --no-stdin

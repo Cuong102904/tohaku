@@ -9,9 +9,14 @@ cd "$root" || exit 0
 
 # The Claude Code Stop hook re-runs after the agent tried to fix; never loop forever.
 # stdin is read with a timeout so other agents or a plain shell never hang here.
+# Pass --no-stdin (e.g. from .githooks/pre-commit) to skip stdin reading and avoid the 1s wait.
+no_stdin=0
+[[ ${1:-} == "--no-stdin" ]] && no_stdin=1
 payload=""
-[[ -t 0 ]] || IFS= read -r -t 1 -d '' payload || true
-[[ $payload =~ \"stop_hook_active\"[[:space:]]*:[[:space:]]*true ]] && exit 0
+if ((no_stdin == 0)); then
+  [[ -t 0 ]] || IFS= read -r -t 1 -d '' payload || true
+  [[ $payload =~ \"stop_hook_active\"[[:space:]]*:[[:space:]]*true ]] && exit 0
+fi
 
 # Nothing Python/config/dbt changed: nothing to gate. dbt models are .sql, so they count too.
 [[ -z $(git status --porcelain -- '*.py' '*.toml' '*.yml' '*.sql' 2>/dev/null) ]] && exit 0
