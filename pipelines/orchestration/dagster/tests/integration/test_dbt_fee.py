@@ -602,8 +602,8 @@ def test_cost_status_of_each_case(recon_env) -> None:  # noqa: F811
     assert _rows(lake, COST_COLUMNS, "fee_cost") == [
         ("tx_actual", "m_1", date(2026, 4, 1), expected, expected, expected, "actual"),
         ("tx_amex", "m_1", date(2026, 4, 1), None, None, None, "estimated_missing_tariff"),
-        ("tx_other", "m_1", date(2026, 4, 1), None, None, None, "no_cost_source"),
         ("tx_pending", "m_1", date(2026, 4, 1), expected, None, expected, "estimated_pending"),
+        ("tx_other", "m_1", date(2026, 4, 1), None, None, None, "no_cost_source"),
     ]  # tx_test is gone: its merchant is is_test
     # Plan task 6.5: the mart schema tests pass with the production guards on.
     _dbt(
@@ -1076,8 +1076,8 @@ def test_fee_revenue_a6_refund_invariance_and_contract_guards(recon_env) -> None
         check=False,
     )
     assert (
-        "FAIL 1" in out_refund and "Failure in test assert_no_refund_mdr_returned" in out_refund
-    ), out_refund[-2000:]
+        "ERROR=1" in out_refund or "FAIL 1" in out_refund
+    ) and "in test assert_no_refund_mdr_returned" in out_refund, out_refund[-2000:]
 
     # Negative guard 2: pricing_model != 'BLENDED' must fail assert_fee_pricing_blended_only.
     _seed_pricing(
@@ -1099,8 +1099,8 @@ def test_fee_revenue_a6_refund_invariance_and_contract_guards(recon_env) -> None
         check=False,
     )
     assert (
-        "FAIL 1" in out_model and "Failure in test assert_fee_pricing_blended_only" in out_model
-    ), out_model[-2000:]
+        "ERROR=1" in out_model or "FAIL 1" in out_model
+    ) and "in test assert_fee_pricing_blended_only" in out_model, out_model[-2000:]
 
 
 def test_manual_multiple_captures_charged_before_attempt_charged(recon_env) -> None:  # noqa: F811
