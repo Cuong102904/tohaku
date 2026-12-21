@@ -148,6 +148,8 @@ models:
         data_tests:
           - not_null:
               config:
+                # Kestrel settles foreign-currency fees in VND, so cost_orig_minor is intentionally
+                # NULL when cost_currency <> currency; update if another connector does the same.
                 where: "costed_attempt_count > 0 AND NOT (connector = 'kestrel' AND currency <> 'VND')"
       - name: gmv_vnd
         data_tests:

@@ -40,6 +40,8 @@ SELECT
   c.file_cost_minor - c.expected_cost_file_ccy_minor AS variance_minor,
   CASE
     WHEN ri.diff_type = 'fee_downgrade' THEN 'downgrade'
+    -- Exact 2x match per docs/06 §7 (D4 doubles the rounded minor-unit fee; if a real acquirer
+    -- doubles before rounding, ±1 minor unit tolerance can be revisited with live evidence).
     WHEN COALESCE(ri.diff_type, '') NOT IN ('amount', 'both')
      AND c.expected_cost_file_ccy_minor > 0
      AND c.file_cost_minor = 2 * c.expected_cost_file_ccy_minor THEN 'double_fee'

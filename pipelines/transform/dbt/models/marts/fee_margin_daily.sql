@@ -119,14 +119,14 @@ cost_vnd_agg AS (
       CASE
         WHEN cost_currency = 'VND' THEN bucket_cost_minor
         WHEN cost_fx_rate IS NOT NULL THEN
-          CAST(floor(CAST(bucket_cost_minor AS decimal(38, 4)) * cost_fx_rate / DECIMAL '100' + DECIMAL '0.5') AS bigint)
+          CAST(floor(CAST(bucket_cost_minor AS decimal(38, 4)) * cost_fx_rate / {{ currency_minor_unit_divisor('cost_currency') }} + DECIMAL '0.5') AS bigint)
       END
     ) AS bigint) AS cost_vnd,
     CAST(sum(
       CASE
         WHEN cost_currency = 'VND' THEN bucket_covered_cost_minor
         WHEN cost_fx_rate IS NOT NULL THEN
-          CAST(floor(CAST(bucket_covered_cost_minor AS decimal(38, 4)) * cost_fx_rate / DECIMAL '100' + DECIMAL '0.5') AS bigint)
+          CAST(floor(CAST(bucket_covered_cost_minor AS decimal(38, 4)) * cost_fx_rate / {{ currency_minor_unit_divisor('cost_currency') }} + DECIMAL '0.5') AS bigint)
       END
     ) AS bigint) AS covered_cost_vnd
   FROM cost_buckets
@@ -202,22 +202,22 @@ valued AS (
     CASE
       WHEN d.fx_status = 'stale' THEN CAST(NULL AS bigint)
       WHEN d.currency = 'VND' THEN d.gmv_orig_minor
-      ELSE CAST(floor(CAST(d.gmv_orig_minor AS decimal(38, 4)) * d.cap_fx_rate / DECIMAL '100' + DECIMAL '0.5') AS bigint)
+      ELSE CAST(floor(CAST(d.gmv_orig_minor AS decimal(38, 4)) * d.cap_fx_rate / {{ currency_minor_unit_divisor('d.currency') }} + DECIMAL '0.5') AS bigint)
     END AS gmv_vnd,
     CASE
       WHEN d.fx_status = 'stale' THEN CAST(NULL AS bigint)
       WHEN d.currency = 'VND' THEN d.costed_gmv_orig_minor
-      ELSE CAST(floor(CAST(d.costed_gmv_orig_minor AS decimal(38, 4)) * d.cap_fx_rate / DECIMAL '100' + DECIMAL '0.5') AS bigint)
+      ELSE CAST(floor(CAST(d.costed_gmv_orig_minor AS decimal(38, 4)) * d.cap_fx_rate / {{ currency_minor_unit_divisor('d.currency') }} + DECIMAL '0.5') AS bigint)
     END AS costed_gmv_vnd,
     CASE
       WHEN d.fx_status = 'stale' OR d.revenue_orig_minor IS NULL THEN CAST(NULL AS bigint)
       WHEN d.currency = 'VND' THEN d.revenue_orig_minor
-      ELSE CAST(floor(CAST(d.revenue_orig_minor AS decimal(38, 4)) * d.cap_fx_rate / DECIMAL '100' + DECIMAL '0.5') AS bigint)
+      ELSE CAST(floor(CAST(d.revenue_orig_minor AS decimal(38, 4)) * d.cap_fx_rate / {{ currency_minor_unit_divisor('d.currency') }} + DECIMAL '0.5') AS bigint)
     END AS revenue_vnd,
     CASE
       WHEN d.fx_status = 'stale' OR d.covered_revenue_orig_minor IS NULL THEN CAST(NULL AS bigint)
       WHEN d.currency = 'VND' THEN d.covered_revenue_orig_minor
-      ELSE CAST(floor(CAST(d.covered_revenue_orig_minor AS decimal(38, 4)) * d.cap_fx_rate / DECIMAL '100' + DECIMAL '0.5') AS bigint)
+      ELSE CAST(floor(CAST(d.covered_revenue_orig_minor AS decimal(38, 4)) * d.cap_fx_rate / {{ currency_minor_unit_divisor('d.currency') }} + DECIMAL '0.5') AS bigint)
     END AS covered_revenue_vnd,
     CASE
       WHEN d.fx_status = 'stale' OR d.costed_attempt_count = 0 THEN CAST(NULL AS bigint)
