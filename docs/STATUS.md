@@ -58,4 +58,3 @@ Theo `docs/02`, cả bốn bài toán đã có lát: hiệu suất (S10), đối
 1. Chạy `tohaku-sim check` trên 12 tháng (S1).
 2. Chạy `lake-integration` một lần đầy đủ, local hoặc xem lần chạy gần nhất trên CI, rồi ghi ngày và kết quả vào S3, S4, S6.
 3. Đọc spec S5 và đối chiếu từng hạng mục với code.
-4. Cập nhật `README.md` và `pipelines/README.md`: bảng thành phần trong `pipelines/README.md` mới chỉ có `ingestion/debezium`, chưa liệt kê `iceberg-sink`, `orchestration/dagster`, `transform/dbt`.
