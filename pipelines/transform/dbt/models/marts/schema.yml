@@ -3,9 +3,11 @@ version: 2
 models:
   - name: fee_cost
     description: >
-      Chi phí connector theo từng attempt đã charged (hạt attempt), tính lại toàn bộ mỗi lần chạy
-      với as_of và source_lsn của recon. Chỉ Ibis có chi phí; connector khác là no_cost_source.
-      Xem docs/06-fee-margin-rules.md.
+      Connector cost per qualified captured event (attempt grain, or capture grain for
+      manual_multiple), rebuilt in full on every run with recon's as_of and source_lsn /
+      captures_lsn cut-offs. Prices all connectors present in connector_cost using specificity
+      matching (region_type, card_funding, fx_fee_pct); connectors without a cost schedule remain
+      with cost_status = 'no_cost_source'. See docs/06-fee-margin-rules.md.
     data_tests:
       - unique:
           arguments:
@@ -15,7 +17,19 @@ models:
     columns:
       - name: attempt_id
         data_tests: [not_null]
+      - name: connector
+        data_tests: [not_null]
+      - name: connector_transaction_id
+        data_tests: [not_null]
+      - name: external_ref
+        data_tests: [not_null]
+      - name: parent_ref
+        data_tests: [not_null]
       - name: merchant_id
+        data_tests: [not_null]
+      - name: currency
+        data_tests: [not_null]
+      - name: gross_minor
         data_tests: [not_null]
       - name: event_date_vn
         data_tests: [not_null]
@@ -33,17 +47,208 @@ models:
       - name: as_of
         data_tests: [not_null]
 
+  - name: fee_revenue
+    description: >
+      MDR fee revenue and FX surcharge per qualified captured event (KPI-FEE-01), sharing the
+      exact capture-scope contract and cut-offs with fee_cost. Keeps mdr_fee_decimal,
+      fx_surcharge_decimal, and revenue_decimal unrounded as decimal(38, 6) for daily aggregation.
+      See docs/06-fee-margin-rules.md.
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "connector || '|' || connector_transaction_id"
+          config:
+            enabled: "{{ var('ci_guards', false) | as_bool }}"
+    columns:
+      - name: attempt_id
+        data_tests: [not_null]
+      - name: connector
+        data_tests: [not_null]
+      - name: connector_transaction_id
+        data_tests: [not_null]
+      - name: external_ref
+        data_tests: [not_null]
+      - name: parent_ref
+        data_tests: [not_null]
+      - name: merchant_id
+        data_tests: [not_null]
+      - name: currency
+        data_tests: [not_null]
+      - name: gross_minor
+        data_tests: [not_null]
+      - name: event_date_vn
+        data_tests: [not_null]
+      - name: pricing_status
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - matched
+                  - missing_tariff
+                  - missing_region
+                  - non_card
+      - name: mdr_fee_decimal
+        data_tests:
+          - not_null:
+              config:
+                where: "pricing_status = 'matched'"
+      - name: fx_surcharge_decimal
+        data_tests:
+          - not_null:
+              config:
+                where: "pricing_status = 'matched'"
+      - name: revenue_decimal
+        data_tests:
+          - not_null:
+              config:
+                where: "pricing_status = 'matched'"
+      - name: as_of
+        data_tests: [not_null]
+
+  - name: fee_margin_daily
+    description: >
+      Daily fee margin per VN capture date x merchant x connector x card_network x currency
+      (KPI-FEE-03). Accumulates revenue_decimal per group before a single half-up round and
+      converts cost to VND per (cost_currency, cost_fx_date) sub-bucket with 7-day FX fallback.
+      See docs/06-fee-margin-rules.md.
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "cast(event_date_vn as varchar) || '|' || merchant_id || '|' || connector || '|' || coalesce(card_network, '__NULL__') || '|' || currency"
+          config:
+            enabled: "{{ var('ci_guards', false) | as_bool }}"
+    columns:
+      - name: event_date_vn
+        data_tests: [not_null]
+      - name: merchant_id
+        data_tests: [not_null]
+      - name: connector
+        data_tests: [not_null]
+      - name: currency
+        data_tests: [not_null]
+      - name: attempt_count
+        data_tests: [not_null]
+      - name: priced_attempt_count
+        data_tests: [not_null]
+      - name: costed_attempt_count
+        data_tests: [not_null]
+      - name: both_priced_and_costed_count
+        data_tests: [not_null]
+      - name: gmv_orig_minor
+        data_tests: [not_null]
+      - name: costed_gmv_orig_minor
+        data_tests: [not_null]
+      - name: revenue_orig_minor
+        data_tests:
+          - not_null:
+              config:
+                where: "priced_attempt_count > 0"
+      - name: cost_orig_minor
+        data_tests:
+          - not_null:
+              config:
+                # Kestrel settles foreign-currency fees in VND, so cost_orig_minor is intentionally
+                # NULL when cost_currency <> currency; update if another connector does the same.
+                where: "costed_attempt_count > 0 AND NOT (connector = 'kestrel' AND currency <> 'VND')"
+      - name: gmv_vnd
+        data_tests:
+          - not_null:
+              config:
+                where: "fx_status <> 'stale'"
+      - name: costed_gmv_vnd
+        data_tests:
+          - not_null:
+              config:
+                where: "fx_status <> 'stale'"
+      - name: revenue_vnd
+        data_tests:
+          - not_null:
+              config:
+                where: "priced_attempt_count > 0 AND fx_status <> 'stale'"
+      - name: cost_vnd
+        data_tests:
+          - not_null:
+              config:
+                where: "costed_attempt_count > 0 AND fx_status <> 'stale'"
+      - name: margin_vnd
+        data_tests:
+          - not_null:
+              config:
+                where: "both_priced_and_costed_count > 0 AND fx_status <> 'stale' AND gmv_vnd > 0"
+      - name: margin_pct_of_costed_gmv
+        data_tests:
+          - not_null:
+              config:
+                where: "both_priced_and_costed_count > 0 AND fx_status <> 'stale' AND costed_gmv_vnd > 0"
+      - name: margin_pct_of_total_gmv
+        data_tests:
+          - not_null:
+              config:
+                where: "both_priced_and_costed_count > 0 AND fx_status <> 'stale' AND gmv_vnd > 0"
+      - name: margin_coverage_pct
+        data_tests:
+          - not_null:
+              config:
+                where: "gmv_orig_minor > 0"
+      - name: fx_status
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - ok
+                  - fallback
+                  - stale
+      - name: as_of
+        data_tests: [not_null]
+
   - name: fee_variance
     description: >
-      Attempt đã settle có phí trong file lệch phí theo biểu phí quá ngưỡng
-      (var fee_variance_threshold_minor, mặc định 1 minor unit).
+      Settled events whose file fee differs from the tariff expectation (in fee_currency) by
+      more than var('fee_variance_threshold_minor') (default 1 minor unit), classified as
+      double_fee, downgrade, or other.
+    data_tests:
+      - unique:
+          arguments:
+            column_name: "connector || '|' || connector_transaction_id"
+          config:
+            enabled: "{{ var('ci_guards', false) | as_bool }}"
     columns:
+      - name: connector
+        data_tests: [not_null]
       - name: connector_transaction_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('fee_cost')
+                field: connector_transaction_id
+              config:
+                enabled: "{{ var('ci_guards', false) | as_bool }}"
+      - name: external_ref
+        data_tests: [not_null]
+      - name: merchant_id
+        data_tests: [not_null]
+      - name: currency
+        data_tests: [not_null]
+      - name: fee_currency
+        data_tests: [not_null]
+      - name: expected_cost_minor
+        data_tests: [not_null]
+      - name: file_cost_minor
         data_tests: [not_null]
       - name: variance_minor
         data_tests: [not_null]
       - name: variance_reason
         data_tests:
+          - not_null
           - accepted_values:
               arguments:
-                values: [other]
+                values: [double_fee, downgrade, other]
+      - name: gross_mismatch
+        data_tests: [not_null]
+      - name: include_in_total
+        data_tests: [not_null]
+      - name: as_of
+        data_tests: [not_null]

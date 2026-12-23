@@ -92,7 +92,7 @@ uv run --project simulator tohaku-sim settle --landing-dir .data/landing --trunc
 ```
 
 - Tham số: `--landing-dir` (mặc định `.data/landing`), `--answers-dir` (mặc định `.data/answers`), `--seed` (mặc định `42`; dùng luồng RNG `Domain.SETTLE` tách riêng khỏi `backfill`), `--dsn` (mặc định `$TOHAKU_OLTP_DSN`), `--truncate`, `--all-deliveries` (giữ mọi lần giao ở `ibis/dNNNN_<kind>/STL-...` thay vì ghi đè file trùng tên, dùng cho test toàn tuyến để kiểm tra cả file cắt cụt, gửi lại và bản sửa).
-- Nếu `landing/ibis/` đã có file mà không truyền `--truncate`, lệnh từ chối (exit `2`). Khi có `--truncate`, lệnh xóa `landing/ibis/`, `landing/reference/` và các đáp án của riêng `settle` (`recon_breaks.csv`, `file_events.csv`, `settlement_expected.csv.gz`, `fee_expected.csv`), giữ nguyên đáp án của `backfill`.
+- Nếu thư mục landing của connector đã có file mà không truyền `--truncate`, lệnh từ chối (exit `2`). Khi có `--truncate`, lệnh xóa `landing/<connector>/`, `answers/settle/<connector>/` (gồm `recon_breaks.csv`, `file_events.csv`, `settlement_expected.csv.gz`, `scenarios.csv`, `fee_expected.csv`, và `reserve_expected.csv` với Kestrel), `landing/bank_statement/` và `answers/settle/bank/`, giữ nguyên đáp án của `backfill`.
 
 ### Bộ mã sự kiện Ibis (`EVENT_CODES`, nhãn giả lập)
 
@@ -110,8 +110,8 @@ Theo `docs/03` §3.2 (`OQ-03-04`), danh sách T-code thật của PayPal chưa k
 | `landing/ibis/STL-<yyyymmdd>.<NN>.002.CSV` | File settlement Ibis theo ngày quyết toán (`NN` = `01`, `02`); ghi nguyên tử qua file `.tmp`, `mtime` = thời điểm giao UTC (`delivered_at`, mặc định 06:00 giờ VN ngày quyết toán; file trễ/sửa có `mtime` sau). Số tiền minor unit không dấu; phí làm tròn half-up theo `connector_cost`. |
 | `landing/reference/connector_cost/connector_cost_<yyyymmdd>.csv` | Ảnh chụp đầy đủ các dòng SCD2 của Ibis (`connector, card_scheme, region_type, card_funding, expected_fee_pct, expected_fixed_fee_minor, currency, settlement_delay_days, effective_from, effective_to, data_origin`). |
 | `landing/reference/business_calendar/business_calendar_<yyyymmdd>.csv` | Lịch ngày làm việc VN phủ `2025-10-01` → `2026-12-31` (`date, is_business_day, holiday_name, data_origin`). |
-| `answers/recon_breaks.csv`, `answers/file_events.csv`, `answers/settlement_expected.csv.gz` | Đáp án đối soát và sự kiện file cho bộ test kiểm tra; nền tảng dữ liệu không đọc thư mục này. |
-| `answers/fee_expected.csv` | Đáp án chi phí Ibis theo ngày VN × merchant × card network × currency (`gmv_minor`, `expected_cost_minor`, `file_cost_minor`, `file_attempts`), theo `docs/06`. Chỉ Ibis; chưa có doanh thu (S9b). |
+| `answers/settle/<connector>/recon_breaks.csv`, `file_events.csv`, `settlement_expected.csv.gz`, `scenarios.csv` | Đáp án đối soát và sự kiện file cho từng connector (`ibis`, `kestrel`, `heron`); nền tảng dữ liệu không đọc thư mục này. |
+| `answers/settle/<connector>/fee_expected.csv` | Đáp án GMV, chi phí, doanh thu và biên lợi nhuận cho cả 3 connector (`ibis`, `kestrel`, `heron`) theo ngày VN × merchant × card network × currency (`date_vn`, `merchant_id`, `connector`, `card_network`, `currency`, `gmv_minor`, `expected_cost_minor`, `file_cost_minor`, `file_attempts`, `file_cost_currency`, `expected_revenue_minor`, `expected_margin_minor`), theo `docs/06`. Loại trừ merchant `is_test` (SCD2). `expected_cost_minor`, `expected_revenue_minor` và `expected_margin_minor` luôn tính theo tiền tệ giao dịch; `file_cost_minor` theo `file_cost_currency` (`VND` với Kestrel, còn lại theo tiền tệ giao dịch). |
 
 ### Vector làm tròn phí Kestrel (Lát A §5.2, Lát B §5.1)
 

@@ -622,7 +622,22 @@ def test_fee_expected_matches_independent_decimal_sums(tmp_path) -> None:
             acc[2] += file_fee.get(e.external_ref, fee)
 
     with open(tmp_path / "settle" / "ibis" / "fee_expected.csv", encoding="utf-8") as f:
-        rows = list(csv.DictReader(f))
+        reader = csv.DictReader(f)
+        assert reader.fieldnames == [
+            "date_vn",
+            "merchant_id",
+            "connector",
+            "card_network",
+            "currency",
+            "gmv_minor",
+            "expected_cost_minor",
+            "file_cost_minor",
+            "file_attempts",
+            "file_cost_currency",
+            "expected_revenue_minor",
+            "expected_margin_minor",
+        ]
+        rows = list(reader)
     got = {
         (r["date_vn"], r["merchant_id"], r["card_network"], r["currency"]): [
             int(r["gmv_minor"]),
@@ -633,3 +648,114 @@ def test_fee_expected_matches_independent_decimal_sums(tmp_path) -> None:
     }
     assert got == expected
     assert {r["connector"] for r in rows} == {"ibis"}
+    assert all(r["file_cost_currency"] == r["currency"] for r in rows)
+    assert all(r["expected_revenue_minor"] == "" and r["expected_margin_minor"] == "" for r in rows)
+
+
+def test_fee_expected_revenue_margin_rounding_fx_and_is_test(tmp_path) -> None:
+    """Revenue accumulates exact Decimal per daily group before one half-up round; excludes is_test."""
+    from decimal import Decimal
+
+    from tohaku_sim.world.merchant_ref import MerchantPricingRow, MerchantProfileRow
+    from tohaku_sim.writers.answers import write_fee_expected
+
+    day1 = date(2026, 3, 10)
+    day2 = date(2026, 3, 11)
+    at1 = datetime(2026, 3, 10, 4, 0, tzinfo=UTC)
+    at2 = datetime(2026, 3, 11, 4, 0, tzinfo=UTC)
+
+    # Two VND Visa domestic attempts in the same daily group whose unrounded revenues each end in .30:
+    # 1010 * 2.25% + 0 = 22.725 -> wait: use 1012 * 2.50% = 25.30 and 1012 * 2.50% = 25.30.
+    # Per-attempt rounding would yield 25 + 25 = 50, whereas single group half-up rounding yields
+    # round_half_up(50.60) = 51!
+    events = [
+        LedgerEvent("settled", "ibis", "ext_1", "p_1", "m_live", "Visa", 1012, "VND", at1, "debit", "VN"),
+        LedgerEvent("settled", "ibis", "ext_2", "p_2", "m_live", "Visa", 1012, "VND", at1, "credit", "VN"),
+        # USD event with fx_surcharge_pct = 1.00: 1000 * (3.05 + 1.00) / 100 + 30 = 40.5 + 30 = 70.5 -> 71
+        LedgerEvent("settled", "ibis", "ext_usd", "p_usd", "m_live", "Visa", 1000, "USD", at1, "credit", "US"),
+        # Missing issuer_country -> group expected_revenue_minor & expected_margin_minor must be ""
+        LedgerEvent("settled", "ibis", "ext_noreg", "p_noreg", "m_live", "Mastercard", 100_000, "VND", at1, "credit", ""),
+        # Test merchant: excluded when is_test=True on day1 (SCD2), included on day2 if flipped False
+        LedgerEvent("settled", "ibis", "ext_test1", "p_t1", "m_test", "Visa", 50_000, "VND", at1, "credit", "VN"),
+        LedgerEvent("settled", "ibis", "ext_test2", "p_t2", "m_test", "Visa", 50_000, "VND", at2, "credit", "VN"),
+    ]
+    planned = plan_settlement(events)
+
+    profiles = [
+        MerchantProfileRow("m_live", "Live", "5399", "large", date(2025, 10, 1), False, date(2025, 9, 30), None),
+        MerchantProfileRow("m_test", "Test", "5399", "small", date(2025, 10, 1), True, date(2025, 9, 30), day2),
+        MerchantProfileRow("m_test", "Test", "5399", "small", date(2025, 10, 1), False, day2, None),
+    ]
+    pricing = [
+        # Wildcard and funding-specific rows: credit=2.50%, wildcard=2.50% (both give 25.30 for 1012)
+        MerchantPricingRow("m_live", "Visa", "DOMESTIC", None, "BLENDED", Decimal("2.00"), 0, "VND", Decimal("1.00"), 0, False, date(2025, 9, 30), None),
+        MerchantPricingRow("m_live", "Visa", "DOMESTIC", "debit", "BLENDED", Decimal("2.50"), 0, "VND", Decimal("1.00"), 0, False, date(2025, 9, 30), None),
+        MerchantPricingRow("m_live", "Visa", "DOMESTIC", "credit", "BLENDED", Decimal("2.50"), 0, "VND", Decimal("1.00"), 0, False, date(2025, 9, 30), None),
+        MerchantPricingRow("m_live", "Visa", "INTERNATIONAL", None, "BLENDED", Decimal("3.05"), 30, "USD", Decimal("1.00"), 0, False, date(2025, 9, 30), None),
+        MerchantPricingRow("m_live", "Mastercard", "DOMESTIC", None, "BLENDED", Decimal("2.25"), 1500, "VND", Decimal("1.00"), 0, False, date(2025, 9, 30), None),
+        MerchantPricingRow("m_test", "Visa", "DOMESTIC", None, "BLENDED", Decimal("2.90"), 1500, "VND", Decimal("1.00"), 0, False, date(2025, 9, 30), None),
+    ]
+
+    write_fee_expected(tmp_path, planned, [], connector="ibis", pricing_rows=pricing, profile_rows=profiles)
+    with open(tmp_path / "fee_expected.csv", encoding="utf-8") as f:
+        by_key = {
+            (r["date_vn"], r["merchant_id"], r["card_network"], r["currency"]): r
+            for r in csv.DictReader(f)
+        }
+
+    # m_test on day1 excluded; m_test on day2 included
+    assert (day1.isoformat(), "m_test", "Visa", "VND") not in by_key
+    assert (day2.isoformat(), "m_test", "Visa", "VND") in by_key
+
+    vnd = by_key[(day1.isoformat(), "m_live", "Visa", "VND")]
+    assert vnd["gmv_minor"] == "2024"
+    # Specific card_funding row (2.50%) beat wildcard (2.00%) and single half-up round of 50.60 -> 51
+    assert vnd["expected_revenue_minor"] == "51"
+    assert int(vnd["expected_margin_minor"]) == 51 - int(vnd["expected_cost_minor"])
+
+    usd = by_key[(day1.isoformat(), "m_live", "Visa", "USD")]
+    assert usd["file_cost_currency"] == "USD"
+    # 1000 * 4.05% + 30 = 70.5 -> 71; Ibis USD cost = round_half_up(1000 * 2.10%) + 25 = 21 + 25 = 46
+    assert usd["expected_revenue_minor"] == "71"
+    assert usd["expected_cost_minor"] == "46"
+    assert usd["expected_margin_minor"] == "25"
+
+    noreg = by_key[(day1.isoformat(), "m_live", "Mastercard", "VND")]
+    assert noreg["expected_revenue_minor"] == ""
+    assert noreg["expected_margin_minor"] == ""
+
+
+def test_heron_fee_expected_written_with_revenue_and_margin(tmp_path) -> None:
+    from decimal import Decimal
+
+    from tohaku_sim.settle.heron import build_heron_files, plan_heron, write_heron_answers
+    from tohaku_sim.world.merchant_ref import MerchantPricingRow, MerchantProfileRow
+
+    at = datetime(2026, 3, 10, 4, 0, tzinfo=UTC)
+    events = [
+        LedgerEvent("settled", "heron", "h_1", "hc_1", "m_1", "Visa", 1_000_000, "VND", at, "credit", "VN"),
+        LedgerEvent("settled", "heron", "h_2", "hc_2", "m_test", "Visa", 500_000, "VND", at, "credit", "VN"),
+    ]
+    planned = plan_heron(events, {"m_1": date(2025, 9, 1), "m_test": date(2025, 9, 1)})
+    specs, breaks, file_events = build_heron_files(planned, np.random.default_rng(1))
+    profiles = [
+        MerchantProfileRow("m_1", "M1", "5399", "large", date(2025, 9, 1), False, date(2025, 9, 30), None),
+        MerchantProfileRow("m_test", "MT", "5399", "small", date(2025, 9, 1), True, date(2025, 9, 30), None),
+    ]
+    pricing = [
+        MerchantPricingRow("m_1", "Visa", "DOMESTIC", None, "BLENDED", Decimal("2.00"), 1500, "VND", Decimal("1.00"), 0, False, date(2025, 9, 30), None),
+    ]
+    out = write_heron_answers(
+        tmp_path, planned, specs, breaks, file_events, pricing_rows=pricing, profile_rows=profiles
+    )
+    with open(out / "fee_expected.csv", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["connector"] == "heron"
+    assert row["merchant_id"] == "m_1"
+    assert row["file_cost_currency"] == "VND"
+    # Heron on 2026-03-10: 1.70 + 0.70 = 2.40% -> 24,000 + 1,000 = 25,000; rev = 21,500; margin = -3,500
+    assert row["expected_cost_minor"] == "25000"
+    assert row["expected_revenue_minor"] == "21500"
+    assert row["expected_margin_minor"] == "-3500"

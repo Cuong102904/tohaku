@@ -279,3 +279,79 @@ def test_same_seed_same_bytes_and_answers_written(built, tmp_path):
     assert len(scen) == 150 and {r["scenario"] for r in scen} == {"D4"}
     expected = list(csv.DictReader(open(out / "recon_breaks.csv")))
     assert {r["connector"] for r in expected} == {"kestrel"}
+
+
+def test_kestrel_fee_expected_tx_currency_cost_and_vnd_file_currency(tmp_path):
+    """Kestrel USD rows keep expected_cost_minor/revenue/margin in USD cents while file_cost_currency='VND'."""
+    from decimal import ROUND_HALF_UP
+
+    from tohaku_sim.settle.plan import event_cost, region_of
+    from tohaku_sim.world.merchant_ref import MerchantPricingRow, MerchantProfileRow
+
+    day = date(2026, 6, 10)
+    at = datetime(2026, 6, 10, 4, 0, tzinfo=UTC)
+    d4_day = date(2026, 6, 17)
+    d4_at = datetime(2026, 6, 17, 4, 0, tzinfo=UTC)
+    events = [
+        # Clean USD row (non-D4 date)
+        LedgerEvent("settled", "kestrel", "k_usd_1", "kp_1", "m_1", "Visa", 10_000, "USD", at, "credit", "US", at - timedelta(hours=1)),
+        # Downgraded VND row (>48h capture)
+        LedgerEvent("settled", "kestrel", "k_vnd_dg", "kp_2", "m_1", "Visa", 1_000_000, "VND", at, "credit", "VN", at - timedelta(hours=60)),
+        # D4 date row (due_date 2026-06-18 in D4_DATES -> 2x fee in file_cost_minor)
+        LedgerEvent("settled", "kestrel", "k_vnd_d4", "kp_4", "m_1", "Visa", 1_000_000, "VND", d4_at, "credit", "VN", d4_at - timedelta(hours=1)),
+        # Test merchant row (excluded)
+        LedgerEvent("settled", "kestrel", "k_test", "kp_3", "m_test", "Visa", 500_000, "VND", at, "credit", "VN", at - timedelta(hours=1)),
+    ]
+    vcb = {day: Decimal("25000"), d4_day: Decimal("25000")}
+    planned = plan_kestrel(events, vcb, {"m_1": date(2025, 9, 1), "m_test": date(2025, 9, 1)})
+    files = build_kestrel_files(planned, {"m_1": date(2025, 9, 1), "m_test": date(2025, 9, 1)}, np.random.default_rng(7))
+    profiles = [
+        MerchantProfileRow("m_1", "M1", "5399", "large", date(2025, 9, 1), False, date(2025, 9, 30), None),
+        MerchantProfileRow("m_test", "MT", "5399", "small", date(2025, 9, 1), True, date(2025, 9, 30), None),
+    ]
+    pricing = [
+        MerchantPricingRow("m_1", "Visa", "INTERNATIONAL", None, "BLENDED", Decimal("3.05"), 30, "USD", Decimal("1.00"), 0, False, date(2025, 9, 30), None),
+        MerchantPricingRow("m_1", "Visa", "DOMESTIC", None, "BLENDED", Decimal("2.25"), 1500, "VND", Decimal("1.00"), 0, False, date(2025, 9, 30), None),
+    ]
+    out = write_kestrel_answers(tmp_path, planned, files, pricing_rows=pricing, profile_rows=profiles)
+    with open(out / "fee_expected.csv", encoding="utf-8") as f:
+        rows = {
+            (r["date_vn"], r["merchant_id"], r["card_network"], r["currency"]): r
+            for r in csv.DictReader(f)
+        }
+
+    assert set(rows) == {
+        (day.isoformat(), "m_1", "Visa", "USD"),
+        (day.isoformat(), "m_1", "Visa", "VND"),
+        (d4_day.isoformat(), "m_1", "Visa", "VND"),
+    }
+
+    usd = rows[(day.isoformat(), "m_1", "Visa", "USD")]
+    assert usd["connector"] == "kestrel"
+    assert usd["file_cost_currency"] == "VND"
+    assert usd["gmv_minor"] == "10000"
+    # Kestrel Visa INTERNATIONAL credit USD: interchange 1.55 + scheme (0.12+0.85) + markup 0.30 + fx_fee 0.50 = 3.32%
+    # 10000 * 3.32% + 10 = 342 USD cents (NOT the VND-converted ~84,645!)
+    usd_cost = event_cost(events[0])
+    assert usd_cost.fx_fee_pct == Decimal("0.50")
+    exp_usd_cost = int((Decimal(10_000) * (usd_cost.expected_fee_pct + usd_cost.fx_fee_pct) / 100).quantize(Decimal(1), rounding=ROUND_HALF_UP)) + usd_cost.expected_fixed_fee_minor
+    assert exp_usd_cost == 342
+    assert usd["expected_cost_minor"] == "342"
+    assert int(usd["file_cost_minor"]) == planned[0].billed.total
+    # Revenue: 10000 * (3.05 + 1.00)% + 30 = 405 + 30 = 435 USD cents; margin = 435 - 342 = 93
+    assert usd["expected_revenue_minor"] == "435"
+    assert usd["expected_margin_minor"] == "93"
+
+    vnd = rows[(day.isoformat(), "m_1", "Visa", "VND")]
+    assert vnd["file_cost_currency"] == "VND"
+    assert region_of(events[1].issuer_country) == "DOMESTIC"
+    # Tariff cost = 20,200; file_cost reflects downgrade billed total (27,950)
+    assert vnd["expected_cost_minor"] == "20200"
+    assert vnd["file_cost_minor"] == "27950"
+    # Revenue = 2.25% * 1_000_000 + 1500 = 24,000; margin = 24,000 - 20,200 = 3,800
+    assert vnd["expected_revenue_minor"] == "24000"
+    assert vnd["expected_margin_minor"] == "3800"
+
+    d4_row = rows[(d4_day.isoformat(), "m_1", "Visa", "VND")]
+    assert d4_row["expected_cost_minor"] == "20200"
+    assert d4_row["file_cost_minor"] == "40400"  # 2 * 20,200 from D4 doubled fee break

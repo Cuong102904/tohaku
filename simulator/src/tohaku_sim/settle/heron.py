@@ -29,7 +29,11 @@ from tohaku_sim.settle.plan import LedgerEvent, Planned, event_cost, plan_settle
 from tohaku_sim.world.calendar import add_business_days
 from tohaku_sim.world.connector_cost import cost_for, fee_minor
 from tohaku_sim.world.connectors import connector_transaction_id
-from tohaku_sim.world.merchant_ref import build_merchant_profiles
+from tohaku_sim.world.merchant_ref import (
+    MerchantPricingRow,
+    MerchantProfileRow,
+    build_merchant_profiles,
+)
 from tohaku_sim.writers.answers import write_settle_answers
 from tohaku_sim.writers.disp_answers import append_chargeback_fees, chargeback_fees
 from tohaku_sim.writers.heron_itemized import (
@@ -331,6 +335,9 @@ def write_heron_answers(
     specs: Sequence[HeronFileSpec],
     breaks: Sequence[Break],
     file_events: Sequence[FileEvent],
+    *,
+    pricing_rows: Sequence[MerchantPricingRow] | None = None,
+    profile_rows: Sequence[MerchantProfileRow] | None = None,
 ) -> Path:
     """``answers/settle/heron/`` (schema v2); ``categories`` map back to money event types via ``REVERSE``."""
     names = {(s.settlement_date, s.part): s.file_name for s in specs}
@@ -338,4 +345,6 @@ def write_heron_answers(
     return write_settle_answers(
         answers_dir, breaks, file_events, specs, planned,
         connector="heron", d3_late=(), file_name_fn=lambda d, p: names[(d, p)], line_key_fn=_heron_line_key,
+        pricing_rows=pricing_rows,
+        profile_rows=profile_rows,
     )

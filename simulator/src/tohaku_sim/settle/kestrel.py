@@ -25,6 +25,7 @@ from tohaku_sim.settle.reserve import Reserve, plan_reserves
 from tohaku_sim.world.calendar import add_business_days
 from tohaku_sim.world.connector_cost import CostRow, match_cost
 from tohaku_sim.world.connectors import connector_transaction_id
+from tohaku_sim.world.merchant_ref import MerchantPricingRow, MerchantProfileRow
 from tohaku_sim.writers.answers import write_settle_answers
 from tohaku_sim.writers.disp_answers import append_chargeback_fees, chargeback_fees
 from tohaku_sim.writers.kestrel_sdr import (
@@ -551,7 +552,14 @@ def _fee_sum(line: KestrelLine) -> int:
     return (line.fee_interchange or 0) + (line.fee_scheme or 0) + (line.fee_markup or 0)
 
 
-def write_kestrel_answers(answers_dir: Path, planned: Sequence[KestrelPlanned], files: KestrelFiles) -> Path:
+def write_kestrel_answers(
+    answers_dir: Path,
+    planned: Sequence[KestrelPlanned],
+    files: KestrelFiles,
+    *,
+    pricing_rows: Sequence[MerchantPricingRow] | None = None,
+    profile_rows: Sequence[MerchantProfileRow] | None = None,
+) -> Path:
     """``answers/settle/kestrel/`` incl. ``reserve_expected.csv``; D4 rows are listed in ``scenarios.csv``."""
     v = str(SCHEMA_VERSION)
     reserve = [
@@ -565,4 +573,6 @@ def write_kestrel_answers(answers_dir: Path, planned: Sequence[KestrelPlanned], 
             ["schema_version", "merchant_id", "entry", "settlement_date", "external_ref", "amount_minor", "currency"],
             reserve,
         )},
+        pricing_rows=pricing_rows,
+        profile_rows=profile_rows,
     )

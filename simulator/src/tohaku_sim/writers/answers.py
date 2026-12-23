@@ -8,7 +8,9 @@ import json
 import os
 import shutil
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any
 
@@ -24,8 +26,9 @@ from tohaku_sim.ledger.money_events import SCHEMA_VERSION
 from tohaku_sim.settle.faults import Break, FileEvent, FileSpec
 from tohaku_sim.settle.fraud import HEADER as FRAUD_HEADER
 from tohaku_sim.settle.fraud import FraudFile, FraudLabel, expected_reports, fraud_file_events
-from tohaku_sim.settle.plan import Planned, vn_date
+from tohaku_sim.settle.plan import Planned, event_cost, region_of, vn_date
 from tohaku_sim.world.cards import CardWorld
+from tohaku_sim.world.merchant_ref import MerchantPricingRow, MerchantProfileRow
 from tohaku_sim.writers.ibis_stl import stl_file_name
 
 
@@ -204,14 +207,85 @@ def settle_answers_dir(answers_dir: Path, connector: str) -> Path:
     return answers_dir / "settle" / connector
 
 
-def write_fee_expected(out_dir: Path, planned: Sequence[Planned], breaks: Sequence[Break]) -> None:
-    """Write `fee_expected.csv`: Ibis GMV and cost per VN day x merchant x network x currency (docs/06).
+@dataclass
+class _FeeAcc:
+    gmv_minor: int = 0
+    expected_cost_minor: int = 0
+    file_cost_minor: int = 0
+    file_attempts: int = 0
+    revenue_decimal: Decimal = Decimal(0)
+    missing_pricing: bool = False
 
-    Only `settled` events carry a connector cost. `expected_cost_minor` sums the tariff fee of every
-    planned settled event. `file_cost_minor` sums what the settlement file carries: the planted file
-    fee where a break changed it, the tariff fee otherwise, and nothing for events planted as
-    missing_in_file. Cost basis (actual vs estimated) depends on the reporting date, so it is not
-    part of this answer.
+
+def _round_half_up(value: Decimal) -> int:
+    return int(value.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
+def _is_test_merchant(
+    profiles_by_merchant: Mapping[str, Sequence[MerchantProfileRow]] | None,
+    merchant_id: str,
+    on: date,
+) -> bool:
+    if profiles_by_merchant is None:
+        return False
+    matches = [
+        row
+        for row in profiles_by_merchant.get(merchant_id, ())
+        if row.effective_from <= on and (row.effective_to is None or on < row.effective_to)
+    ]
+    if len(matches) > 1:
+        raise ValueError(f"ambiguous merchant_profile for {merchant_id!r} on {on}")
+    return bool(matches and matches[0].is_test)
+
+
+def _match_pricing(
+    pricing_by_key: Mapping[tuple[str, str, str, str], Sequence[MerchantPricingRow]],
+    merchant_id: str,
+    card_scheme: str,
+    region_type: str | None,
+    card_funding: str | None,
+    currency: str,
+    on: date,
+) -> MerchantPricingRow | None:
+    if not region_type:
+        return None
+    candidates = [
+        row
+        for row in pricing_by_key.get((merchant_id, card_scheme, region_type, currency), ())
+        if row.effective_from <= on
+        and (row.effective_to is None or on < row.effective_to)
+        and (row.card_funding is None or row.card_funding == card_funding)
+    ]
+    if not candidates:
+        return None
+    best = max(1 if row.card_funding is not None else 0 for row in candidates)
+    top = [row for row in candidates if (1 if row.card_funding is not None else 0) == best]
+    if len(top) > 1:
+        raise ValueError(
+            f"ambiguous merchant_pricing for {(merchant_id, card_scheme, region_type, card_funding, currency, on)}"
+        )
+    return top[0]
+
+
+def write_fee_expected(
+    out_dir: Path,
+    planned: Sequence[Planned],
+    breaks: Sequence[Break],
+    *,
+    connector: str = "ibis",
+    pricing_rows: Sequence[MerchantPricingRow] | None = None,
+    profile_rows: Sequence[MerchantProfileRow] | None = None,
+) -> None:
+    """Write `fee_expected.csv`: GMV, cost, revenue and margin per VN day x merchant x network x currency.
+
+    Only `settled` events carry a connector cost or merchant MDR revenue. When `profile_rows` is
+    provided, merchants with `is_test == True` on the event's VN date (SCD2) are excluded.
+    `expected_cost_minor` is always computed in the transaction currency (`ev.currency`) using
+    `expected_fee_pct + fx_fee_pct`, while `file_cost_minor` is reported in `file_cost_currency`
+    (`VND` for Kestrel, `ev.currency` otherwise). When `pricing_rows` is provided and every event in
+    a daily group has a valid region and BLENDED pricing row, `expected_revenue_minor` accumulates
+    unrounded Decimal revenue and rounds half-up once per daily group, and
+    `expected_margin_minor = expected_revenue_minor - expected_cost_minor`.
     """
     settled_breaks = [b for b in breaks if b.event_type == "settled"]
     missing = {
@@ -224,18 +298,69 @@ def write_fee_expected(out_dir: Path, planned: Sequence[Planned], breaks: Sequen
         for b in settled_breaks
         if b.file_fee_minor is not None
     }
-    rows: dict[tuple[str, str, str, str], list[int]] = {}
+
+    profiles_by_merchant: dict[str, list[MerchantProfileRow]] | None = None
+    if profile_rows is not None:
+        profiles_by_merchant = {}
+        for profile in profile_rows:
+            profiles_by_merchant.setdefault(profile.merchant_id, []).append(profile)
+
+    pricing_by_key: dict[tuple[str, str, str, str], list[MerchantPricingRow]] | None = None
+    if pricing_rows is not None:
+        pricing_by_key = {}
+        for pricing in pricing_rows:
+            if pricing.pricing_model == "BLENDED":
+                pricing_by_key.setdefault(
+                    (pricing.merchant_id, pricing.card_scheme, pricing.region_type, pricing.currency),
+                    [],
+                ).append(pricing)
+
+    rows: dict[tuple[str, str, str, str], _FeeAcc] = {}
     for p in planned:
         if p.event_type != "settled":
             continue
         ev = p.event
-        key = (ev.event_date_vn.isoformat(), ev.merchant_id, ev.card_network, ev.currency)
-        acc = rows.setdefault(key, [0, 0, 0, 0])
-        acc[0] += p.gross_minor
-        acc[1] += p.fee_minor
+        day = ev.event_date_vn
+        if _is_test_merchant(profiles_by_merchant, ev.merchant_id, day):
+            continue
+
+        key = (day.isoformat(), ev.merchant_id, ev.card_network, ev.currency)
+        acc = rows.setdefault(key, _FeeAcc())
+        gross_abs = abs(ev.amount_minor)
+        acc.gmv_minor += p.gross_minor
+
+        cost = event_cost(ev)
+        acc.expected_cost_minor += (
+            _round_half_up(
+                Decimal(gross_abs) * (cost.expected_fee_pct + cost.fx_fee_pct) / Decimal(100)
+            )
+            + cost.expected_fixed_fee_minor
+        )
+
         if p.external_ref not in missing:
-            acc[2] += file_fee.get(p.external_ref, p.fee_minor)
-            acc[3] += 1
+            default_file_fee = p.billed.total if hasattr(p, "billed") else p.fee_minor
+            acc.file_cost_minor += file_fee.get(p.external_ref, default_file_fee)
+            acc.file_attempts += 1
+
+        if pricing_by_key is not None and not acc.missing_pricing:
+            pricing = _match_pricing(
+                pricing_by_key,
+                ev.merchant_id,
+                ev.card_network,
+                region_of(ev.issuer_country),
+                ev.card_funding or None,
+                ev.currency,
+                day,
+            )
+            if pricing is None:
+                acc.missing_pricing = True
+            else:
+                gross_dec = Decimal(gross_abs)
+                rev = gross_dec * pricing.blended_pct / Decimal(100) + Decimal(pricing.fixed_fee_minor)
+                if ev.currency != "VND":
+                    rev += gross_dec * pricing.fx_surcharge_pct / Decimal(100)
+                acc.revenue_decimal += rev
+
     with open(out_dir / "fee_expected.csv", "w", newline="", encoding="utf-8") as f:
         writer = csv.writer(f)
         writer.writerow(
@@ -249,13 +374,36 @@ def write_fee_expected(out_dir: Path, planned: Sequence[Planned], breaks: Sequen
                 "expected_cost_minor",
                 "file_cost_minor",
                 "file_attempts",
+                "file_cost_currency",
+                "expected_revenue_minor",
+                "expected_margin_minor",
             ]
         )
-        for (day, merchant, network, currency), (gmv, exp_cost, file_cost, n_file) in sorted(
-            rows.items()
-        ):
+        for (day, merchant, network, currency), acc in sorted(rows.items()):
+            file_cost_currency = "VND" if connector == "kestrel" else currency
+            if pricing_by_key is None or acc.missing_pricing:
+                exp_rev_str = ""
+                exp_margin_str = ""
+            else:
+                exp_rev = _round_half_up(acc.revenue_decimal)
+                exp_margin = exp_rev - acc.expected_cost_minor
+                exp_rev_str = str(exp_rev)
+                exp_margin_str = str(exp_margin)
             writer.writerow(
-                [day, merchant, "ibis", network, currency, gmv, exp_cost, file_cost, n_file]
+                [
+                    day,
+                    merchant,
+                    connector,
+                    network,
+                    currency,
+                    acc.gmv_minor,
+                    acc.expected_cost_minor,
+                    acc.file_cost_minor,
+                    acc.file_attempts,
+                    file_cost_currency,
+                    exp_rev_str,
+                    exp_margin_str,
+                ]
             )
 
 
@@ -272,6 +420,8 @@ def write_settle_answers(
     file_name_fn: Callable[[date, int], str] = stl_file_name,
     extra_csv: Mapping[str, tuple[Sequence[str], Sequence[Sequence[str]]]] | None = None,
     line_key_fn: Callable[[Any], tuple[str, str] | None] = _stl_line_key,
+    pricing_rows: Sequence[MerchantPricingRow] | None = None,
+    profile_rows: Sequence[MerchantProfileRow] | None = None,
 ) -> Path:
     """Write settlement answers of one connector into ``answers/settle/<connector>/``.
 
@@ -353,8 +503,14 @@ def write_settle_answers(
         for fe in file_events:
             writer.writerow([v, fe.file_name, fe.kind, fe.expected_outcome, str(fe.quarantined_rows)])
 
-    if connector == "ibis":
-        write_fee_expected(tmp, planned, breaks)
+    write_fee_expected(
+        tmp,
+        planned,
+        breaks,
+        connector=connector,
+        pricing_rows=pricing_rows,
+        profile_rows=profile_rows,
+    )
 
     active_specs = _active_file_specs(specs)
     settled_location: dict[tuple[str, str], tuple[str, str]] = {}

@@ -96,6 +96,10 @@ models:
         +tags: ['fee']
       fee_variance:
         +tags: ['fee']
+      fee_revenue:
+        +tags: ['fee']
+      fee_margin_daily:
+        +tags: ['fee']
       # Performance marts (spec 2026-12-10-perf-analytics): facts rebuilt in full over the incremental
       # core.attempt_current / core.intent_current; KPI and dim models are views.
       perf:

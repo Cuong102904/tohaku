@@ -19,10 +19,12 @@ def _marts_config() -> dict:
 def test_marts_use_their_own_schema_and_the_fee_tag_not_recon():
     config = _marts_config()
     assert config["+schema"] == "marts"
-    # Tags add up in dbt: `fee` is set on the two fee models only, never on the whole folder.
+    # Tags add up in dbt: `fee` is set on the four fee models only, never on the whole folder.
     assert "+tags" not in config
     assert config["fee_cost"]["+tags"] == ["fee"]
     assert config["fee_variance"]["+tags"] == ["fee"]
+    assert config["fee_revenue"]["+tags"] == ["fee"]
+    assert config["fee_margin_daily"]["+tags"] == ["fee"]
     assert config["perf"]["+tags"] == ["perf"]
 
 
