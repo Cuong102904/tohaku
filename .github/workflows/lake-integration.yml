@@ -26,8 +26,49 @@ env:
 
 jobs:
   integration:
+    name: integration (${{ matrix.shard }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 200
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: core-sink
+            tests: >-
+              tests/integration/test_sink.py
+              tests/integration/test_fixture_registry.py
+              tests/integration/test_dbt_events.py
+              tests/integration/test_oltp_13_tables_lake.py
+              tests/integration/test_dagster_lake.py
+              tests/integration/test_landing_lake.py
+              tests/integration/test_reference_source_3_lake.py
+          - shard: recon
+            tests: >-
+              tests/integration/test_dbt_connector_cost.py
+              tests/integration/test_dbt_settlement.py
+              tests/integration/test_dbt_money_event.py
+              tests/integration/test_dbt_fraud_report.py
+              tests/integration/test_dbt_recon.py
+              tests/integration/test_dbt_recon_history.py
+              tests/integration/test_recon_verify_lake.py
+              tests/integration/test_dbt_bank_recon.py
+              tests/integration/test_recon_ibis_e2e.py
+              tests/integration/test_money_event_recon_e2e.py
+              tests/integration/test_settlement_three_connectors_e2e.py
+              tests/integration/test_dbt_recon_mart.py
+          - shard: fee
+            tests: >-
+              tests/integration/test_dbt_fee.py
+              tests/integration/test_dbt_fee_variance.py
+              tests/integration/test_dbt_fee_answers.py
+          - shard: perf
+            tests: >-
+              tests/integration/test_dbt_perf_current.py
+              tests/integration/test_dbt_perf.py
+              tests/integration/test_dbt_perf_answers.py
+          - shard: disp
+            tests: >-
+              tests/integration/test_dbt_disp.py
     services:
       postgres:
         image: postgres:17.11@sha256:748a18a54d3842d43bc156f0840d78029b8d349e0feca98c12b9c4ce3404a6b3
@@ -111,33 +152,7 @@ jobs:
           # 90 minutes, so it stays skipped here until one is provisioned (docs/STATUS.md, Lát A).
           # test_settlement_three_connectors_e2e.py (6 months, Lát B) is skipped here for the same reason.
           TOHAKU_RUN_LONG_E2E: "0"
-        run: >
-          uv run --no-sync pytest -q
-          tests/integration/test_sink.py
-          tests/integration/test_fixture_registry.py
-          tests/integration/test_dbt_events.py
-          tests/integration/test_oltp_13_tables_lake.py
-          tests/integration/test_dagster_lake.py
-          tests/integration/test_landing_lake.py
-          tests/integration/test_reference_source_3_lake.py
-          tests/integration/test_dbt_connector_cost.py
-          tests/integration/test_dbt_settlement.py
-          tests/integration/test_dbt_money_event.py
-          tests/integration/test_dbt_fraud_report.py
-          tests/integration/test_dbt_recon.py
-          tests/integration/test_dbt_recon_history.py
-          tests/integration/test_recon_verify_lake.py
-          tests/integration/test_dbt_bank_recon.py
-          tests/integration/test_recon_ibis_e2e.py
-          tests/integration/test_money_event_recon_e2e.py
-          tests/integration/test_settlement_three_connectors_e2e.py
-          tests/integration/test_dbt_fee.py
-          tests/integration/test_dbt_fee_variance.py
-          tests/integration/test_dbt_fee_answers.py
-          tests/integration/test_dbt_perf_current.py
-          tests/integration/test_dbt_perf.py
-          tests/integration/test_dbt_perf_answers.py
-          tests/integration/test_dbt_recon_mart.py
+        run: uv run --no-sync pytest -q ${{ matrix.tests }}
 
       - name: Container logs
         if: failure()
@@ -149,7 +164,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: lake-integration-logs
+          name: lake-integration-logs-${{ matrix.shard }}
           path: ${{ runner.temp }}/ci-logs
           retention-days: 14
 
