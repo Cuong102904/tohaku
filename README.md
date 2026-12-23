@@ -33,58 +33,7 @@ All KPI definitions (`KPI-<DOMAIN>-NN`) are documented in [docs/02-business-prob
 
 ## Architecture
 
-```mermaid
-flowchart TB
-    subgraph SRC["External Sources (Contract Boundary)"]
-        direction LR
-        OLTP[("PostgreSQL OLTP\n(Hyperswitch v1 · 13 tables)")]
-        LAND[/"Acquirer Settlement &\nBank Statement Files"/]
-        REF[/"Reference Data\n(FX, MCC, Tariffs, Pricing)"/]
-    end
-
-    subgraph ING["Ingestion Layer"]
-        direction LR
-        DEB["Debezium CDC\n(PostgreSQL Slot)"] --> KAFKA[("Kafka + Schema Registry\n(Avro)")]
-        KAFKA --> SINK["Iceberg Kafka Connect Sink"]
-        DAG_ING["Dagster Landing Ingest"]
-    end
-
-    subgraph LAKE["Apache Iceberg Lakehouse (Lakekeeper Catalog · RustFS Object Store)"]
-        direction LR
-        RAW["raw\nImmutable, append-only"] --> EV["events\nTyped, flattened"]
-        EV --> CORE["core\nDeduplicated, current state,\nmoney ledger & recon engine"]
-        CORE --> MARTS["marts\nFacts, KPIs, fee margin &\noperational worklists"]
-    end
-
-    subgraph CTRL["Compute, Orchestration & Observability"]
-        direction LR
-        TRINO["Trino\nDistributed SQL Engine"]
-        DBT["dbt-trino\nTransformations & Data Tests"]
-        DAG["Dagster\nSchedules, Sensors & Iceberg Maintenance"]
-        OBS["Prometheus + Alertmanager + Grafana\nSLA, Readiness & Pipeline Alerts"]
-    end
-
-    OLTP --> DEB
-    LAND --> DAG_ING
-    REF --> DAG_ING
-    SINK --> RAW
-    DAG_ING --> RAW
-
-    DAG -.->|"orchestrates"| DBT
-    DBT -.->|"executes on"| TRINO
-    TRINO <-->|"reads / writes"| LAKE
-    DAG -.->|"metrics & SLA"| OBS
-
-    classDef source fill:#eef2ff,stroke:#4f46e5,stroke-width:1.5px,color:#1e1b4b
-    classDef ingest fill:#ecfeff,stroke:#0891b2,stroke-width:1.5px,color:#164e63
-    classDef lake fill:#f0fdf4,stroke:#16a34a,stroke-width:1.5px,color:#14532d
-    classDef ctrl fill:#fff7ed,stroke:#ea580c,stroke-width:1.5px,color:#7c2d12
-
-    class OLTP,LAND,REF source
-    class DEB,KAFKA,SINK,DAG_ING ingest
-    class RAW,EV,CORE,MARTS lake
-    class TRINO,DBT,DAG,OBS ctrl
-```
+![tohaku Architecture](docs/assets/architecture.jpg)
 
 ### Layer Breakdown
 
