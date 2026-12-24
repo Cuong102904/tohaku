@@ -12,7 +12,6 @@ from tohaku_sim.config import MerchantCfg, SimConfig
 
 _VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
 _INITIAL_EFFECTIVE_FROM = date(2025, 9, 30)
-# Pre-existing merchants onboarded well before window_start so 90d/180d new-merchant rules do not apply.
 _PRE_WINDOW_ONBOARDED_DAYS = 365
 _D5_MERCHANT_ID = "merchant_1720000002"
 _D5_CHANGE_DATE = date(2026, 1, 1)

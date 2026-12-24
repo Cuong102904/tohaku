@@ -503,7 +503,6 @@ def test_fct_recon_event_opposite_signs_and_missing_cross_currency_fx_rate(
         assert rows["rf_sign"] == (200000, 0, 200000), rows["rf_sign"]
         assert rows["tx_fee_sign"] == (0, 6000, 6000), rows["tx_fee_sign"]
 
-        # Cross-currency matched line without file_fx_rate: break_vnd must stay NULL and fail not_null.
         trino.execute(
             f"INSERT INTO iceberg.{core_ns}.recon_internal VALUES "
             "('kestrel', 'settled', 'tx_missing_fx', 'tx_missing_fx', DATE '2026-04-01', "

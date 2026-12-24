@@ -71,8 +71,6 @@ wait_for() {
   while ((SECONDS < deadline)); do
     current=$(state) || current=UNKNOWN
     if [[ $wanted == STOPPED ]]; then
-      # A stopped or stopping connector may still report a FAILED task (e.g. poison record
-      # recovery): only abort if the connector itself is FAILED.
       if [[ ${current%% *} == STOPPED ]]; then return 0; fi
       if [[ ${current%% *} == FAILED ]]; then
         echo "replay: $connector is FAILED: $current" >&2

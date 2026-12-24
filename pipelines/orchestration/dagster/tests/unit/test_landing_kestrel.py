@@ -169,8 +169,6 @@ def test_two_million_rows_ingest_under_rss_limit(tmp_path: Path) -> None:
     (tmp_path / "kestrel").mkdir()
     moved = tmp_path / "kestrel" / NAME
     path.rename(moved)
-    # Omit cwd so Python uses posix_spawn (vfork) instead of fork(), preventing the child from
-    # inheriting the parent pytest process's high-water RSS in ru_maxrss on Linux.
     out = subprocess.run(
         [sys.executable, "-c", script, str(moved)],
         capture_output=True,

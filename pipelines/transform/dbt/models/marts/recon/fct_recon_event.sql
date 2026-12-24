@@ -72,8 +72,6 @@ valued AS (
   SELECT
     e.*,
     {{ recon_to_vnd('e.gross_minor', 'e.currency', 'e.event_date_vn') }} AS gross_vnd,
-    -- Sign-preserving conversion for gross differences so opposite-sign breaks do not cancel out
-    -- and negative .5 ties round symmetrically away from zero.
     CASE
       WHEN e.signed_gross_minor < 0 THEN -{{ recon_to_vnd('abs(e.signed_gross_minor)', 'e.currency', 'e.event_date_vn') }}
       ELSE {{ recon_to_vnd('e.signed_gross_minor', 'e.currency', 'e.event_date_vn') }}
@@ -85,8 +83,6 @@ valued AS (
     -- Fee difference in the currency the file bills the fee in (Kestrel bills VND fees on USD rows):
     -- the expected fee is brought to that currency with the line's own rate, as core compares it
     -- (recon_internal.sql, fee_in_file_currency), then the difference goes to VND. A side with no
-    -- fee counts as 0, while a missing file_fx_rate on a cross-currency line yields NULL so the
-    -- schema test fails instead of silently fabricating expected_fee = 0.
     {{ recon_to_vnd(
         "abs(COALESCE(e.signed_file_fee_minor, 0) - (CASE
             WHEN e.file_fee_currency = e.currency THEN COALESCE(e.signed_expected_fee_minor, 0)

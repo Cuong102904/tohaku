@@ -327,7 +327,6 @@ def test_three_ds_integrity_failure_and_processing_statuses(world: PerfWorld) ->
         "unres": "pending",
         "authz": "passed",
     }
-    # integrity_failure is 'none' and unresolved is 'pending': only authorizing counts in kpi_perf_06.
     assert world.rows("kpi_perf_06", "sum(numerator), sum(denominator)") == [(0, 1)]
 
 

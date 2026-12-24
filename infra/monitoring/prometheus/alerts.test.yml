@@ -679,8 +679,6 @@ tests:
               summary: 'Nguồn landing heron có file bị từ chối vì header sai (schema_mismatch)'
               runbook: 'So header file với sổ hợp đồng landing/contracts.py; nguồn đổi định dạng thì sửa sổ hợp đồng, parser, staging và test cùng một PR, không tự thích nghi'
 
-  # Schema mismatch: first-ever rejection starts an absent series at 1 (no prior 0 baseline),
-  # fires immediately, and clears after 24h without further rejections.
   - interval: 4m
     input_series:
       - series: 'tohaku_landing_rejected_total{source="heron",reason="schema_mismatch"}'
