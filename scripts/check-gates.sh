@@ -45,6 +45,17 @@ done
 run "no sensitive column captured (column-policy.yaml)" \
   uv run --project pipelines/ingestion/debezium pytest pipelines/ingestion/debezium/tests/unit/test_policy.py -q
 
+for proj in simulator pipelines/ingestion/debezium pipelines/orchestration/dagster; do
+  if [[ -n $(git status --porcelain -- "$proj" 2>/dev/null) ]]; then
+    run "unit tests $proj" \
+      uv run --project "$proj" pytest "$proj/tests/unit" -q
+  fi
+done
+if [[ -n $(git status --porcelain -- scripts/check-new-comments.py 2>/dev/null) ]]; then
+  run "unit tests check-new-comments" \
+    uv run --project pipelines/orchestration/dagster pytest pipelines/orchestration/dagster/tests/unit/test_check_new_comments.py -q
+fi
+
 # Same offline check as CI job dbt-parse (lake.yml): renders the profile, opens no connection
 # (port 1 fails loudly). Runs only when the dbt project changed. Idempotency and row counts need
 # the lake stack, so they live in pipelines/orchestration/dagster/tests/integration/test_dbt_*.

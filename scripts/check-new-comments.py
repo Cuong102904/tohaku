@@ -22,14 +22,52 @@ ALLOWED_SQL_RE = re.compile(r"^--\s*(?:WHY:|noqa\b)")
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
 
+def _extract_comment(ext: str, line: str) -> str | None:
+    quote: str | None = None
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if quote is not None:
+            if ext in SQL_EXTS:
+                if ch == quote:
+                    if i + 1 < n and line[i + 1] == quote:
+                        i += 2
+                        continue
+                    quote = None
+            else:
+                if ch == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if ch == quote:
+                    quote = None
+            i += 1
+            continue
+
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            continue
+        if ext == ".py" and ch == "#":
+            return line[i:]
+        if ext in {".sh", ".yml", ".yaml"} and ch == "#" and (i == 0 or line[i - 1].isspace()):
+            return line[i:]
+        if ext in SQL_EXTS and line[i : i + 2] == "--":
+            return line[i:]
+        i += 1
+    return None
+
+
 def is_forbidden_comment(path: str, line: str) -> bool:
     ext = Path(path).suffix.lower()
-    stripped = line.lstrip()
+    if ext not in ALL_EXTS:
+        return False
+    comment = _extract_comment(ext, line)
+    if comment is None:
+        return False
     if ext in HASH_EXTS:
-        return stripped.startswith("#") and not ALLOWED_HASH_RE.match(stripped)
-    if ext in SQL_EXTS:
-        return stripped.startswith("--") and not ALLOWED_SQL_RE.match(stripped)
-    return False
+        return not ALLOWED_HASH_RE.match(comment)
+    return not ALLOWED_SQL_RE.match(comment)
 
 
 def scan_unified_diff(diff_text: str) -> list[tuple[str, int, str]]:
