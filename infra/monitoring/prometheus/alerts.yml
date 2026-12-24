@@ -279,7 +279,12 @@ groups:
           runbook: 'Kiểm tra thư mục landing của nguồn, sensor landing_sensor và check landing_fresh_<nguồn> trong Dagster; ở local alert này luôn đỏ vì dữ liệu giả lập dừng ở quá khứ'
 
       - alert: TohakuLandingSchemaMismatch
-        expr: increase(tohaku_landing_rejected_total{reason="schema_mismatch"}[24h]) > 0
+        expr: >
+          increase(tohaku_landing_rejected_total{reason="schema_mismatch"}[24h]) > 0
+          or (
+            tohaku_landing_rejected_total{reason="schema_mismatch"} > 0
+            unless tohaku_landing_rejected_total{reason="schema_mismatch"} offset 24h
+          )
         labels: {severity: critical}
         annotations:
           summary: 'Nguồn landing {{ $labels.source }} có file bị từ chối vì header sai (schema_mismatch)'

@@ -756,8 +756,6 @@ def test_cr_dr_sign(lake_env) -> None:
 
 def test_fee_macro_matches_simulator(lake_env) -> None:
     lake, _catalog, _root, target_dir = lake_env
-    # Create a tiny throwaway dbt model in a scratch copy or compile/run via dbt show / macro?
-    # Better: use dbt compile on a scratch project or dbt show --inline with the project's macro!
     selects = " UNION ALL ".join(
         f"SELECT {idx} AS idx, {{{{ fee_minor('CAST({gross} AS bigint)', \"DECIMAL '{pct}'\", 'CAST({fixed} AS bigint)') }}}} AS fee"
         for idx, (gross, pct, fixed, _expected) in enumerate(FEE_CASES)
@@ -773,7 +771,6 @@ def test_fee_macro_matches_simulator(lake_env) -> None:
         "--limit",
         str(len(FEE_CASES)),
     )
-    # Extract JSON payload emitted by dbt show
     start = output.find("{")
     end = output.rfind("}")
     assert start != -1 and end != -1, output
@@ -1319,6 +1316,53 @@ def test_heron_staging_minor_units_signs_and_payout_per_id(lake_env) -> None:
     ]
 
 
+def test_heron_unknown_reporting_category_routed_to_rejected(lake_env) -> None:
+    lake, catalog, root, target_dir = lake_env
+    delivered = datetime(2026, 4, 2, 23, 0, tzinfo=UTC)
+    _seed_reference_snapshots(catalog, lake.raw_namespace, root, delivered)
+    known = _h_row(
+        "po_20260403_VND", "txn_1", "ch_1", "ctx_1", "charge", "100000", "3250", "96750", "VND"
+    )
+    unknown = _h_row(
+        "po_20260403_VND",
+        "txn_adj",
+        "ch_1",
+        "adj_1",
+        "adjustment",
+        "10000",
+        "0",
+        "10000",
+        "VND",
+    )
+    _put(
+        catalog,
+        lake,
+        root,
+        "heron",
+        "payout_reconciliation_itemized_2026-04-03.csv",
+        _h_file([known, unknown]),
+        delivered,
+    )
+    out = _dbt(lake, target_dir, *SELECT_ALL_SETTLEMENT, variables={"as_of": "2026-04-10"})
+    assert "WARN" in out and "has_no_rows_settlement_line_rejected" in out, out
+
+    refs = [
+        r[0]
+        for r in trino.query(
+            f"SELECT external_ref FROM {qualified('core', 'settlement_line', lake.prefix)} ORDER BY line_no",
+            SETTINGS.trino_url,
+        )
+    ]
+    assert refs == ["ctx_1"]
+
+    rejected = trino.query(
+        f"SELECT connector, event_code, external_ref, reject_reason "
+        f"FROM {qualified('core', 'settlement_line_rejected', lake.prefix)}",
+        SETTINGS.trino_url,
+    )
+    assert rejected == [("heron", "adjustment", "adj_1", "unknown_event_code")]
+
+
 def test_kestrel_heron_models_two_runs_same_result(lake_env) -> None:
     lake, catalog, root, target_dir = lake_env
     delivered = datetime(2026, 4, 2, 23, 0, tzinfo=UTC)
@@ -1335,13 +1379,14 @@ def test_kestrel_heron_models_two_runs_same_result(lake_env) -> None:
                 "stg_kestrel_settlement_line",
                 "stg_heron_settlement_line",
                 "settlement_line",
+                "settlement_line_rejected",
                 "settlement_batch",
             )
         }  # fmt: skip
 
     # The staging models are views: materialise them in the core schema for the comparison.
     run = ("run", "--select", "stg_ibis_settlement_line", "stg_kestrel_settlement_line", "stg_heron_settlement_line",
-           "settlement_line", "settlement_batch", "business_calendar")  # fmt: skip
+           "settlement_line", "settlement_line_rejected", "settlement_batch", "business_calendar")  # fmt: skip
     _dbt(lake, target_dir, *run, variables={"as_of": "2026-04-10"})
     first = snapshot()
     assert all(first[m] for m in first)

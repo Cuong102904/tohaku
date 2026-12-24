@@ -3,7 +3,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "./hooks/stop-gates.sh",
+        "command": "./.agents/hooks/stop-gates.sh",
         "timeout": 300
       }
     ]
@@ -15,7 +15,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "./hooks/review-plan.sh",
+            "command": "./.agents/hooks/review-plan.sh",
             "timeout": 10
           }
         ]

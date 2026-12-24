@@ -40,6 +40,10 @@ MART_TABLES = (
     "fee_variance",
     "fee_revenue",
     "fee_margin_daily",
+    "fct_recon_event",
+    "fct_recon_file_line",
+    "fct_refund",
+    "fct_dispute",
 )
 # raw keeps every snapshot back to the events watermark (spec 2026-11-12 section 3.1): never
 # below the catalog minimum, never above 30 days (past that, dbt has been down for a month and

@@ -76,14 +76,14 @@ SELECT
   END AS error_hardness,
   c.is_three_ds AS three_ds,
   CASE
-    WHEN NOT c.is_three_ds OR c.status_class = 'blocked' THEN 'none'
+    WHEN NOT c.is_three_ds OR c.status_class IN ('blocked', 'anomalous') THEN 'none'
     WHEN c.status = 'authentication_failed' THEN 'failed'
     WHEN c.status = 'authentication_pending' THEN
       CASE WHEN c.created_at + INTERVAL '{{ perf_three_ds_timeout_minutes() }}' minute <= {{ perf_cutoff_utc() }}
            THEN 'abandoned' ELSE 'pending' END
-    WHEN c.status IN ('started', 'payment_method_awaited', 'confirmation_awaited',
-                      'device_data_collection_pending') THEN 'pending'
-    ELSE 'passed'
+    WHEN c.status IN ('authentication_successful', 'authorizing', 'pending')
+      OR c.status_class IN ('approved', 'declined') THEN 'passed'
+    ELSE 'pending'
   END AS three_ds_outcome,
   c.retry_type,
   c.payment_method,

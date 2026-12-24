@@ -71,7 +71,10 @@ SELECT
   (p.first_sent_status = 'declined' AND p.approved_attempts > 0) AS is_rescued,
   CASE
     WHEN p.first_sent_status = 'declined' AND p.approved_attempts > 0 THEN
-      CASE WHEN r.kinds = 1 THEN r.kind_min ELSE 'mixed' END
+      CASE
+        WHEN r.kinds = 1 THEN r.kind_min
+        WHEN r.kinds > 1 THEN 'mixed'
+      END
   END AS rescue_kind,
   CASE
     WHEN i.currency = 'VND' THEN i.amount

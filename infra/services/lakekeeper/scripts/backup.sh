@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Dump the Lakekeeper catalog database (spec 2026-11-12 section 5.1 item 2).
-# Usage: backup.sh [out_dir]   (default ${TOHAKU_BACKUP_DIR:-<repo>/.data}/lake/catalog-backup)
+# Usage: backup.sh [out_dir]   (default ${TOHAKU_CATALOG_BACKUP_DIR:-<repo>/.data/lake/catalog-backup})
 # Output: <UTC time>.dump (pg_dump custom format) and <UTC time>.meta.json
 #   {"created_at": ISO8601, "tables": <rows of tabular>}; mode 600, gitignored.
 # The .meta.json is written after the dump is complete: the exporter's backup age
@@ -10,7 +10,7 @@
 # (infra/README.md, "Yêu cầu môi trường thật").
 set -euo pipefail
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)
-out=${1:-${TOHAKU_BACKUP_DIR:-$root/.data}/lake/catalog-backup}
+out=${1:-${TOHAKU_CATALOG_BACKUP_DIR:-$root/.data/lake/catalog-backup}}
 compose=(docker compose --project-directory "$root" -f "$root/docker-compose.yml")
 umask 077
 mkdir -p "$out"

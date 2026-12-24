@@ -49,9 +49,10 @@ events AS (
     ri.status,
     ri.diff_type,
     abs(ri.gross_minor) AS gross_minor,
-    abs(ri.file_gross_minor) AS file_gross_minor,
-    abs(ri.expected_fee_minor) AS expected_fee_minor,
-    abs(ri.file_fee_minor) AS file_fee_minor,
+    ri.gross_minor AS signed_gross_minor,
+    ri.file_gross_minor AS signed_file_gross_minor,
+    ri.expected_fee_minor AS signed_expected_fee_minor,
+    ri.file_fee_minor AS signed_file_fee_minor,
     COALESCE(ml.file_currency, me.currency) AS file_currency,
     COALESCE(ml.file_fee_currency, ml.file_currency, me.currency) AS file_fee_currency,
     ml.file_fx_rate,
@@ -71,16 +72,31 @@ valued AS (
   SELECT
     e.*,
     {{ recon_to_vnd('e.gross_minor', 'e.currency', 'e.event_date_vn') }} AS gross_vnd,
-    {{ recon_to_vnd('e.file_gross_minor', 'e.file_currency', 'e.event_date_vn') }} AS file_gross_vnd,
+    -- Sign-preserving conversion for gross differences so opposite-sign breaks do not cancel out
+    -- and negative .5 ties round symmetrically away from zero.
+    CASE
+      WHEN e.signed_gross_minor < 0 THEN -{{ recon_to_vnd('abs(e.signed_gross_minor)', 'e.currency', 'e.event_date_vn') }}
+      ELSE {{ recon_to_vnd('e.signed_gross_minor', 'e.currency', 'e.event_date_vn') }}
+    END AS signed_gross_vnd,
+    CASE
+      WHEN e.signed_file_gross_minor < 0 THEN -{{ recon_to_vnd('abs(e.signed_file_gross_minor)', 'e.file_currency', 'e.event_date_vn') }}
+      ELSE {{ recon_to_vnd('e.signed_file_gross_minor', 'e.file_currency', 'e.event_date_vn') }}
+    END AS signed_file_gross_vnd,
     -- Fee difference in the currency the file bills the fee in (Kestrel bills VND fees on USD rows):
     -- the expected fee is brought to that currency with the line's own rate, as core compares it
     -- (recon_internal.sql, fee_in_file_currency), then the difference goes to VND. A side with no
-    -- fee counts as 0, so a one-sided fee is a difference of the other side, never NULL.
+    -- fee counts as 0, while a missing file_fx_rate on a cross-currency line yields NULL so the
+    -- schema test fails instead of silently fabricating expected_fee = 0.
     {{ recon_to_vnd(
-        "abs(COALESCE(e.file_fee_minor, 0) - COALESCE(CASE
-            WHEN e.file_fee_currency = e.currency THEN e.expected_fee_minor
-            ELSE CAST(floor(CAST(e.expected_fee_minor AS decimal(38, 4)) * e.file_fx_rate / DECIMAL '100' + DECIMAL '0.5') AS bigint)
-          END, 0))",
+        "abs(COALESCE(e.signed_file_fee_minor, 0) - (CASE
+            WHEN e.file_fee_currency = e.currency THEN COALESCE(e.signed_expected_fee_minor, 0)
+            ELSE CASE
+              WHEN e.file_fx_rate IS NULL THEN CAST(NULL AS bigint)
+              WHEN e.signed_expected_fee_minor IS NULL THEN CAST(0 AS bigint)
+              WHEN e.signed_expected_fee_minor < 0 THEN -CAST(floor(CAST(-e.signed_expected_fee_minor AS decimal(38, 4)) * e.file_fx_rate / DECIMAL '100' + DECIMAL '0.5') AS bigint)
+              ELSE CAST(floor(CAST(e.signed_expected_fee_minor AS decimal(38, 4)) * e.file_fx_rate / DECIMAL '100' + DECIMAL '0.5') AS bigint)
+            END
+          END))",
         'e.file_fee_currency', 'e.event_date_vn') }} AS fee_diff_vnd
   FROM events e
 )
@@ -100,14 +116,14 @@ SELECT
   diff_type,
   gross_minor,
   gross_vnd,
-  CASE WHEN diff_type IN ('amount', 'both') THEN abs(COALESCE(file_gross_vnd, 0) - gross_vnd) ELSE 0 END AS amount_diff_abs_vnd,
+  CASE WHEN diff_type IN ('amount', 'both') THEN abs(COALESCE(signed_file_gross_vnd, 0) - signed_gross_vnd) ELSE 0 END AS amount_diff_abs_vnd,
   CASE WHEN diff_type IN ('fee', 'fee_downgrade', 'both') THEN fee_diff_vnd ELSE 0 END AS fee_diff_abs_vnd,
   -- Money of an open break, the one amount KPI-RECON-02/03/04 add up: the whole event when the
   -- file lacks it, the amount and fee differences when it is matched_with_diff (fx breaks: 0, §5.3).
   CASE
     WHEN status = 'missing_in_file' THEN gross_vnd
     WHEN status = 'matched_with_diff' THEN
-      (CASE WHEN diff_type IN ('amount', 'both') THEN abs(COALESCE(file_gross_vnd, 0) - gross_vnd) ELSE 0 END)
+      (CASE WHEN diff_type IN ('amount', 'both') THEN abs(COALESCE(signed_file_gross_vnd, 0) - signed_gross_vnd) ELSE 0 END)
       + (CASE WHEN diff_type IN ('fee', 'fee_downgrade', 'both') THEN fee_diff_vnd ELSE 0 END)
   END AS break_vnd,
   due_date < DATE '{{ report_date }}' AS is_due,

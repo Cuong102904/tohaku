@@ -361,3 +361,22 @@ def test_metrics_emits_bank_batch_missing(instance):
     )
     samples = collect(instance, NOW)
     assert _values(samples, "tohaku_bank_batch_missing") == {(): 2.0}
+
+
+def test_metrics_jobs_include_perf_and_disp_dbt_jobs(instance):
+    from tohaku_lake import metrics
+    from tohaku_lake.definitions import defs
+
+    registered = {job_def.name for job_def in defs.jobs} - {"lake_dbt_job"}
+    assert {"perf_dbt_job", "disp_dbt_job"} <= set(metrics.JOBS)
+    assert registered <= set(metrics.JOBS)
+
+    for job_name in ("perf_dbt_job", "disp_dbt_job"):
+        ok = _run_job(instance, job_name)
+        _run_job(instance, job_name, fail=True)
+        record = instance.get_run_record_by_id(ok.run_id)
+        samples = collect(instance, NOW)
+        assert _values(samples, "tohaku_lake_job_last_success_timestamp_seconds")[
+            (("job", job_name),)
+        ] == pytest.approx(record.end_time, abs=1e-3)
+        assert _values(samples, "tohaku_lake_job_last_run_failed")[(("job", job_name),)] == 1.0

@@ -1,9 +1,10 @@
 """SCD2 reference generators for ``merchant_profile`` and ``merchant_pricing``."""
+
 from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -11,9 +12,13 @@ from tohaku_sim.config import MerchantCfg, SimConfig
 
 _VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
 _INITIAL_EFFECTIVE_FROM = date(2025, 9, 30)
+# Pre-existing merchants onboarded well before window_start so 90d/180d new-merchant rules do not apply.
+_PRE_WINDOW_ONBOARDED_DAYS = 365
 _D5_MERCHANT_ID = "merchant_1720000002"
 _D5_CHANGE_DATE = date(2026, 1, 1)
-_APR_ADJUST_MERCHANTS = frozenset({"merchant_1720000004", "merchant_1720000005", "merchant_1720000006"})
+_APR_ADJUST_MERCHANTS = frozenset(
+    {"merchant_1720000004", "merchant_1720000005", "merchant_1720000006"}
+)
 _APR_CHANGE_DATE = date(2026, 4, 1)
 _SEGMENT_UPGRADE_MERCHANT = "merchant_1720000014"
 _SEGMENT_UPGRADE_DATE = date(2026, 6, 1)
@@ -80,7 +85,9 @@ def build_merchant_profiles(cfg: SimConfig) -> list[MerchantProfileRow]:
     """Generate SCD2 ``merchant_profile`` rows aligned with OLTP merchants."""
     rows: list[MerchantProfileRow] = []
     for m in _all_merchants(cfg):
-        onboarded = m.onboarded_on or cfg.window_start
+        onboarded = m.onboarded_on or (
+            cfg.window_start - timedelta(days=_PRE_WINDOW_ONBOARDED_DAYS)
+        )
         name = _display_name(m)
         if m.merchant_id == _SEGMENT_UPGRADE_MERCHANT:
             rows.append(
@@ -199,7 +206,9 @@ def validate_pricing_for_transactions(
             and (p.effective_to is None or vn_day < p.effective_to)
         ]
         if len(prof_matches) != 1:
-            raise AssertionError(f"expected 1 profile for {merchant_id} at {vn_day}, got {len(prof_matches)}")
+            raise AssertionError(
+                f"expected 1 profile for {merchant_id} at {vn_day}, got {len(prof_matches)}"
+            )
 
         price_matches = [
             r

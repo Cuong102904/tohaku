@@ -23,6 +23,7 @@ from pathlib import Path
 
 import test_dbt_fee_answers as fee_answers
 from dagster import DagsterInstance, materialize
+from support.lake import LakeFixture
 from support.recon_expected import (
     ExpectedEvent,
     ExpectedLine,
@@ -33,6 +34,7 @@ from support.recon_expected import (
     load_rates,
     rollback_settled_refs,
 )
+from support.runid import new_run_id
 from test_dbt_fee_answers import _load_world
 from test_dbt_recon import _dbt
 from test_recon_ibis_e2e import (  # noqa: F401
@@ -417,3 +419,136 @@ def test_recon_marts_end_to_end(e2e_world, tmp_path: Path, monkeypatch) -> None:
     gaps = _check_against_answers(lake, answers_dir, landing_dir, as_of_3)
     # The known gaps must stay what they are: a new kind of gap fails above, and Ibis has none.
     assert set(gaps) <= {"kestrel_fee_rounding", "snapshot_downgrade", "snapshot_rollback"}, gaps
+
+
+def test_fct_recon_event_opposite_signs_and_missing_cross_currency_fx_rate(
+    tmp_path: Path,
+) -> None:
+    lake = LakeFixture(new_run_id())
+    lake.create_namespaces()
+    target = tmp_path / "dbt_target"
+    try:
+        core_ns = lake.namespaces[2]
+        for ddl in (
+            f"CREATE TABLE iceberg.{core_ns}.recon_internal ("
+            "connector varchar, event_type varchar, external_ref varchar, parent_ref varchar, "
+            "event_date_vn date, due_date date, gross_minor bigint, expected_fee_minor bigint, "
+            "file_gross_minor bigint, file_fee_minor bigint, status varchar, diff_type varchar, "
+            "as_of date)",
+            f"CREATE TABLE iceberg.{core_ns}.money_event ("
+            "connector varchar, event_type varchar, external_ref varchar, merchant_id varchar, "
+            "card_network varchar, currency varchar)",
+            f"CREATE TABLE iceberg.{core_ns}.recon_file_line ("
+            "file_name varchar, line_no integer, connector varchar, event_type varchar, "
+            "external_ref varchar, settlement_date date, status varchar, as_of date)",
+            f"CREATE TABLE iceberg.{core_ns}.settlement_line ("
+            "file_name varchar, line_no integer, currency varchar, fee_currency varchar, "
+            "fx_rate decimal(18, 8))",
+            f"CREATE TABLE iceberg.{core_ns}.fx_rate ("
+            "rate_date date, base_currency varchar, quote_currency varchar, rate decimal(18, 4))",
+        ):
+            trino.execute(ddl, SETTINGS.trino_url)
+
+        trino.execute(
+            f"INSERT INTO iceberg.{core_ns}.fx_rate VALUES "
+            "(DATE '2026-04-01', 'USD', 'VND', DECIMAL '25000.0000')",
+            SETTINGS.trino_url,
+        )
+        trino.execute(
+            f"INSERT INTO iceberg.{core_ns}.recon_internal VALUES "
+            "('ibis', 'refund', 'rf_sign', 'tx_1', DATE '2026-04-01', DATE '2026-04-06', "
+            "-100000, 0, 100000, 0, 'matched_with_diff', 'amount', DATE '2026-04-10'), "
+            "('ibis', 'settled', 'tx_fee_sign', 'tx_fee_sign', DATE '2026-04-01', "
+            "DATE '2026-04-06', 100000, 3000, 100000, -3000, 'matched_with_diff', 'fee', "
+            "DATE '2026-04-10')",
+            SETTINGS.trino_url,
+        )
+        trino.execute(
+            f"INSERT INTO iceberg.{core_ns}.money_event VALUES "
+            "('ibis', 'refund', 'rf_sign', 'm_1', 'Visa', 'VND'), "
+            "('ibis', 'settled', 'tx_fee_sign', 'm_1', 'Visa', 'VND')",
+            SETTINGS.trino_url,
+        )
+        trino.execute(
+            f"INSERT INTO iceberg.{core_ns}.recon_file_line VALUES "
+            "('f1.csv', 1, 'ibis', 'refund', 'rf_sign', DATE '2026-04-02', 'matched', DATE '2026-04-10'), "
+            "('f1.csv', 2, 'ibis', 'settled', 'tx_fee_sign', DATE '2026-04-02', 'matched', DATE '2026-04-10')",
+            SETTINGS.trino_url,
+        )
+        trino.execute(
+            f"INSERT INTO iceberg.{core_ns}.settlement_line VALUES "
+            "('f1.csv', 1, 'VND', 'VND', NULL), "
+            "('f1.csv', 2, 'VND', 'VND', NULL)",
+            SETTINGS.trino_url,
+        )
+
+        _dbt(
+            lake,
+            target,
+            "build",
+            "--select",
+            "fct_recon_event",
+            variables={"as_of": "2026-04-10", "ci_guards": True},
+        )
+        rows = dict(
+            (
+                r[0],
+                r[1:],
+            )
+            for r in _q(
+                "SELECT external_ref, amount_diff_abs_vnd, fee_diff_abs_vnd, break_vnd "
+                f"FROM {_t(lake, 'fct_recon_event')}"
+            )
+        )
+        assert rows["rf_sign"] == (200000, 0, 200000), rows["rf_sign"]
+        assert rows["tx_fee_sign"] == (0, 6000, 6000), rows["tx_fee_sign"]
+
+        # Cross-currency matched line without file_fx_rate: break_vnd must stay NULL and fail not_null.
+        trino.execute(
+            f"INSERT INTO iceberg.{core_ns}.recon_internal VALUES "
+            "('kestrel', 'settled', 'tx_missing_fx', 'tx_missing_fx', DATE '2026-04-01', "
+            "DATE '2026-04-06', 1000, 30, 1000, 7000, 'matched_with_diff', 'fee', DATE '2026-04-10')",
+            SETTINGS.trino_url,
+        )
+        trino.execute(
+            f"INSERT INTO iceberg.{core_ns}.money_event VALUES "
+            "('kestrel', 'settled', 'tx_missing_fx', 'm_1', 'Visa', 'USD')",
+            SETTINGS.trino_url,
+        )
+        trino.execute(
+            f"INSERT INTO iceberg.{core_ns}.recon_file_line VALUES "
+            "('k1.csv', 1, 'kestrel', 'settled', 'tx_missing_fx', DATE '2026-04-02', 'matched', DATE '2026-04-10')",
+            SETTINGS.trino_url,
+        )
+        trino.execute(
+            f"INSERT INTO iceberg.{core_ns}.settlement_line VALUES "
+            "('k1.csv', 1, 'USD', 'VND', NULL)",
+            SETTINGS.trino_url,
+        )
+
+        _dbt(
+            lake,
+            target,
+            "run",
+            "--select",
+            "fct_recon_event",
+            variables={"as_of": "2026-04-10"},
+        )
+        missing_fx_row = _q(
+            f"SELECT fee_diff_abs_vnd, break_vnd FROM {_t(lake, 'fct_recon_event')} "
+            "WHERE external_ref = 'tx_missing_fx'"
+        )
+        assert missing_fx_row == [(None, None)], missing_fx_row
+
+        test_out = _dbt(
+            lake,
+            target,
+            "test",
+            "--select",
+            "fct_recon_event",
+            variables={"as_of": "2026-04-10", "ci_guards": True},
+            check=False,
+        )
+        assert "not_null_fct_recon_event_break_vnd" in test_out and "FAIL 1" in test_out, test_out
+    finally:
+        lake.drop_namespaces()

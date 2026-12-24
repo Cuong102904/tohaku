@@ -405,7 +405,7 @@ Mục đích là để SCD2 có việc để làm: phí của giao dịch tháng
 | Bảng | Giá trị ban đầu | Thay đổi trong cửa sổ |
 |---|---|---|
 | `merchant_pricing` | MDR nội địa 2,2–3,0%, quốc tế 3,0–3,5% (`03` §4.2). Merchant lớn ở mức thấp, merchant nhỏ ở mức cao | **2026-01-01:** merchant D5 được giảm MDR còn 2,0% nội địa / 2,6% quốc tế. **2026-04-01:** 3 merchant vừa được điều chỉnh giá |
-| `connector_cost` | Theo `03` §4.3. Chi phí Ibis theo từng card scheme, chưa phụ thuộc vùng thẻ (Napas 1,55%, Visa 2,10%, Mastercard 2,20%, JCB 2,45%; xem `decisions/012`) | **2026-03-01:** Heron tăng markup thêm 0,10 điểm |
+| `connector_cost` | Theo `03` §4.3. Chi phí Ibis theo từng card scheme, chưa phụ thuộc vùng thẻ (Napas 1,55%, Visa 2,10%, Mastercard 2,20%, JCB 2,45%; xem `decisions/015`) | **2026-03-01:** Heron tăng markup thêm 0,10 điểm |
 | `merchant_profile` | §3.1 | **2026-06-01:** một merchant nhỏ được nâng lên nhóm vừa |
 | `fx_rate` | Tỷ giá chuyển khoản Vietcombank **thật** cho từng ngày trong cửa sổ (`03` §4.1, nhãn **thật**). Ngày không có giá dùng giá ngày làm việc gần nhất trước đó | — |
 | `mcc` | Toàn bộ danh sách công khai (nhãn **thật**) | — |

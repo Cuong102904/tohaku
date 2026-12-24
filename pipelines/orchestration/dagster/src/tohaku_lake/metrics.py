@@ -32,6 +32,8 @@ JOBS = (
     "fx_rate_daily_job",
     "recon_dbt_job",
     "recon_fee_dbt_job",
+    "perf_dbt_job",
+    "disp_dbt_job",
     "recon_verify_job",
 )
 CDC_CHECK_NAMES = (
