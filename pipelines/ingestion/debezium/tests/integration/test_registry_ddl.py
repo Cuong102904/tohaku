@@ -80,7 +80,7 @@ class DdlCase:
         keep = {
             k: v
             for k, v in config.items()
-            if "converter" in k
+            if k.startswith(("key.converter", "value.converter"))
             or k
             in (
                 "connector.class",

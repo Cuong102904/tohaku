@@ -323,26 +323,24 @@ nên chưa có report số liệu.
 
 ## Trạng thái nghiệm thu
 
-Cập nhật 2026-10-20. Nguồn OLTP chưa được bàn giao nên mọi case cần nguồn là BLOCKED, không phải PASS.
+Cập nhật 2026-12-23. Đã chạy nghiệm thu thật trên Postgres local `cdc_test` (clone schema Hyperswitch v1 từ `sim_test` trên `tohaku-psp-oltp-1`, stack cô lập `tohaku-cdc-test-sim`). Nghiệm thu trên Postgres nguồn production thực tế sẽ chạy lại khi bàn giao nguồn go-live.
 
 | Case | Nội dung | Test | Trạng thái |
 |---|---|---|---|
-| CDC-01 | Snapshot dữ liệu có sẵn | `test_snapshot.py::test_initial_snapshot_existing_rows` | BLOCKED |
-| CDC-02 | Insert/update/delete + tombstone | `test_streaming.py` | BLOCKED |
-| CDC-03 | Trùng ID khác merchant | `test_streaming.py` | BLOCKED |
-| CDC-04 | Nhiều update một transaction | `test_streaming.py` | BLOCKED |
-| CDC-05 | Rollback không phát event | `test_streaming.py` | BLOCKED |
-| CDC-06 | Restart worker | `test_recovery.py` (mode `recovery`) | BLOCKED |
-| CDC-07 | Kafka gián đoạn 60 giây | `test_recovery.py` (mode `recovery`) | BLOCKED |
-| CDC-08 | Update trong lúc snapshot | `test_snapshot.py::test_snapshot_concurrent_update` | BLOCKED |
-| CDC-09 | Canary cột bị loại | `test_privacy.py` | BLOCKED |
-| CDC-10 | Null, TOAST, update chỉ cột loại | `test_privacy.py` | BLOCKED |
-| CDC-11 | Chạy lại bootstrap/register | `test_recovery.py`, `test_registration.py`, `test_source_bootstrap.py` | BLOCKED |
-| CDC-12 | Bật/tắt monitoring | `test_monitoring.py -m runtime` + promtool | PASS phần runtime (stack cô lập); case task FAILED trên nguồn BLOCKED |
-| CDC-13 | Heartbeat khi nguồn idle | `test_streaming.py::test_idle_source_heartbeat` | BLOCKED |
-| CDC-14 | Slot mất WAL | `test_wal_loss.py` (mode `wal-loss`) | BLOCKED (cần instance nguồn riêng) |
-| Benchmark | Snapshot/stream/recovery | `scripts/benchmark.sh`, `test_benchmark_smoke.py` | Chưa đo (BLOCKED) |
+| CDC-01 | Snapshot dữ liệu có sẵn | `test_snapshot.py::test_initial_snapshot_existing_rows` | PASS (2026-12-23, `cdc_test`) |
+| CDC-02 | Insert/update/delete + tombstone | `test_streaming.py` | PASS (2026-12-23, `cdc_test`) |
+| CDC-03 | Trùng ID khác merchant | `test_streaming.py` | PASS (2026-12-23, `cdc_test`) |
+| CDC-04 | Nhiều update một transaction | `test_streaming.py` | PASS (2026-12-23, `cdc_test`) |
+| CDC-05 | Rollback không phát event | `test_streaming.py` | PASS (2026-12-23, `cdc_test`) |
+| CDC-06 | Restart worker | `test_recovery.py` (mode `recovery`) | PASS (2026-12-23, `cdc_test`) |
+| CDC-07 | Kafka gián đoạn 60 giây | `test_recovery.py` (mode `recovery`) | PASS (2026-12-23, `cdc_test`) |
+| CDC-08 | Update trong lúc snapshot | `test_snapshot.py::test_snapshot_concurrent_update` | PASS (2026-12-23, `cdc_test`) |
+| CDC-09 | Canary cột bị loại | `test_privacy.py` | PASS (2026-12-23, `cdc_test`) |
+| CDC-10 | Null, TOAST, update chỉ cột loại | `test_privacy.py` | PASS (2026-12-23, `cdc_test`) |
+| CDC-11 | Chạy lại bootstrap/register | `test_recovery.py`, `test_registration.py`, `test_source_bootstrap.py` | PASS (2026-12-23, `cdc_test`) |
+| CDC-12 | Bật/tắt monitoring | `test_monitoring.py -m runtime` + `test_monitoring.py -m source` + promtool | PASS (2026-12-23, `cdc_test`) |
+| CDC-13 | Heartbeat khi nguồn idle | `test_streaming.py::test_idle_source_heartbeat` | PASS (2026-12-23, `cdc_test`) |
+| CDC-14 | Slot mất WAL | `test_wal_loss.py` (mode `wal-loss`) | FAIL / BLOCKED (cần instance nguồn riêng ép checkpoint trong 120s/256MiB) |
+| Benchmark | Snapshot/stream/recovery | `scripts/benchmark.sh`, `test_benchmark_smoke.py` | PASS (2026-12-23, `cdc_test`; `.data/cdc/benchmarks/r46cef1d70561/`) |
 
-Đã chạy được không cần nguồn: unit test (`scripts/test-stack.sh unit`), runtime smoke Kafka/Connect,
-promtool cho alert rules, CDC-12 phần runtime. Lát CDC 2 **chưa hoàn tất** cho tới khi các case
-nguồn và benchmark có kết quả thật.
+S2b (Avro & Schema Registry, 2026-12-23 trên `cdc_test`): `test_avro_contract.py` (3/3), `test_registry_stack.py` (5/5), `test_registry_ddl.py` (14/14), `registry` `restart`/`restore`/`hang` đều **PASS**; riêng kịch bản `stop` (`test_registry_stop_refuses_then_recovers`) **FAIL** (`61 committed changes missing after 300s catch-up`).
