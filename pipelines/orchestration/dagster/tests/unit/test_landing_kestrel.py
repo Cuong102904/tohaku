@@ -162,7 +162,15 @@ def test_two_million_rows_ingest_under_rss_limit(tmp_path: Path) -> None:
         store.read_landing_files = lambda c, ns: []
         path = Path(sys.argv[1])
         res = ingest.ingest_file(None, "raw", path.parent.parent, path, datetime.now(UTC), seen_rows=[])
-        print(res.status, res.rows, max(written), resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+        def _peak_rss_kb() -> int:
+            status_path = Path("/proc/self/status")
+            if status_path.exists():
+                for line in status_path.read_text().splitlines():
+                    if line.startswith("VmHWM:"):
+                        return int(line.split()[1])
+            return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+
+        print(res.status, res.rows, max(written), _peak_rss_kb())
         """
     )
     # The landing root needs a first-level folder named kestrel/.
