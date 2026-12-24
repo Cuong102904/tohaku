@@ -19,7 +19,7 @@ if ((no_stdin == 0)); then
 fi
 
 # Nothing Python/config/dbt changed: nothing to gate. dbt models are .sql, policy files are .yaml.
-[[ -z $(git status --porcelain -- '*.py' '*.toml' '*.yml' '*.yaml' '*.sql' 2>/dev/null) ]] && exit 0
+[[ -z $(git status --porcelain -- '*.py' '*.toml' '*.yml' '*.yaml' '*.sql' '*.sh' 2>/dev/null) ]] && exit 0
 
 fail=0
 run() { # label command...
@@ -31,6 +31,8 @@ run() { # label command...
   fi
 }
 
+run "no unapproved inline comments in diff (use '# WHY:' or '-- WHY:' only for non-obvious invariants)" \
+  python3 "$root/scripts/check-new-comments.py"
 for proj in simulator pipelines/ingestion/debezium pipelines/orchestration/dagster; do
   run "ruff check $proj (module boundaries live in its pyproject: banned-api)" \
     uv run --project "$proj" --group lint ruff check "$proj"
