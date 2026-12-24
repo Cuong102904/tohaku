@@ -1,6 +1,7 @@
 ---
 name: no-prose
 description: Audit agent-facing markdown (AGENTS.md, skills, rules), replace mechanically enforceable rules with executable checks (check-gates.sh, pyproject.toml, .githooks, tests), verify each check fails on a real violation, then delete the replaced prose.
+disable-model-invocation: true
 ---
 
 # no-prose
