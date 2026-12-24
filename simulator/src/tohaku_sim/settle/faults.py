@@ -436,8 +436,6 @@ def build_files(
             )
         )
 
-    # Each entry in day_items: (line, break_info_or_none)
-    # break_info: (break_type, expected_gross, file_gross, expected_fee, file_fee)
     BreakInfo = tuple[str, int | None, int, int | None, int]
     breaks: list[Break] = []
     file_events: list[FileEvent] = []

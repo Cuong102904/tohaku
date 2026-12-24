@@ -19,7 +19,6 @@ _NEW_MERCHANT_DELAY_DAYS = 7
 _CONTRACT_VND_PER_USD = 25_000
 _IBIS_CHARGEBACK_USD = 12  # simulated, inside the docs/03 §4.3 range of 10-15 USD
 
-# (card_scheme, pct_v1, pct_v2, fixed_vnd_minor, fixed_usd_cents)
 _IBIS_RATE_SPECS: tuple[tuple[str, str, str, int, int], ...] = (
     ("Napas", "1.55", "1.65", 500, 10),
     ("Visa", "2.10", "2.25", 1000, 25),
