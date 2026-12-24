@@ -12,6 +12,7 @@ The status classes follow docs/02 section 4.4. An ``authentication_pending`` att
 platform must run with the ``as_of`` recorded in ``perf_meta.json`` so both cut at the same instant.
 The data platform never reads this directory.
 """
+
 from __future__ import annotations
 
 import csv
@@ -29,27 +30,55 @@ PERF_ATTEMPT_FILE = "perf_attempt_expected.csv"
 PERF_ORDER_FILE = "perf_order_expected.csv"
 PERF_META_FILE = "perf_meta.json"
 
-_APPROVED = frozenset({
-    "authorized", "charged", "partial_charged", "partial_charged_and_chargeable", "partially_authorized",
-    "capture_initiated", "capture_failed", "void_initiated", "voided", "void_failed",
-    "voided_post_charge", "auto_refunded",
-})
+_APPROVED = frozenset(
+    {
+        "authorized",
+        "charged",
+        "partial_charged",
+        "partial_charged_and_chargeable",
+        "partially_authorized",
+        "capture_initiated",
+        "capture_failed",
+        "void_initiated",
+        "voided",
+        "void_failed",
+        "voided_post_charge",
+        "auto_refunded",
+    }
+)
 _DECLINED = frozenset({"failure", "authorization_failed", "authentication_failed"})
 _BLOCKED = frozenset({"router_declined"})
 _ANOMALOUS = frozenset({"integrity_failure"})
-_PENDING_3DS = frozenset({
-    "started", "payment_method_awaited", "confirmation_awaited", "device_data_collection_pending",
-})
+_PASSED_3DS_PROCESSING = frozenset({"authentication_successful", "authorizing", "pending"})
 
 _CODES = {(c.connector, c.code): c for c in CATALOG}
 
 _ATTEMPT_HEADER = [
-    "date_vn", "connector", "merchant_id", "currency", "card_network", "status_class", "error_group",
-    "error_hardness", "three_ds_outcome", "retry_type", "n_attempts", "amount_minor",
+    "date_vn",
+    "connector",
+    "merchant_id",
+    "currency",
+    "card_network",
+    "status_class",
+    "error_group",
+    "error_hardness",
+    "three_ds_outcome",
+    "retry_type",
+    "n_attempts",
+    "amount_minor",
 ]
 _ORDER_HEADER = [
-    "date_vn", "merchant_id", "currency", "first_sent_connector", "first_sent_class", "attempts_sent",
-    "is_converted", "is_rescued", "rescue_kind", "n_orders", "amount_minor",
+    "date_vn",
+    "merchant_id",
+    "currency",
+    "first_sent_connector",
+    "first_sent_class",
+    "attempts_sent",
+    "is_converted",
+    "is_rescued",
+    "rescue_kind",
+    "n_orders",
+    "amount_minor",
 ]
 
 
@@ -88,8 +117,11 @@ class PerfCounter:
             if event.table == "payment_attempt":
                 ident = (event.key["attempt_id"], event.key["merchant_id"])
                 if event.op == "insert":
-                    attempts[ident] = {**event.values, "merchant_id": event.key["merchant_id"],
-                                       "attempt_id": event.key["attempt_id"]}
+                    attempts[ident] = {
+                        **event.values,
+                        "merchant_id": event.key["merchant_id"],
+                        "attempt_id": event.key["attempt_id"],
+                    }
                 elif ident in attempts:
                     attempts[ident].update(event.values)
             elif event.table == "payment_intent" and event.op == "insert":
@@ -104,16 +136,18 @@ class PerfCounter:
     # -- attempts -------------------------------------------------------------------------------
 
     def _three_ds_outcome(self, attempt: dict, klass: str) -> str:
-        if klass == "blocked" or attempt.get("authentication_type") != "three_ds":
+        if klass in ("blocked", "anomalous") or attempt.get("authentication_type") != "three_ds":
             return "none"
         status = attempt["status"]
         if status == "authentication_failed":
             return "failed"
         if status == "authentication_pending":
-            return "abandoned" if attempt["created_at"] + self._timeout <= self._cutoff else "pending"
-        if status in _PENDING_3DS:
-            return "pending"
-        return "passed"
+            return (
+                "abandoned" if attempt["created_at"] + self._timeout <= self._cutoff else "pending"
+            )
+        if klass in ("approved", "declined") or status in _PASSED_3DS_PROCESSING:
+            return "passed"
+        return "pending"
 
     @staticmethod
     def _error(attempt: dict, klass: str) -> tuple[str, str]:
@@ -162,7 +196,7 @@ class PerfCounter:
             first_ok = classes.index("approved")
             kinds = {a.get("retry_type") for a in sent[1 : first_ok + 1]}
             kinds.discard(None)
-            kind = next(iter(kinds)) if len(kinds) == 1 else "mixed"
+            kind = "" if not kinds else (next(iter(kinds)) if len(kinds) == 1 else "mixed")
         key = (
             intent["created_at"].astimezone(VN_TZ).date().isoformat(),
             ident[1],

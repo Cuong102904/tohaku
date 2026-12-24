@@ -140,21 +140,55 @@ def test_marts_and_other_core_tables_are_not_optimized(layer, table):
 
 
 def test_marts_and_current_tables_expire_like_the_others():
+    from pathlib import Path
+
+    import yaml
+
     from tohaku_lake.maintenance import CURRENT_TABLES, MART_TABLES
 
     assert set(CURRENT_TABLES) == {"attempt_current", "intent_current"}
-    assert {
+    expected_marts = {
         "fct_payment_attempt",
         "fct_payment_order",
         "fee_cost",
         "fee_variance",
         "fee_revenue",
         "fee_margin_daily",
-    } == set(MART_TABLES)
-    statements = expire_sql("marts", "fct_payment_attempt", "7d", "p_")
-    assert statements[0].startswith(
-        'ALTER TABLE iceberg.p_marts."fct_payment_attempt" EXECUTE expire_snapshots'
-    )
+        "fct_recon_event",
+        "fct_recon_file_line",
+        "fct_refund",
+        "fct_dispute",
+    }
+    assert expected_marts == set(MART_TABLES)
+
+    dbt_dir = Path(__file__).resolve().parents[4] / "transform" / "dbt"
+    dbt_cfg = yaml.safe_load((dbt_dir / "dbt_project.yml").read_text())["models"]["tohaku_lake"][
+        "marts"
+    ]
+    view_models = {
+        k
+        for section in dbt_cfg.values()
+        if isinstance(section, dict)
+        for k, v in section.items()
+        if isinstance(v, dict) and v.get("+materialized") == "view"
+    }
+    marts_tables_in_dbt = {
+        sql.stem
+        for sql in (dbt_dir / "models" / "marts").rglob("*.sql")
+        if sql.stem not in view_models
+    }
+    assert marts_tables_in_dbt == set(MART_TABLES)
+
+    for table in MART_TABLES:
+        with pytest.raises(ValueError):
+            optimize_sql("marts", table, date(2026, 11, 6))
+        statements = expire_sql("marts", table, "7d", "p_")
+        assert statements[0].startswith(
+            f'ALTER TABLE iceberg.p_marts."{table}" EXECUTE expire_snapshots'
+        )
+        assert statements[1].startswith(
+            f'ALTER TABLE iceberg.p_marts."{table}" EXECUTE remove_orphan_files'
+        )
 
 
 def test_optimize_sql_core_recon_tables():

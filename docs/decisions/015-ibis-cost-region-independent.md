@@ -1,7 +1,8 @@
-# 012 — Chi phí Ibis không phụ thuộc vùng thẻ (nợ kỹ thuật)
+# 015 — Chi phí Ibis không phụ thuộc vùng thẻ (nợ kỹ thuật)
 
 - **Trạng thái:** Đề xuất (2026-12-08), chờ chủ repo xác nhận cuối cùng
 - **Ngày:** 2026-12-08
+- **Ghi chú đánh số lại:** Đổi số từ `012` sang `015` do trùng số thứ tự trên đĩa với `012-money-event-ledger-and-fraud-ground-truth.md`. Nội dung quyết định bên dưới giữ nguyên.
 
 ## Bối cảnh
 

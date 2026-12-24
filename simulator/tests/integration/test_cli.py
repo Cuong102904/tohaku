@@ -14,12 +14,36 @@ pytestmark = pytest.mark.integration
 
 
 def test_one_week_backfill_then_check_passes(pg_dsn, tmp_path, capsys):
-    rc = main(["backfill", "--dsn", pg_dsn, "--from", "2025-10-13", "--to", "2025-10-20",
-               "--answers-dir", str(tmp_path), "--truncate"])
+    rc = main(
+        [
+            "backfill",
+            "--dsn",
+            pg_dsn,
+            "--from",
+            "2025-10-13",
+            "--to",
+            "2025-10-20",
+            "--answers-dir",
+            str(tmp_path),
+            "--truncate",
+        ]
+    )
     assert rc == 0
     assert {p.name for p in tmp_path.iterdir()} == {
-        "run_info.csv", "expected_stats.json", "bins.csv", "demo_orders.csv", "orders_index.csv.gz",
-        "run_identity.json", "event_counts.csv", "duplicate_charges.csv", "money_events",
+        "run_info.csv",
+        "expected_stats.json",
+        "bins.csv",
+        "demo_orders.csv",
+        "orders_index.csv.gz",
+        "run_identity.json",
+        "event_counts.csv",
+        "duplicate_charges.csv",
+        "money_events",
+        "perf_attempt_expected.csv",
+        "perf_order_expected.csv",
+        "perf_meta.json",
+        "disp_refund_versions.csv",
+        "disp_dispute_versions.csv",
     }
     rc = main(["check", "--dsn", pg_dsn, "--answers-dir", str(tmp_path)])
     out = capsys.readouterr().out
@@ -28,7 +52,17 @@ def test_one_week_backfill_then_check_passes(pg_dsn, tmp_path, capsys):
 
 
 def test_backfill_refuses_a_non_empty_database(pg, pg_dsn, tmp_path, capsys):
-    args = ["backfill", "--dsn", pg_dsn, "--from", "2025-10-14", "--to", "2025-10-15", "--answers-dir", str(tmp_path)]
+    args = [
+        "backfill",
+        "--dsn",
+        pg_dsn,
+        "--from",
+        "2025-10-14",
+        "--to",
+        "2025-10-15",
+        "--answers-dir",
+        str(tmp_path),
+    ]
     assert main(args) == 0
     before = count_rows(pg)
     assert main(args) == 2
@@ -37,8 +71,22 @@ def test_backfill_refuses_a_non_empty_database(pg, pg_dsn, tmp_path, capsys):
 
 
 def test_check_fails_when_a_full_card_number_appears(pg, pg_dsn, tmp_path, capsys):
-    assert main(["backfill", "--dsn", pg_dsn, "--from", "2025-10-14", "--to", "2025-10-15",
-                 "--answers-dir", str(tmp_path)]) == 0
+    assert (
+        main(
+            [
+                "backfill",
+                "--dsn",
+                pg_dsn,
+                "--from",
+                "2025-10-14",
+                "--to",
+                "2025-10-15",
+                "--answers-dir",
+                str(tmp_path),
+            ]
+        )
+        == 0
+    )
     pg.execute(
         "UPDATE payment_attempt SET payment_method_data = jsonb_set(payment_method_data, '{card,note}', "
         "'\"4111111111111111\"') WHERE attempt_id = (SELECT min(attempt_id) FROM payment_attempt)"
@@ -49,18 +97,48 @@ def test_check_fails_when_a_full_card_number_appears(pg, pg_dsn, tmp_path, capsy
 
 
 def test_check_catches_a_spaced_card_number_in_an_order(pg, pg_dsn, tmp_path, capsys):
-    assert main(["backfill", "--dsn", pg_dsn, "--from", "2025-10-14", "--to", "2025-10-15",
-                 "--answers-dir", str(tmp_path)]) == 0
-    pg.execute("UPDATE payment_intent SET description = '4111 1111 1111 1111' "
-               "WHERE payment_id = (SELECT min(payment_id) FROM payment_intent)")
+    assert (
+        main(
+            [
+                "backfill",
+                "--dsn",
+                pg_dsn,
+                "--from",
+                "2025-10-14",
+                "--to",
+                "2025-10-15",
+                "--answers-dir",
+                str(tmp_path),
+            ]
+        )
+        == 0
+    )
+    pg.execute(
+        "UPDATE payment_intent SET description = '4111 1111 1111 1111' "
+        "WHERE payment_id = (SELECT min(payment_id) FROM payment_intent)"
+    )
     pg.commit()
     assert main(["check", "--dsn", pg_dsn, "--answers-dir", str(tmp_path)]) == 1
     assert "FAIL  full_card_numbers" in capsys.readouterr().out
 
 
 def test_check_fails_on_an_unknown_bin(pg, pg_dsn, tmp_path, capsys):
-    assert main(["backfill", "--dsn", pg_dsn, "--from", "2025-10-14", "--to", "2025-10-15",
-                 "--answers-dir", str(tmp_path)]) == 0
+    assert (
+        main(
+            [
+                "backfill",
+                "--dsn",
+                pg_dsn,
+                "--from",
+                "2025-10-14",
+                "--to",
+                "2025-10-15",
+                "--answers-dir",
+                str(tmp_path),
+            ]
+        )
+        == 0
+    )
     pg.execute(
         "UPDATE payment_attempt SET payment_method_data = jsonb_set(payment_method_data, '{card,card_isin}', "
         "'\"999999\"') WHERE attempt_id = (SELECT min(attempt_id) FROM payment_attempt)"
@@ -71,7 +149,17 @@ def test_check_fails_on_an_unknown_bin(pg, pg_dsn, tmp_path, capsys):
 
 
 def test_truncate_replaces_existing_rows(pg, pg_dsn, tmp_path):
-    args = ["backfill", "--dsn", pg_dsn, "--from", "2025-10-14", "--to", "2025-10-15", "--answers-dir", str(tmp_path)]
+    args = [
+        "backfill",
+        "--dsn",
+        pg_dsn,
+        "--from",
+        "2025-10-14",
+        "--to",
+        "2025-10-15",
+        "--answers-dir",
+        str(tmp_path),
+    ]
     assert main(args) == 0
     before = count_rows(pg)
     pg.commit()  # end the read transaction so TRUNCATE is not blocked by this connection
@@ -81,15 +169,42 @@ def test_truncate_replaces_existing_rows(pg, pg_dsn, tmp_path):
 
 def test_backfill_reads_the_dsn_from_the_environment(pg, pg_dsn, monkeypatch, tmp_path):
     monkeypatch.setenv("TOHAKU_OLTP_DSN", pg_dsn)
-    assert main(["backfill", "--from", "2025-10-14", "--to", "2025-10-15",
-                 "--answers-dir", str(tmp_path), "--truncate"]) == 0
+    assert (
+        main(
+            [
+                "backfill",
+                "--from",
+                "2025-10-14",
+                "--to",
+                "2025-10-15",
+                "--answers-dir",
+                str(tmp_path),
+                "--truncate",
+            ]
+        )
+        == 0
+    )
     assert all(n > 0 for n in count_rows(pg).values())
 
 
-@pytest.mark.parametrize(("start", "end"), [("2025-09-30", "2025-10-02"), ("2025-10-05", "2025-10-05")])
+@pytest.mark.parametrize(
+    ("start", "end"), [("2025-09-30", "2025-10-02"), ("2025-10-05", "2025-10-05")]
+)
 def test_backfill_rejects_bad_windows(pg_dsn, tmp_path, start, end):
     with pytest.raises(SystemExit) as exc:
-        main(["backfill", "--dsn", pg_dsn, "--from", start, "--to", end, "--answers-dir", str(tmp_path)])
+        main(
+            [
+                "backfill",
+                "--dsn",
+                pg_dsn,
+                "--from",
+                start,
+                "--to",
+                end,
+                "--answers-dir",
+                str(tmp_path),
+            ]
+        )
     assert exc.value.code == 2
 
 
@@ -101,8 +216,23 @@ def test_backfill_requires_a_dsn(monkeypatch, tmp_path):
 
 
 def test_trace_demo_orders_match_the_database(pg, pg_dsn, tmp_path, capsys):
-    assert main(["backfill", "--dsn", pg_dsn, "--from", "2025-10-14", "--to", "2025-10-15",
-                 "--answers-dir", str(tmp_path), "--truncate"]) == 0
+    assert (
+        main(
+            [
+                "backfill",
+                "--dsn",
+                pg_dsn,
+                "--from",
+                "2025-10-14",
+                "--to",
+                "2025-10-15",
+                "--answers-dir",
+                str(tmp_path),
+                "--truncate",
+            ]
+        )
+        == 0
+    )
     capsys.readouterr()
     pg.commit()  # end any read transaction on this connection
     for path in ("success_3ds", "auto_retry_rescued", "declined_gave_up"):
@@ -114,13 +244,35 @@ def test_trace_demo_orders_match_the_database(pg, pg_dsn, tmp_path, capsys):
 
 
 def test_check_writes_a_summary(pg_dsn, tmp_path):
-    assert main(["backfill", "--dsn", pg_dsn, "--from", "2025-10-14", "--to", "2025-10-15",
-                 "--answers-dir", str(tmp_path), "--truncate"]) == 0
+    assert (
+        main(
+            [
+                "backfill",
+                "--dsn",
+                pg_dsn,
+                "--from",
+                "2025-10-14",
+                "--to",
+                "2025-10-15",
+                "--answers-dir",
+                str(tmp_path),
+                "--truncate",
+            ]
+        )
+        == 0
+    )
     main(["check", "--dsn", pg_dsn, "--answers-dir", str(tmp_path)])
     text = (tmp_path / "summary.md").read_text(encoding="utf-8")
-    for heading in ("## Lần chạy", "## Tự kiểm tra", "## Số đơn theo tháng", "## Theo merchant",
-                    "## Lần thử đầu theo connector và network", "## Trạng thái cuối của đơn",
-                    "## Nhánh vòng đời", "## Đơn mẫu"):
+    for heading in (
+        "## Lần chạy",
+        "## Tự kiểm tra",
+        "## Số đơn theo tháng",
+        "## Theo merchant",
+        "## Lần thử đầu theo connector và network",
+        "## Trạng thái cuối của đơn",
+        "## Nhánh vòng đời",
+        "## Đơn mẫu",
+    ):
         assert heading in text
     with open(tmp_path / "demo_orders.csv", encoding="utf-8") as f:
         next(f)
@@ -136,8 +288,20 @@ def test_failed_backfill_removes_stale_answers(pg_dsn, tmp_path, monkeypatch):
 
     monkeypatch.setattr("tohaku_sim.cli.run_backfill", boom)
     with pytest.raises(RuntimeError):
-        main(["backfill", "--dsn", pg_dsn, "--from", "2025-10-14", "--to", "2025-10-15",
-              "--answers-dir", str(tmp_path), "--truncate"])
+        main(
+            [
+                "backfill",
+                "--dsn",
+                pg_dsn,
+                "--from",
+                "2025-10-14",
+                "--to",
+                "2025-10-15",
+                "--answers-dir",
+                str(tmp_path),
+                "--truncate",
+            ]
+        )
     assert not (tmp_path / "run_info.csv").exists()
 
 
@@ -147,7 +311,9 @@ _PK = {"payment_intent": "payment_id, merchant_id", "payment_attempt": "attempt_
 def table_digest(dsn: str) -> dict[str, str]:
     with psycopg.connect(dsn) as conn:
         return {
-            t: conn.execute(f"SELECT md5(string_agg(t::text, '|' ORDER BY {pk})) FROM {t} t").fetchone()[0]
+            t: conn.execute(
+                f"SELECT md5(string_agg(t::text, '|' ORDER BY {pk})) FROM {t} t"
+            ).fetchone()[0]
             for t, pk in _PK.items()
         }
 
@@ -160,17 +326,32 @@ def test_resume_matches_continuous_backfill(pg_dsn, tmp_path, monkeypatch):
     resumed = tmp_path / "resumed"
     assert _backfill(pg_dsn, resumed, "--from", "2025-10-13", "--to", "2025-10-15") == 0
     sinks = []
-    monkeypatch.setattr("tohaku_sim.cli.PostgresSink", lambda conn: sinks.append(PostgresSink(conn)) or sinks[-1])
+    monkeypatch.setattr(
+        "tohaku_sim.cli.PostgresSink", lambda conn: sinks.append(PostgresSink(conn)) or sinks[-1]
+    )
     assert _backfill(pg_dsn, resumed, "--resume", "--to", "2025-10-17") == 0
     monkeypatch.undo()
     digest_a = table_digest(pg_dsn)
     written = sinks[0].statements
-    assert _backfill(pg_dsn, tmp_path / "continuous", "--from", "2025-10-13", "--to", "2025-10-17",
-                     "--truncate") == 0
+    assert (
+        _backfill(
+            pg_dsn,
+            tmp_path / "continuous",
+            "--from",
+            "2025-10-13",
+            "--to",
+            "2025-10-17",
+            "--truncate",
+        )
+        == 0
+    )
     assert digest_a == table_digest(pg_dsn)
     counted = count_events(resumed, date(2025, 10, 15), date(2025, 10, 17))
     for table, ops in counted.items():
-        assert ops == {"c": written.get(f"{table}.insert", 0), "u": written.get(f"{table}.update", 0)}
+        assert ops == {
+            "c": written.get(f"{table}.insert", 0),
+            "u": written.get(f"{table}.update", 0),
+        }
 
 
 class _CrashingSink(PostgresSink):
@@ -194,7 +375,12 @@ def test_resume_after_crash_mid_hour(pg_dsn, tmp_path, cfg):
     assert 0 < sum(count_rows(psycopg.connect(pg_dsn)).values())
     assert _backfill(pg_dsn, answers, "--resume", "--from", "2025-10-13", "--to", "2025-10-15") == 0
     digest_resumed = table_digest(pg_dsn)
-    assert _backfill(pg_dsn, tmp_path / "b", "--from", "2025-10-13", "--to", "2025-10-15", "--truncate") == 0
+    assert (
+        _backfill(
+            pg_dsn, tmp_path / "b", "--from", "2025-10-13", "--to", "2025-10-15", "--truncate"
+        )
+        == 0
+    )
     assert digest_resumed == table_digest(pg_dsn)
 
 
@@ -202,16 +388,34 @@ def test_resume_point_skips_empty_hours(pg):
     from tohaku_sim.writers.postgres import resume_point
 
     assert resume_point(pg) is None
-    pg.execute("INSERT INTO payment_intent (payment_id, merchant_id, status, amount, currency, created_at, "
-               "modified_at, attempt_count) VALUES ('pay_x', 'm_x', 'succeeded', 100, 'VND', "
-               "'2025-10-13 01:00:00', '2025-10-13 02:59:59', 1)")
+    pg.execute(
+        "INSERT INTO payment_intent (payment_id, merchant_id, status, amount, currency, created_at, "
+        "modified_at, attempt_count) VALUES ('pay_x', 'm_x', 'succeeded', 100, 'VND', "
+        "'2025-10-13 01:00:00', '2025-10-13 02:59:59', 1)"
+    )
     pg.commit()
     assert resume_point(pg) == datetime(2025, 10, 13, 3, tzinfo=UTC)
 
 
 def test_resume_refuses_other_seed(pg_dsn, tmp_path, capsys):
-    assert _backfill(pg_dsn, tmp_path, "--seed", "42", "--from", "2025-10-13", "--to", "2025-10-14") == 0
-    assert _backfill(pg_dsn, tmp_path, "--resume", "--seed", "7", "--from", "2025-10-13", "--to", "2025-10-15") == 2
+    assert (
+        _backfill(pg_dsn, tmp_path, "--seed", "42", "--from", "2025-10-13", "--to", "2025-10-14")
+        == 0
+    )
+    assert (
+        _backfill(
+            pg_dsn,
+            tmp_path,
+            "--resume",
+            "--seed",
+            "7",
+            "--from",
+            "2025-10-13",
+            "--to",
+            "2025-10-15",
+        )
+        == 2
+    )
     assert "seed" in capsys.readouterr().err
 
 
@@ -243,9 +447,17 @@ def test_resume_and_truncate_are_exclusive(pg_dsn, tmp_path):
 def test_count_prints_event_counts(pg_dsn, tmp_path, capsys):
     assert _backfill(pg_dsn, tmp_path, "--from", "2025-10-13", "--to", "2025-10-14") == 0
     capsys.readouterr()
-    assert main(["count", "--answers-dir", str(tmp_path), "--from", "2025-10-13", "--to", "2025-10-14"]) == 0
+    assert (
+        main(
+            ["count", "--answers-dir", str(tmp_path), "--from", "2025-10-13", "--to", "2025-10-14"]
+        )
+        == 0
+    )
     counts = json.loads(capsys.readouterr().out)
-    assert counts["public.payment_intent"]["c"] == count_rows(psycopg.connect(pg_dsn))["payment_intent"]
+    assert (
+        counts["public.payment_intent"]["c"]
+        == count_rows(psycopg.connect(pg_dsn))["payment_intent"]
+    )
 
 
 def _tree_digests(root):
@@ -261,7 +473,9 @@ def _tree_digests(root):
 def test_settle_twice_same_bytes(pg_dsn, tmp_path):
     answers = tmp_path / "answers"
     landing = tmp_path / "landing"
-    assert _backfill(pg_dsn, answers, "--from", "2026-03-16", "--to", "2026-03-30", "--truncate") == 0
+    assert (
+        _backfill(pg_dsn, answers, "--from", "2026-03-16", "--to", "2026-03-30", "--truncate") == 0
+    )
     run_info_before = (answers / "run_info.csv").read_bytes()
 
     assert main(["settle", "--landing-dir", str(landing), "--answers-dir", str(answers)]) == 0
@@ -280,8 +494,10 @@ def test_settle_twice_same_bytes(pg_dsn, tmp_path):
     assert any(k.startswith("reference/connector_cost/") for k in first_landing)
     assert any(k.startswith("reference/business_calendar/") for k in first_landing)
 
-    assert main(["settle", "--landing-dir", str(landing), "--answers-dir", str(answers),
-                 "--truncate"]) == 0
+    assert (
+        main(["settle", "--landing-dir", str(landing), "--answers-dir", str(answers), "--truncate"])
+        == 0
+    )
     assert _tree_digests(landing) == first_landing
     assert {
         str(p.relative_to(landing)): p.stat().st_mtime
@@ -296,7 +512,9 @@ def test_settle_twice_same_bytes(pg_dsn, tmp_path):
 def test_settle_refuses_without_truncate(pg_dsn, tmp_path, capsys):
     answers = tmp_path / "answers"
     landing = tmp_path / "landing"
-    assert _backfill(pg_dsn, answers, "--from", "2025-10-13", "--to", "2025-10-15", "--truncate") == 0
+    assert (
+        _backfill(pg_dsn, answers, "--from", "2025-10-13", "--to", "2025-10-15", "--truncate") == 0
+    )
     assert main(["settle", "--landing-dir", str(landing), "--answers-dir", str(answers)]) == 0
     capsys.readouterr()
     before = _tree_digests(landing)
@@ -316,7 +534,9 @@ def test_settled_footers_match_bodies(pg_dsn, tmp_path):
 
     answers = tmp_path / "answers"
     landing = tmp_path / "landing"
-    assert _backfill(pg_dsn, answers, "--from", "2026-03-16", "--to", "2026-03-30", "--truncate") == 0
+    assert (
+        _backfill(pg_dsn, answers, "--from", "2026-03-16", "--to", "2026-03-30", "--truncate") == 0
+    )
     assert main(["settle", "--landing-dir", str(landing), "--answers-dir", str(answers)]) == 0
 
     rng = rng_for(SEED, Domain.SETTLE)
@@ -327,12 +547,24 @@ def test_settled_footers_match_bodies(pg_dsn, tmp_path):
     normal_specs = [s for s in specs if s.kind == "normal"]
     assert normal_specs
     for spec in normal_specs:
-        rendered = render_stl(spec.settlement_date, spec.part, spec.lines, truncate_after=spec.truncate_after)
+        rendered = render_stl(
+            spec.settlement_date, spec.part, spec.lines, truncate_after=spec.truncate_after
+        )
         rows = list(csv.reader(rendered.decode("utf-8").splitlines()))
         sb_rows = [r for r in rows if r[0] == "SB"]
-        cr_total = sum(int(r[9]) for r in sb_rows if len(r) == 22 and r[8] == "CR" and r[9].isdigit() and r[12].isdigit())
-        dr_total = sum(int(r[9]) for r in sb_rows if len(r) == 22 and r[8] == "DR" and r[9].isdigit() and r[12].isdigit())
-        fee_total = sum(int(r[12]) for r in sb_rows if len(r) == 22 and r[9].isdigit() and r[12].isdigit())
+        cr_total = sum(
+            int(r[9])
+            for r in sb_rows
+            if len(r) == 22 and r[8] == "CR" and r[9].isdigit() and r[12].isdigit()
+        )
+        dr_total = sum(
+            int(r[9])
+            for r in sb_rows
+            if len(r) == 22 and r[8] == "DR" and r[9].isdigit() and r[12].isdigit()
+        )
+        fee_total = sum(
+            int(r[12]) for r in sb_rows if len(r) == 22 and r[9].isdigit() and r[12].isdigit()
+        )
         by_type = {r[0]: r for r in rows if r[0] in {"SF", "SC", "RF", "RC", "FF"}}
         assert by_type["SF"] == ["SF", str(cr_total), str(dr_total), str(fee_total)]
         assert by_type["RF"] == ["RF", str(cr_total), str(dr_total), str(fee_total)]
@@ -349,17 +581,22 @@ def test_settled_footers_match_bodies(pg_dsn, tmp_path):
         )
 
 
-
 def test_settle_three_connectors_and_bank_statement(pg_dsn, tmp_path, monkeypatch):
     import csv
 
     from tohaku_sim import cli
 
-    monkeypatch.setattr(cli, "_fetch_vcb_rates", lambda events, cache_dir: {
-        d: __import__("decimal").Decimal("25000") for d in {e.event_date_vn for e in events}
-    })
+    monkeypatch.setattr(
+        cli,
+        "_fetch_vcb_rates",
+        lambda events, cache_dir: {
+            d: __import__("decimal").Decimal("25000") for d in {e.event_date_vn for e in events}
+        },
+    )
     answers, landing = tmp_path / "answers", tmp_path / "landing"
-    assert _backfill(pg_dsn, answers, "--from", "2026-03-16", "--to", "2026-03-30", "--truncate") == 0
+    assert (
+        _backfill(pg_dsn, answers, "--from", "2026-03-16", "--to", "2026-03-30", "--truncate") == 0
+    )
     args = ["settle", "--landing-dir", str(landing), "--answers-dir", str(answers)]
     assert main(args) == 0
     for c in ("ibis", "kestrel", "heron"):

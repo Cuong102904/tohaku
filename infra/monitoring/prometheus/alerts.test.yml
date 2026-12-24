@@ -679,6 +679,27 @@ tests:
               summary: 'Nguồn landing heron có file bị từ chối vì header sai (schema_mismatch)'
               runbook: 'So header file với sổ hợp đồng landing/contracts.py; nguồn đổi định dạng thì sửa sổ hợp đồng, parser, staging và test cùng một PR, không tự thích nghi'
 
+  - interval: 4m
+    input_series:
+      - series: 'tohaku_landing_rejected_total{source="heron",reason="schema_mismatch"}'
+        values: '_x15 1x400'
+      - series: 'tohaku_landing_rejected_total{source="heron",reason="bad_name"}'
+        values: '_x15 1x400'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: TohakuLandingSchemaMismatch
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: TohakuLandingSchemaMismatch
+        exp_alerts:
+          - exp_labels: {source: heron, reason: schema_mismatch, severity: critical}
+            exp_annotations:
+              summary: 'Nguồn landing heron có file bị từ chối vì header sai (schema_mismatch)'
+              runbook: 'So header file với sổ hợp đồng landing/contracts.py; nguồn đổi định dạng thì sửa sổ hợp đồng, parser, staging và test cùng một PR, không tự thích nghi'
+      - eval_time: 26h
+        alertname: TohakuLandingSchemaMismatch
+        exp_alerts: []
+
   # Bank batch missing: fires after 1h with a missing batch, not before, and clears at 0.
   - interval: 1m
     input_series:

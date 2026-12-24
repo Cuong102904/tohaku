@@ -1,8 +1,13 @@
-from datetime import date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from tohaku_sim.config import DEFAULT_CONFIG_PATH, load_config
+from tohaku_sim.settle.heron import heron_due_date, onboarded_by_merchant
+from tohaku_sim.settle.kestrel import plan_kestrel
+from tohaku_sim.settle.plan import LedgerEvent
+from tohaku_sim.settle.reserve import plan_reserves
+from tohaku_sim.world.calendar import add_business_days
 from tohaku_sim.world.merchant_ref import (
     build_merchant_pricing,
     build_merchant_profiles,
@@ -67,12 +72,16 @@ def test_merchant_pricing_matrix_events_and_napas_constraint():
         dom_v1 = [
             r
             for r in rows
-            if r.merchant_id == mid and r.region_type == "DOMESTIC" and r.effective_from == date(2025, 9, 30)
+            if r.merchant_id == mid
+            and r.region_type == "DOMESTIC"
+            and r.effective_from == date(2025, 9, 30)
         ]
         dom_v2 = [
             r
             for r in rows
-            if r.merchant_id == mid and r.region_type == "DOMESTIC" and r.effective_from == date(2026, 4, 1)
+            if r.merchant_id == mid
+            and r.region_type == "DOMESTIC"
+            and r.effective_from == date(2026, 4, 1)
         ]
         assert all(r.blended_pct >= Decimal("2.3500") for r in dom_v1)
         assert all(Decimal("2.2000") <= r.blended_pct <= Decimal("3.0000") for r in dom_v2)
@@ -85,7 +94,83 @@ def test_merchant_pricing_matrix_events_and_napas_constraint():
         profiles,
         rows,
         [
-            ("merchant_1720000002", "Visa", "DOMESTIC", "VND", datetime(2025, 12, 31, 20, 0, tzinfo=ZoneInfo("UTC"))),
-            ("merchant_test_000001", "Napas", "DOMESTIC", "VND", datetime(2025, 10, 1, 0, 0, tzinfo=VN_TZ)),
+            (
+                "merchant_1720000002",
+                "Visa",
+                "DOMESTIC",
+                "VND",
+                datetime(2025, 12, 31, 20, 0, tzinfo=ZoneInfo("UTC")),
+            ),
+            (
+                "merchant_test_000001",
+                "Napas",
+                "DOMESTIC",
+                "VND",
+                datetime(2025, 10, 1, 0, 0, tzinfo=VN_TZ),
+            ),
         ],
     )
+
+
+def test_pre_existing_merchants_onboarded_before_window_and_skip_new_merchant_penalties():
+    cfg = load_config(DEFAULT_CONFIG_PATH)
+    profiles = build_merchant_profiles(cfg)
+    expected_pre = cfg.window_start - timedelta(days=365)
+    configured_new = {
+        m.merchant_id: m.onboarded_on for m in cfg.merchants if m.onboarded_on is not None
+    }
+    assert set(configured_new) == {f"merchant_17200000{i}" for i in range(21, 25)}
+
+    by_id = {r.merchant_id: r for r in profiles}
+    assert len(by_id) == 32
+    for mid, row in by_id.items():
+        if mid in configured_new:
+            assert row.onboarded_on == configured_new[mid]
+        else:
+            assert row.onboarded_on == expected_pre
+            assert row.onboarded_on < cfg.window_start - timedelta(days=180)
+
+    onboarded = onboarded_by_merchant(cfg)
+    for day in (date(2025, 10, 1), date(2026, 3, 29)):
+        ev_at = datetime(day.year, day.month, day.day, 12, 0, tzinfo=UTC)
+        heron_ev = LedgerEvent(
+            event_type="settled",
+            connector="heron",
+            external_ref=f"cap_h_{day}",
+            parent_ref=f"ch_h_{day}",
+            merchant_id="merchant_1720000001",
+            card_network="Visa",
+            amount_minor=100_000,
+            currency="VND",
+            event_at_utc=ev_at,
+            card_funding="credit",
+            issuer_country="VN",
+        )
+        assert heron_due_date(heron_ev, onboarded["merchant_1720000001"]) == add_business_days(
+            day, 2
+        )
+
+        kestrel_ev = LedgerEvent(
+            event_type="settled",
+            connector="kestrel",
+            external_ref=f"cap_k_{day}",
+            parent_ref=f"ch_k_{day}",
+            merchant_id="merchant_1720000001",
+            card_network="Visa",
+            amount_minor=100_000,
+            currency="VND",
+            event_at_utc=ev_at,
+            card_funding="credit",
+            issuer_country="VN",
+        )
+        kestrel_planned = plan_kestrel([kestrel_ev], {}, onboarded)
+        assert kestrel_planned[0].due_date == add_business_days(kestrel_ev.event_date_vn, 1)
+
+        reserves = plan_reserves(
+            {
+                ("merchant_1720000001", day): 1_000_000,
+                ("merchant_1720000021", date(2025, 12, 1)): 1_000_000,
+            },
+            onboarded,
+        )
+        assert [r.merchant_id for r in reserves] == ["merchant_1720000021"]

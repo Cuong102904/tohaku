@@ -39,7 +39,8 @@ AND NOT (
 COALESCE(CAST(NULLIF({{ expr }}, '') AS bigint), 0)
 {%- endmacro %}
 
-{#- Heron reporting_category -> event_type. -#}
+{#- Heron reporting_category -> event_type. Unknown category gives NULL: the line goes to
+    settlement_line_rejected, never silently dropped. -#}
 {% macro heron_event_type(code) -%}
 CASE {{ code }}
   WHEN 'charge' THEN 'settled'
@@ -62,11 +63,12 @@ CASE WHEN {{ cur }} = 'VND' THEN CAST({{ expr }} AS bigint)
      ELSE CAST(round(CAST({{ expr }} AS decimal(38, 2)) * 100) AS bigint) END
 {%- endmacro %}
 
+{#- Structurally valid Heron line: 17 fields, non-empty reporting_category, valid currency and amounts. -#}
 {% macro heron_line_is_valid(l) -%}
 {{ l }}.field_count = 17
 AND cardinality({{ l }}.fields) = 17
 AND regexp_like(element_at({{ l }}.fields, 12), '^[A-Z]{3}$')
-AND element_at({{ l }}.fields, 7) IN ('charge', 'refund', 'dispute', 'dispute_reversal', 'fee')
+AND NULLIF(element_at({{ l }}.fields, 7), '') IS NOT NULL
 AND {{ heron_amount_ok('element_at(' ~ l ~ '.fields, 9)', 'element_at(' ~ l ~ '.fields, 12)') }}
 AND {{ heron_amount_ok('element_at(' ~ l ~ '.fields, 10)', 'element_at(' ~ l ~ '.fields, 12)') }}
 AND {{ heron_amount_ok('element_at(' ~ l ~ '.fields, 11)', 'element_at(' ~ l ~ '.fields, 12)') }}

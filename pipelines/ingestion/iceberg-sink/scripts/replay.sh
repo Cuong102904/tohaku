@@ -70,13 +70,18 @@ wait_for() {
   local wanted=$1 current deadline=$((SECONDS + timeout_s))
   while ((SECONDS < deadline)); do
     current=$(state) || current=UNKNOWN
-    # A stopped connector may still list its last (FAILED) task for a moment: only the
-    # connector's own state matters here.
-    if [[ $wanted == STOPPED && ${current%% *} == STOPPED ]]; then return 0; fi
-    if [[ $wanted == RUNNING && $current =~ ^RUNNING( RUNNING)+$ ]]; then return 0; fi
-    if [[ $current == *FAILED* ]]; then
-      echo "replay: $connector is FAILED: $current" >&2
-      exit 1
+    if [[ $wanted == STOPPED ]]; then
+      if [[ ${current%% *} == STOPPED ]]; then return 0; fi
+      if [[ ${current%% *} == FAILED ]]; then
+        echo "replay: $connector is FAILED: $current" >&2
+        exit 1
+      fi
+    else
+      if [[ $wanted == RUNNING && $current =~ ^RUNNING( RUNNING)+$ ]]; then return 0; fi
+      if [[ $current == *FAILED* ]]; then
+        echo "replay: $connector is FAILED: $current" >&2
+        exit 1
+      fi
     fi
     sleep 2
   done

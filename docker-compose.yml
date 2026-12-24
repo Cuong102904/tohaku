@@ -377,7 +377,7 @@ services:
       - ./pipelines/orchestration/dagster/dagster.yaml:/opt/dagster/home/dagster.yaml:ro
       - ./infra/services/dagster/entrypoint.sh:/opt/tohaku/entrypoint.sh:ro
       - ${TOHAKU_DAGSTER_DB_PASSWORD_FILE:-./.secrets/dagster-db-password}:/run/secrets/dagster-db-password:ro
-      - ${TOHAKU_BACKUP_DIR:-./.data}/lake/catalog-backup:/catalog-backup:ro
+      - ${TOHAKU_CATALOG_BACKUP_DIR:-./.data/lake/catalog-backup}:/catalog-backup:ro
     ports: ["127.0.0.1:${TOHAKU_DAGSTER_EXPORTER_PORT:-19406}:9406"]
     mem_limit: 256m
 volumes:

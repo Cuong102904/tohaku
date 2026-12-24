@@ -8,6 +8,7 @@ on:
     paths:
       - "pipelines/orchestration/dagster/**"
       - "pipelines/transform/dbt/**"
+      - "pipelines/ingestion/debezium/**"
       - "pipelines/ingestion/iceberg-sink/**"
       - "infra/**"
       - "docker-compose.yml"
@@ -17,6 +18,7 @@ on:
     paths:
       - "pipelines/orchestration/dagster/**"
       - "pipelines/transform/dbt/**"
+      - "pipelines/ingestion/debezium/**"
       - "pipelines/ingestion/iceberg-sink/**"
       - "infra/**"
       - "docker-compose.yml"

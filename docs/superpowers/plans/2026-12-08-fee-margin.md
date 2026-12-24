@@ -63,7 +63,7 @@ S9a chỉ được đổi `IN PROGRESS` thành `DONE` trong `docs/STATUS.md` khi
 ## Task 1: Quy ước và nợ kỹ thuật
 
 - [x] **1.1** Viết `docs/06-fee-margin-rules.md` (tiếng Việt): công thức MDR và chi phí, làm tròn, quy đổi FX, `fx_surcharge_pct`, hạt attempt, `cost_status`. Thứ tự làm tròn đã chốt ở `docs/06` §3: chi phí làm tròn half-up mỗi attempt (`round_half_up(g*p/100) + f`, số nguyên); doanh thu và phụ phí FX giữ decimal, cộng theo dòng ngày rồi làm tròn một lần. Simulator và mart cùng làm theo văn bản này, không copy logic của nhau.
-- [x] **1.2** `docs/decisions/012-ibis-cost-region-independent.md` (011 đã dùng ở nhánh `feat/cdc-slice-2-impl` của S2, nên lấy 012): chi phí Ibis không phụ thuộc vùng, là nợ kỹ thuật, xem lại ở lát IC++; `docs/05` đã sửa theo code. Số 013 dành cho SMT ở S9b.
+- [x] **1.2** `docs/decisions/015-ibis-cost-region-independent.md` (011 đã dùng ở nhánh `feat/cdc-slice-2-impl` của S2, nên trước lấy 012, sau đánh số lại thành 015 vì trùng với `012-money-event-ledger-and-fraud-ground-truth.md`): chi phí Ibis không phụ thuộc vùng, là nợ kỹ thuật, xem lại ở lát IC++; `docs/05` đã sửa theo code. Số 013 dành cho SMT ở S9b.
 - [x] **1.3** `simulator/tests/unit/test_fee_d5.py` kiểm **cấu hình kịch bản** của simulator (dấu biên từng nhóm thẻ trước/sau 2026-01-01 và 2026-04-01). Đây không phải đáp án độc lập cho mart; đáp án độc lập là `fee_expected.csv` (Task 2). Bảng kết quả theo tỷ trọng thẻ (đọc từ config) còn thiếu: thêm vào spec §6 khi làm D5 ở S9b.
 
 ## Task 2: Simulator ghi đáp án chi phí

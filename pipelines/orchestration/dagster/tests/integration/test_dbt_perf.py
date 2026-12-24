@@ -312,6 +312,24 @@ def test_three_ds_outcomes_and_timeout_variable(world: PerfWorld) -> None:
     assert got["old_pending"] == "pending"
 
 
+def test_three_ds_integrity_failure_and_processing_statuses(world: PerfWorld) -> None:
+    for pid, status in (
+        ("anom", "integrity_failure"),
+        ("unres", "unresolved"),
+        ("authz", "authorizing"),
+    ):
+        world.intent(pid)
+        world.attempt(pid, 1, status=status, authentication_type="three_ds")
+    world.build()
+    got = dict(world.rows("fct_payment_attempt", "payment_id, three_ds_outcome"))
+    assert got == {
+        "anom": "none",
+        "unres": "pending",
+        "authz": "passed",
+    }
+    assert world.rows("kpi_perf_06", "sum(numerator), sum(denominator)") == [(0, 1)]
+
+
 def test_tombstone_excluded(world: PerfWorld) -> None:
     world.intent("gone")
     world.attempt("gone", 1, status="charged")
@@ -423,3 +441,12 @@ def test_double_approved_attempts_are_counted(world: PerfWorld) -> None:
     assert world.rows("fct_payment_order", "approved_attempts, is_converted, is_rescued") == [
         (2, True, False)
     ]
+
+
+def test_rescue_kind_null_when_all_retry_types_null(world: PerfWorld) -> None:
+    world.intent("r_null")
+    world.attempt("r_null", 1, status="failure", error_code="05")
+    world.attempt("r_null", 2, _T0 + timedelta(seconds=20), status="charged", retry_type=None)
+    world.build()
+    assert world.rows("fct_payment_order", "is_rescued, rescue_kind") == [(True, None)]
+    assert world.rows("kpi_perf_03", "sum(numerator), sum(rescued_mixed)") == [(1, 0)]
